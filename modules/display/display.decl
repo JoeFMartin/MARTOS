@@ -15,4 +15,5 @@ operation: OPEN
 operation: FRAME
 operation: CLOSE
 operation: KEY
+operation: ALERT
 operation: SETTINGS

@@ -1,6 +1,7 @@
 name: PARAMETERS
 job: Keeps every module's settings and tells a running module when one of its settings changes.
 uses: STORAGE READ SCAN WRITE
+event: CHANGED NOTE
 operation: READ
 operation: SCAN
 operation: WRITE

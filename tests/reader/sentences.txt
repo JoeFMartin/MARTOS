@@ -111,6 +111,17 @@
 < OK^1 record set
 = HOME
 
+# Every change of a setting was recorded as an event, which the system account can list.
+= SYSTEM
+> SENTENCE^LIST EVENTS BY EVENT MODULE NAME DETAIL
+< OK^
+< Module      Name        Detail
+< PARAMETERS  CHANGED     READER.CONFIRMOVER set to 50
+< PARAMETERS  CHANGED     READER.CONFIRMOVER set to 1
+= HOME
+> SENTENCE^COUNT EVENTS
+< OK^0 records
+
 # A setting can also be given for one run only.
 > SENTENCE^CREATE SNAPS USING KIND RAW
 < OK^1 file created

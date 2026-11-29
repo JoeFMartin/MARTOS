@@ -1,0 +1,2 @@
+#! STRUCTURED
+# What has happened. The events module serves this file and fills it.

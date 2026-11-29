@@ -1,0 +1,38 @@
+# The events module: what modules post is kept with the time, the module and the
+# account, and an account sees only its own events.
+= HOME
+> RECORD^TESTED^NOTE^something happened
+< OK
+> RECORD^BROKE^CRITICAL^a module was left stopped
+< OK
+> READ^EVENTS^1]2]NEXT
+< OK^1]1
+< 1^1^TEST^HOME^NOTE^TESTED^something happened^1^
+< 2^2^TEST^HOME^CRITICAL^BROKE^a module was left stopped^1^
+
+= JOE
+> RECORD^TESTED^NOTE^something of Joe's
+< OK
+> READ^EVENTS^1]2]3
+< OK^1
+< 3^3^TEST^JOE^NOTE^TESTED^something of Joe's^1^
+> WRITE^EVENTS
+> 2^^^^^^^^YES
+< ERROR^There is no such event of yours.
+
+# The system account sees them all. Acknowledging a critical event is a write.
+= SYSTEM
+> READ^EVENTS^1]2]3
+< OK^1]1]1
+< 1^1^TEST^HOME^NOTE^TESTED^something happened^1^
+< 2^2^TEST^HOME^CRITICAL^BROKE^a module was left stopped^1^
+< 3^3^TEST^JOE^NOTE^TESTED^something of Joe's^1^
+= HOME
+> WRITE^EVENTS
+> 2^^^^^^^^YES
+< OK
+> READ^EVENTS^2
+< OK^2
+< 2^2^TEST^HOME^CRITICAL^BROKE^a module was left stopped^1^YES
+> DELETE^EVENTS^1
+< ERROR^Events are removed only as they grow old.

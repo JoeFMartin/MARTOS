@@ -38,8 +38,10 @@ enum { region_bytes = 64 << 20, disk_block = 512, line_bytes = 16 << 20 };
 
 static FILE *test;
 static FILE *disk;
-static char account[64] = "SYSTEM";
-static char pending[line_bytes]; // a line read but not yet used
+static char account[64] = "SYSTEM"; // the account the test's requests are made for
+static char acting[64] = "SYSTEM";  // the account the request being handled is made for
+static bool delivering_post;        // the next request sent to a module is a posted one
+static char pending[line_bytes];    // a line read but not yet used
 static bool have_pending;
 static uint8_t *expected;
 static uint64_t expected_length;
@@ -114,6 +116,7 @@ static void show(const char *label, struct text set) {
 
 // Requests posted and not yet delivered, because the module they are for was busy.
 struct posted {
+    char account[64];
     char caller[64];
     char target[64];
     uint8_t *request;
@@ -121,12 +124,13 @@ struct posted {
 };
 static struct posted posts[256];
 static int post_count;
-static bool unchecked; // the module under test is handling a post, whose reply nobody sees
+static uint64_t post_changes; // goes up whenever the list of waiting posts changes
+static bool unchecked;        // the module under test is handling a post, whose reply nobody sees
 
 // Writes the record that leads every request: the account, and the module that asks.
 static uint64_t stamp(uint8_t *to, struct text module) {
     struct builder builder = {.bytes = to, .capacity = 200};
-    build_record(&builder, (struct text){(const uint8_t *)account, strlen(account)});
+    build_record(&builder, (struct text){(const uint8_t *)acting, strlen(acting)});
     build_field(&builder, module);
     return builder.length;
 }
@@ -146,7 +150,9 @@ static uint64_t next_request(void) {
             memmove(&posts[index], &posts[index + 1],
                     (size_t)(post_count - index - 1) * sizeof *posts);
             post_count--;
+            strcpy(acting, post.account);
             length = stamp(inbox, (struct text){(const uint8_t *)post.caller, strlen(post.caller)});
+            strcpy(acting, "SYSTEM");
             memcpy(inbox + length, post.request, post.length);
             free(post.request);
             unchecked = true;
@@ -170,6 +176,7 @@ static uint64_t next_request(void) {
         }
         if (line[0] == '>' && phase != in_reply) {
             if (phase == before) {
+                strcpy(acting, account);
                 length = stamp(inbox, TEXT("TEST"));
             }
             length = add_record(inbox, length, line + 2);
@@ -222,6 +229,7 @@ static void check_reply(struct text reply) {
 //     Q  a request for the module: the account's record and then the request
 //     R  the module's reply
 //     C  a call the module makes: the called module's name, a zero byte, the request
+//     O  the same, made for the module's own account
 //     A  the answer to that call
 //     P  a request the module posts, in the same two frames as a call; it gets no answer
 // The program started by hand is the hub. Every call comes to it, so there is one of
@@ -233,6 +241,7 @@ struct other {
     bool busy; // it is in the middle of a request
 };
 static struct other others[32];
+static bool own_call; // the call being passed up to the hub is for the module's own account
 static int other_count;
 static bool serving; // this process is one of the others
 static HANDLE hub_in;
@@ -268,13 +277,16 @@ static bool frame_read(HANDLE from, char *kind, uint8_t **bytes, uint64_t *lengt
 
 enum { screen_wide = 1280, screen_high = 800 };
 
-static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to);
+static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to,
+                       bool own);
 
 static void post_add(struct text caller, struct text target, struct text request) {
     struct posted *post = &posts[post_count < 256 ? post_count++ : 255];
     memset(post, 0, sizeof *post);
+    strcpy(post->account, acting);
     memcpy(post->caller, caller.bytes, caller.length < 63 ? caller.length : 63);
     memcpy(post->target, target.bytes, target.length < 63 ? target.length : 63);
+    post_changes++;
     post->request = malloc(request.length + 1);
     post->length = request.length;
     memcpy(post->request, request.bytes, request.length);
@@ -332,7 +344,7 @@ static struct other *other_for(struct text module) {
         build_number(&request, value_mark, screen_high);
         build_number(&request, value_mark, screen_wide * 4);
         build_number(&request, value_mark, 4);
-        answer(TEXT("MANAGER"), module, built(&request), dropped);
+        answer(TEXT("MANAGER"), module, built(&request), dropped, true);
     }
     return other;
 }
@@ -343,16 +355,29 @@ static void posts_deliver(void) {
     for (int index = 0; index < post_count; index++) {
         struct posted post = posts[index];
         struct text target = {(const uint8_t *)post.target, strlen(post.target)};
+        uint64_t changes = post_changes;
         struct other *other = text_same(target, module_name) || serving ? NULL : other_for(target);
+        if (post_changes != changes) {
+            index = -1; // starting that module delivered or added posts: look again
+            continue;
+        }
         if (other == NULL || other->busy) {
             continue;
         }
         memmove(&posts[index], &posts[index + 1], (size_t)(post_count - index - 1) * sizeof *posts);
         post_count--;
+        post_changes++;
         index = -1; // delivering may add posts and deliver others: start again
+        // The post bears the account it was made for; what its receiver then does, it
+        // does for its own account.
+        char saved[64];
         uint8_t *dropped = malloc(region_bytes);
+        strcpy(saved, acting);
+        strcpy(acting, post.account);
+        delivering_post = true;
         answer((struct text){(const uint8_t *)post.caller, strlen(post.caller)}, target,
-               (struct text){post.request, post.length}, dropped);
+               (struct text){post.request, post.length}, dropped, false);
+        strcpy(acting, saved);
         free(dropped);
         free(post.request);
     }
@@ -394,15 +419,39 @@ static void answer_disk(struct text record, struct text request, struct builder 
     fflush(disk);
 }
 
-// Answers a call one module makes to another, writing the reply where asked. Returns
-// its length.
-static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to) {
+// Answers a call one module makes to another, writing the reply where asked, and
+// returns its length. The call is made for the account being acted for, as are the
+// calls the called module makes in its turn; or for the system account, if the
+// caller asked to act for its own.
+static uint64_t answer_acting(struct text caller, struct text module, struct text request,
+                              uint8_t *to);
+
+static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to,
+                       bool own) {
+    char saved[64];
+    strcpy(saved, acting);
+    if (own) {
+        strcpy(acting, "SYSTEM");
+    }
+    uint64_t length = answer_acting(caller, module, request, to);
+    strcpy(acting, saved);
+    return length;
+}
+
+static uint64_t answer_acting(struct text caller, struct text module, struct text request,
+                              uint8_t *to) {
     struct builder reply = {.bytes = to, .capacity = region_bytes};
     struct text rest = request;
     struct text record = {};
     set_next(&rest, &record);
     build_record(&reply, TEXT("OK"));
     if (text_same(module, TEXT("CORE"))) {
+        static uint64_t clock;
+        if (text_same(record_part(record, 0, 0, 0), TEXT("TIME"))) {
+            // The time is how often it has been asked, so that tests always go the same way.
+            build_record(&reply, TEXT("TIME"));
+            build_number(&reply, field_mark, ++clock);
+        }
         if (text_same(record_part(record, 0, 0, 0), TEXT("MEMORY"))) {
             void *memory = VirtualAlloc(NULL, text_number(record_part(record, 1, 0, 0)),
                                         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -416,7 +465,7 @@ static uint64_t answer(struct text caller, struct text module, struct text reque
         char kind;
         uint8_t *bytes;
         uint64_t length;
-        frame_write(hub_out, 'C', module, (struct text){(const uint8_t *)"", 1});
+        frame_write(hub_out, own_call ? 'O' : 'C', module, (struct text){(const uint8_t *)"", 1});
         frame_write(hub_out, 'c', request, (struct text){});
         if (!frame_read(hub_in, &kind, &bytes, &length)) {
             exit(0);
@@ -437,6 +486,10 @@ static uint64_t answer(struct text caller, struct text module, struct text reque
     uint8_t stamped[200];
     other->busy = true;
     frame_write(other->to, 'Q', (struct text){stamped, stamp(stamped, caller)}, request);
+    if (delivering_post) {
+        delivering_post = false;
+        strcpy(acting, "SYSTEM");
+    }
     for (;;) {
         char kind;
         uint8_t *bytes;
@@ -472,9 +525,9 @@ static uint64_t answer(struct text caller, struct text module, struct text reque
             continue;
         }
         uint8_t *answered = malloc(region_bytes);
-        uint64_t answered_length = answer((struct text){(const uint8_t *)name, strlen(name)},
-                                          (struct text){bytes, length - 1},
-                                          (struct text){called, called_length}, answered);
+        uint64_t answered_length = answer(
+            (struct text){(const uint8_t *)name, strlen(name)}, (struct text){bytes, length - 1},
+            (struct text){called, called_length}, answered, first_kind == 'O');
         frame_write(other->to, 'A', (struct text){answered, answered_length}, (struct text){});
         free(answered);
         free(called);
@@ -507,8 +560,11 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
         }
         return 0;
     case trap_call:
+    case trap_call_own:
+        own_call = operation == trap_call_own;
         return answer(module_name, (struct text){(const uint8_t *)first, second},
-                      (struct text){(const uint8_t *)third, fourth}, (uint8_t *)reply_base);
+                      (struct text){(const uint8_t *)third, fourth}, (uint8_t *)reply_base,
+                      own_call);
     case trap_post:
         if (serving) {
             frame_write(hub_out, 'P', (struct text){(const uint8_t *)first, second},

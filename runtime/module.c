@@ -12,6 +12,40 @@ struct text module_call(struct text module, struct text request) {
     return (struct text){(const uint8_t *)reply_base, length};
 }
 
+struct text module_call_own(struct text module, struct text request) {
+    uint64_t length = core_trap(trap_call_own, (uint64_t)module.bytes, module.length,
+                                (uint64_t)request.bytes, request.length);
+    return (struct text){(const uint8_t *)reply_base, length};
+}
+
+// A severity's place among the four, lowest first.
+static uint64_t rank(struct text severity) {
+    static const struct text severities[] = {
+        {(const uint8_t *)"TRACE", 5},
+        {(const uint8_t *)"NOTE", 4},
+        {(const uint8_t *)"WARNING", 7},
+        {(const uint8_t *)"CRITICAL", 8},
+    };
+    uint64_t place = 0;
+    while (place < 3 && !text_same(severity, severities[place])) {
+        place++;
+    }
+    return place;
+}
+
+void module_record(struct text name, struct text severity, struct text lowest, struct text detail) {
+    uint8_t bytes[512];
+    struct builder record = {.bytes = bytes, .capacity = sizeof bytes};
+    if (rank(severity) < rank(lowest)) {
+        return;
+    }
+    build_record(&record, TEXT("RECORD"));
+    build_field(&record, name);
+    build_field(&record, severity);
+    build_field(&record, (struct text){detail.bytes, detail.length < 400 ? detail.length : 400});
+    module_post(TEXT("EVENTS"), built(&record));
+}
+
 bool module_post(struct text module, struct text request) {
     return core_trap(trap_post, (uint64_t)module.bytes, module.length, (uint64_t)request.bytes,
                      request.length) != 0;

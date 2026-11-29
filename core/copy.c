@@ -72,6 +72,7 @@ struct post {
 static struct copy copies[most_copies];
 static struct copy *current; // the copy whose registers are live; null when none is
 static struct copy the_core; // stands for the core where a copy serves a request of its own
+static uint64_t ticks;       // since the core started
 static uint64_t turn_left;   // ticks before the current copy's turn ends
 static struct copy *manager; // the one module the core knows by name
 
@@ -166,8 +167,11 @@ static void take(struct copy *target) {
         target->callers = caller->next_caller;
         struct span request = {caller->space, trap_argument(&caller->context, 3),
                                trap_argument(&caller->context, 4)};
+        // A module acts for the account of the request it is handling, unless it
+        // asks to act for its own (spec section 4, "Calls between modules").
+        bool own = trap_argument(&caller->context, 0) == trap_call_own;
         const struct name *account =
-            caller->serving != nullptr ? &caller->acting : &caller->account;
+            caller->serving != nullptr && !own ? &caller->acting : &caller->account;
         if (hand_over(target, caller, account, name_text(&caller->module), &request, 1)) {
             caller->state = awaiting;
             current = target;
@@ -342,7 +346,13 @@ static void core_operation(struct copy *caller, struct span request) {
     struct text why = TEXT("The core has no such operation.");
     bool trusted = caller == manager;
     build_record(&reply, TEXT("OK"));
-    if (text_same(operation, TEXT("MEMORY"))) {
+    if (text_same(operation, TEXT("TIME"))) {
+        // TIME: the reply's record TIME says in field 1 how long the core has been
+        // running, in hundredths of a second.
+        why = (struct text){};
+        build_record(&reply, TEXT("TIME"));
+        build_number(&reply, field_mark, ticks * 100 / ticks_per_second);
+    } else if (text_same(operation, TEXT("MEMORY"))) {
         // MEMORY: gives the caller fresh memory, as many bytes as field 1 says. The
         // reply's record AT says in field 1 where it is. A module that drives a device
         // is also told, in field 2, the physical address of each page, because its
@@ -665,6 +675,7 @@ static void run(struct context *live) {
 }
 
 void copy_tick(struct context *live) {
+    ticks++;
     if (current != nullptr) {
         if (--turn_left > 0) {
             return;
@@ -679,6 +690,7 @@ void copy_trap(struct context *live) {
     current->context = *live;
     switch (trap_argument(live, 0)) {
     case trap_call:
+    case trap_call_own:
         call(current);
         break;
     case trap_receive:

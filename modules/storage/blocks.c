@@ -1,4 +1,5 @@
 #include "blocks.h"
+#include "declared.h"
 
 static const struct text disk = {(const uint8_t *)"NVME", 4};
 
@@ -129,6 +130,13 @@ static struct held *held_for(uint64_t block, bool load) {
                data.length == block_bytes && sealed(data.bytes)) {
         memcpy(choice->bytes, data.bytes, block_bytes);
     } else {
+        // Damage is never passed off as data (spec section 5, "Space on disk").
+        uint8_t bytes[64];
+        struct builder detail = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&detail, TEXT("block "));
+        build_number(&detail, 0, block);
+        build_text(&detail, TEXT(" could not be read, or is damaged"));
+        event(event_damaged, (struct text){bytes + 4, detail.length - 4});
         return nullptr;
     }
     choice->present = true;

@@ -58,6 +58,12 @@ void do_write(const struct request *request, struct builder *reply) {
         while (dot < name.length && name.bytes[dot] != '.') {
             dot++;
         }
+        // Every change is recorded, so that it can be asked what was changed and when.
+        struct builder detail = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&detail, name);
+        build_text(&detail, TEXT(" set to "));
+        build_text(&detail, record_part(record, 1, 0, 0));
+        event(event_changed, (struct text){bytes + 4, detail.length - 4});
         if (dot < name.length && text_same(record_part(record, 6, 0, 0), TEXT("LIVE"))) {
             build_record(&tell, TEXT("SETTINGS"));
             build_record(&tell, (struct text){name.bytes + dot + 1, name.length - dot - 1});

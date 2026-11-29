@@ -64,6 +64,15 @@ against. The boot loader is in the repository.
   file. Changing the record's value is the change: the storage engine checks it
   against the dictionary's rule, and the PARAMETERS module tells the running module.
   A sentence can also set one for a single run with USING.
+- **An event** is a line of a module's declaration: its name and its severity. The
+  module records one with `event(event_<name>, detail)`, which posts it to the EVENTS
+  module unless its severity is below the module's parameter LOWEST. EVENTS adds the
+  time, the module and the account, keeps it as a record, and posts a critical one to
+  the display module, which shows it above the input line until it is acknowledged.
+- **A system file** that a module must watch over is served by that module: the
+  file's word in the vocabulary names the module, and QUERY sends it the same READ,
+  SCAN, WRITE and DELETE requests it would send the storage engine. Such a module
+  reaches the file itself with `module_call_own`, which asks with its own rights.
 - **A dictionary** of a file `X` is the file `DICT.X`, looked for in the file's own
   account and then in the system account. The QUERY module reads names through it.
 - **The disk** has a GPT partition table with two partitions: the boot partition the
@@ -114,8 +123,8 @@ asks for a missing part; and has destroying more than one record confirmed. The 
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
-Not there yet, in the order planned: events and critical alerts, the system files
-the manager serves (tasks, devices), accounts and ENTER, the pointer and moving and
+Not there yet, in the order planned: the system files the manager serves (tasks,
+devices), accounts and ENTER, the pointer and moving and
 resizing windows, the rest of the storage engine (undo, indexes, delayed writing),
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

@@ -60,6 +60,17 @@ static int64_t kept_clear;      // the height at the bottom that windows never c
 static uint64_t numbers;
 static uint64_t raises;
 
+// Critical alerts not yet acknowledged, oldest first (spec section 7, "Critical
+// alerts"). The same alert arriving again is counted, not added.
+constexpr uint64_t most_alerts = 16;
+static struct {
+    uint64_t event;
+    uint64_t times;
+    uint8_t text[150];
+    uint64_t length;
+} alerts[most_alerts];
+static uint64_t alert_count;
+
 // What may be drawn on just now.
 static struct {
     int64_t left, top, right, bottom;
@@ -229,6 +240,29 @@ static void show(void) {
         clip.bottom =
             next->y + next->high < height - kept_clear ? next->y + next->high : height - kept_clear;
         draw(next);
+    }
+    if (alert_count > 0 && font.length >= 2) {
+        // The newest alert, on the line above the input line, in front of everything.
+        uint8_t bytes[200];
+        struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
+        int64_t top = terminal != nullptr ? height - kept_clear : height - font.bytes[1] * scale;
+        build_record(&line,
+                     (struct text){alerts[alert_count - 1].text, alerts[alert_count - 1].length});
+        if (alerts[alert_count - 1].times > 1) {
+            build_text(&line, TEXT(" (x"));
+            build_number(&line, 0, alerts[alert_count - 1].times);
+            build_text(&line, TEXT(")"));
+        }
+        if (alert_count > 1) {
+            build_text(&line, TEXT(" (+"));
+            build_number(&line, 0, alert_count - 1);
+            build_text(&line, TEXT(" more)"));
+        }
+        clip.left = clip.top = 0;
+        clip.right = width;
+        clip.bottom = height;
+        fill(0, top, width, font.bytes[1] * scale, background);
+        write(8, top, alert, (struct text){line.bytes + 4, line.length - 4});
     }
     for (int64_t row = 0; row < height; row++) {
         memcpy(screen + row * row_pixels, picture + row * width, (uint64_t)width * sizeof *picture);
@@ -403,5 +437,46 @@ void do_settings(const struct request *request, struct builder *reply) {
     (void)request;
     (void)reply;
     take_colours();
+    show();
+}
+
+// ALERT: from the events module. Field 1 is an event's number. With text in field 2,
+// the event is critical and its text is shown until it is acknowledged; with none, it
+// has been acknowledged.
+void do_alert(const struct request *request, struct builder *reply) {
+    uint64_t event = text_number(record_part(request->record, 1, 0, 0));
+    struct text text = record_part(request->record, 2, 0, 0);
+    if (!text_same(request->module, TEXT("EVENTS"))) {
+        reply_error(reply, TEXT("Only the events module raises alerts."));
+        return;
+    }
+    load_font();
+    text.length = text.length < sizeof alerts[0].text ? text.length : sizeof alerts[0].text;
+    for (uint64_t index = 0; text.length == 0 && index < alert_count; index++) {
+        if (alerts[index].event == event) {
+            for (uint64_t later = index + 1; later < alert_count; later++) {
+                alerts[later - 1] = alerts[later];
+            }
+            alert_count--;
+            index--;
+        }
+    }
+    if (text.length > 0 && alert_count > 0 &&
+        text_same(text,
+                  (struct text){alerts[alert_count - 1].text, alerts[alert_count - 1].length})) {
+        alerts[alert_count - 1].times++;
+        alerts[alert_count - 1].event = event;
+    } else if (text.length > 0) {
+        if (alert_count == most_alerts) {
+            for (uint64_t later = 1; later < most_alerts; later++) {
+                alerts[later - 1] = alerts[later];
+            }
+            alert_count--;
+        }
+        alerts[alert_count].event = event;
+        alerts[alert_count].times = 1;
+        alerts[alert_count].length = text.length;
+        memcpy(alerts[alert_count++].text, text.bytes, text.length);
+    }
     show();
 }

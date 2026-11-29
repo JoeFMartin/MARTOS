@@ -126,6 +126,9 @@ def declare(source, folder):
     in small letters; a module that leaves one out does not link. It also declares each
     system record the module embeds, named after the file and record in small letters.
 
+    An event line is a name and its severity: TRACE, NOTE, WARNING or CRITICAL. The
+    module records one by calling event(event_<name>, detail).
+
     A parameter line is a name, NUMBER or TEXT, the least and most it may be (- for
     none), its default, and live or load. Each becomes a variable, parameter_ and the
     name in small letters, which module_setting changes after checking the value.
@@ -135,6 +138,11 @@ def declare(source, folder):
     operations = [value.split()[0] for key, value in pairs if key == "operation"]
     embedded = [value.split() for key, value in pairs if key == "embed"]
     parameters = [value.split() for key, value in pairs if key == "parameter"]
+    events = [value.split() for key, value in pairs if key == "event"]
+    if events:
+        # Each module has a parameter for the lowest severity it records (spec section 2).
+        pairs.append(["parameter", "LOWEST TEXT - - NOTE live"])
+        parameters.append(pairs[-1][1].split())
     takes_settings = ["SETTINGS" in value.split()[1:] for key, value in pairs if key == "operation"]
 
     def text(value):
@@ -154,6 +162,18 @@ def declare(source, folder):
         "};",
         f"const uint64_t module_operation_count = {len(operations)};",
     ]
+    if events:
+        header.append("enum event { " + ", ".join(f"event_{event.lower()}" for event, severity in events) + " };")
+        header.append("// Records one of the events the declaration lists, with a line of detail.")
+        header.append("void event(enum event which, struct text detail);")
+        code += [
+            "void event(enum event which, struct text detail) {",
+            "    static const struct text said[][2] = {",
+            *[f"        {{{text(event)}, {text(severity)}}}," for event, severity in events],
+            "    };",
+            "    module_record(said[which][0], said[which][1], parameter_lowest, detail);",
+            "}",
+        ]
     setter = ["bool module_setting(struct text name, struct text value, bool keep) {"]
     restore = ["void module_settings_restore(void) {"]
     for parameter, kind, least, most, default, when in parameters:
