@@ -58,12 +58,14 @@ that drives its kind, granting that module the device's memory:
 - the text-only display module gets the display area, clears it, and can show lines
   of plain text; the manager uses it to say why start-up failed;
 - the device finder gets the firmware's tables, finds the PCI bus in them, is granted
-  the bus and reports every device on it as a record.
+  the bus and reports every device on it as a record;
+- the NVMe driver gets the disk controller, has it signal by message, and reads and
+  writes runs of blocks.
 
 The core's clock ticks 100 times a second and shares the processor by priority level.
 On success the screen stays blank and the core writes "MartinOS started" to the
 serial port.
 
-Not there yet, in the order planned: the disk driver, the storage engine, parameters
+Not there yet, in the order planned: the storage engine, parameters
 and events, the command language, the terminal and display, USB input, moving memory
 to disk, replacing and restarting modules, device confinement, more than one processor.

@@ -101,7 +101,10 @@ void interrupt_arrived(struct context *context) {
         }
         copy_fault(context);
     } else if (context->vector == clock_vector) {
-        clock_acknowledge();
+        interrupt_acknowledge();
         copy_tick(context);
+    } else if (context->vector != spurious_vector) {
+        interrupt_acknowledge();
+        copy_signal(context, context->vector - first_signal_vector);
     }
 }

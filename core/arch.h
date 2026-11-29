@@ -18,6 +18,10 @@ void arch_serial_write(struct text text);
 // Starts the clock: copy_tick is called this many times a second from then on.
 void arch_clock_start(uint64_t ticks_per_second);
 
+// Signal lines are how devices interrupt. Says what a device must be told so that it
+// raises a line: copy_signal is then called with that line.
+void arch_signal(uint64_t line, uint64_t *address, uint64_t *data);
+
 // Lets the core itself reach one page of a device, and returns where.
 void *arch_device(uint64_t physical);
 

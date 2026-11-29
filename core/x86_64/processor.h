@@ -11,7 +11,8 @@ constexpr uint16_t image_machine = 0x3e;      // how a module's built code names
 // Interrupt vectors. Those below first_device_vector are the processor's own faults.
 constexpr uint64_t first_device_vector = 32;
 constexpr uint32_t clock_vector = 32;
-constexpr uint64_t trap_vector = 0x80; // runtime/x86_64/trap.s uses this one
+constexpr uint64_t first_signal_vector = 33; // signal line n arrives on this vector plus n
+constexpr uint64_t trap_vector = 0x80;       // runtime/x86_64/trap.s uses this one
 constexpr uint32_t spurious_vector = 0xff;
 
 // Everything the processor was doing when an interrupt arrived, in the order

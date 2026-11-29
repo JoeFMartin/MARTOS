@@ -19,7 +19,7 @@ extern const uint8_t interrupt_entries[];
 
 // tables.c: what cpu.s calls when any interrupt arrives.
 void interrupt_arrived(struct context *context);
-// clock.c: tells the interrupt controller the clock's interrupt has been dealt with.
-void clock_acknowledge(void);
+// controller.c: tells the interrupt controller an interrupt has been dealt with.
+void interrupt_acknowledge(void);
 
 #endif

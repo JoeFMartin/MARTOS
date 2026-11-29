@@ -20,6 +20,9 @@ typedef void operation(const struct request *request, struct builder *reply);
 // waits, and returns the reply set. The reply stays readable until the next call.
 struct text module_call(struct text module, struct text request);
 
+// Waits until the device this module drives signals.
+void module_wait(void);
+
 // Every module's build generates these from its declaration file.
 struct operation_entry {
     struct text name;

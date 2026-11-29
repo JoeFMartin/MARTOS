@@ -1,0 +1,7 @@
+name: NVME
+job: Reads and writes blocks of an NVMe disk.
+drives: PCI.010802
+operation: DRIVE
+operation: SIZE
+operation: READ
+operation: WRITE

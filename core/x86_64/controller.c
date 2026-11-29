@@ -1,11 +1,12 @@
-// The processor's own timer, part of its local interrupt controller. It drives
-// scheduling (spec section 8).
+// The processor's local interrupt controller: its timer, which drives scheduling
+// (spec section 8), and the signals devices send through it.
 #include "arch.h"
 #include "cpu.h"
 
 constexpr uint32_t controller_base_register = 0x1b;
 // The controller's registers, as indexes into 32-bit words.
 enum {
+    identity = 0x20 / 4,
     acknowledge = 0xb0 / 4,
     spurious = 0xf0 / 4,
     timer = 0x320 / 4,
@@ -43,4 +44,11 @@ void arch_clock_start(uint64_t ticks_per_second) {
     controller[timer_start] = (uint32_t)(counted * fraction / ticks_per_second);
 }
 
-void clock_acknowledge(void) { controller[acknowledge] = 0; }
+void interrupt_acknowledge(void) { controller[acknowledge] = 0; }
+
+void arch_signal(uint64_t line, uint64_t *address, uint64_t *data) {
+    // A device signals by writing the data to the address: the address picks this
+    // processor's controller and the data is the interrupt vector to raise.
+    *address = 0xfee00000 | (controller[identity] >> 24) << 12;
+    *data = first_signal_vector + line;
+}

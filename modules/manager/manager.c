@@ -34,10 +34,11 @@ static bool is_running(struct text name) {
     return false;
 }
 
-// Starts a module of the bundle from its built form, with the device memory it is granted.
-static struct text start_module(struct text name, struct text module, struct text memory) {
+// Starts a module of the bundle from its built form, with the device memory it is
+// granted. The core's answer says where that memory went.
+static struct text start_module(struct text name, struct text module, struct text memory,
+                                struct text *answer) {
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    struct text answer = {};
     build_record(&request, TEXT("START"));
     build_field(&request, name);
     build_field(&request, account);
@@ -48,7 +49,7 @@ static struct text start_module(struct text name, struct text module, struct tex
         return TEXT("Too many modules to keep track of.");
     }
     running[running_count++] = name;
-    return send(TEXT("CORE"), &request, &answer);
+    return send(TEXT("CORE"), &request, answer);
 }
 
 // Returns the bundle's module whose declaration says it drives this kind of device.
@@ -69,7 +70,9 @@ static struct text driver_of(struct text kind, struct text *name) {
 }
 
 // Gives a device to the module that drives its kind: starts the module if need be,
-// grants it the device's memory and tells it to drive. The reply may hold the records
+// grants it the device's memory and tells it to drive, passing on what the core said:
+// where the memory went and what the device must be told so its signals arrive
+// (fields 1 to 3 of DRIVE). The reply may hold the records
 // of further devices found through this one; they join the others. A device no
 // module drives is left alone (spec section 8, "Finding devices").
 static struct text drive(struct text device) {
@@ -80,24 +83,21 @@ static struct text drive(struct text device) {
     struct text answer = {};
     struct text found = {};
     struct text why = {};
-    uint64_t granted_at = device_base;
     if (module.length == 0) {
         return why;
     }
     if (!is_running(name)) {
-        why = start_module(name, module, memory);
+        why = start_module(name, module, memory, &answer);
     } else {
         build_record(&request, TEXT("GRANT"));
         build_field(&request, name);
         build_field(&request, memory);
         why = send(TEXT("CORE"), &request, &answer);
-        set_next(&answer, &found);
-        granted_at = text_number(record_part(found, 1, 0, 0));
     }
     if (why.length == 0) {
         request.length = 0;
         build_record(&request, TEXT("DRIVE"));
-        build_number(&request, field_mark, granted_at);
+        build_field(&request, record_raw(set_find(answer, TEXT("AT"))));
         build_record(&request, device);
         why = send(name, &request, &answer);
     }
@@ -127,7 +127,7 @@ void do_start(const struct request *request, struct builder *reply) {
         struct text name = record_part(entry, 1, 0, 0);
         struct text module = record_raw(record_raw(entry));
         if (!is_running(name) && set_find(module, TEXT("drives")).length == 0) {
-            why = start_module(name, module, (struct text){});
+            why = start_module(name, module, (struct text){}, &answer);
         }
     }
     // The set of devices grows as drivers find more, so walk it by position.

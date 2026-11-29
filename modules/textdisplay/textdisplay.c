@@ -32,7 +32,12 @@ static const uint8_t *glyph(uint32_t character) {
 // Takes the next character off UTF-8 text.
 static uint32_t next_character(struct text *text) {
     uint8_t first = *text->bytes;
-    uint64_t more = first >= 0xf0 ? 3 : first >= 0xe0 ? 2 : first >= 0xc0 ? 1 : 0;
+    // Bytes from 0xf8 up begin no character; among them are the three record marks.
+    uint64_t more = first >= 0xf8   ? 0
+                    : first >= 0xf0 ? 3
+                    : first >= 0xe0 ? 2
+                    : first >= 0xc0 ? 1
+                                    : 0;
     uint32_t character = more == 0 ? first : first & (0x3f >> more);
     text->bytes++;
     text->length--;

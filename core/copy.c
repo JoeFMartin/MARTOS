@@ -31,6 +31,7 @@ enum state {
     receiving, // waiting for a request
     calling,   // waiting for the copy it called to receive its request
     awaiting,  // waiting for the reply
+    waiting,   // waiting for its device to signal
 };
 
 struct copy {
@@ -47,6 +48,8 @@ struct copy {
     uint64_t inbox_bytes;     // how much of each message region is filled
     uint64_t reply_bytes;
     uint64_t granted_end;     // where the next device memory it is granted will go
+    uint64_t memory_end;      // where the next memory it asks for will go
+    bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
 };
 
@@ -231,7 +234,10 @@ static struct text start(struct text module, struct text account, struct span im
     }
     uint64_t space = space_create();
     uint64_t entry = 0;
-    *copy = (struct copy){.space = space, .level = usual_level, .granted_end = device_base};
+    *copy = (struct copy){.space = space,
+                          .level = usual_level,
+                          .granted_end = device_base,
+                          .memory_end = memory_base};
     if (space == 0 || !image_load(space, image, &entry) ||
         !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write) ||
         !grant(copy, device_memory, nullptr)) {
@@ -278,8 +284,21 @@ static struct text bring(struct span from, uint8_t *to, uint64_t capacity) {
     return space_copy(0, (uint64_t)to, from) ? (struct text){to, from.length} : (struct text){};
 }
 
+// Writes the reply record AT for a module that was just granted device memory: field 1
+// is where the memory went, and fields 2 and 3 are the address and data its device
+// must be told so that its signals reach the module.
+static void build_at(struct builder *reply, const struct copy *copy, uint64_t at) {
+    uint64_t address = 0;
+    uint64_t data = 0;
+    arch_signal((uint64_t)(copy - copies), &address, &data);
+    build_record(reply, TEXT("AT"));
+    build_number(reply, field_mark, at);
+    build_number(reply, field_mark, address);
+    build_number(reply, field_mark, data);
+}
+
 // The core's own operations. A request to the module named CORE is carried out here.
-// Only the manager may use them.
+// Only the manager may use the ones that start modules and hand out devices.
 static void core_operation(struct copy *caller, struct span request) {
     uint8_t record_bytes[256];
     uint8_t code_bytes[name_bytes + 1];
@@ -291,13 +310,36 @@ static void core_operation(struct copy *caller, struct span request) {
     struct text record = bring(record_at, record_bytes, sizeof record_bytes);
     struct text operation = record_part(record, 0, 0, 0);
     struct text why = TEXT("The core has no such operation.");
+    bool trusted = caller == manager;
     build_record(&reply, TEXT("OK"));
-    if (caller != manager) {
-        why = TEXT("Only the manager may ask the core.");
+    if (text_same(operation, TEXT("MEMORY"))) {
+        // MEMORY: gives the caller fresh memory, as many bytes as field 1 says. The
+        // reply's record AT says in field 1 where it is. A module that drives a device
+        // is also told, in field 2, the physical address of each page, because its
+        // device will be given them.
+        uint64_t bytes = text_number(record_part(record, 1, 0, 0));
+        uint64_t at = caller->memory_end;
+        why = (struct text){};
+        build_record(&reply, TEXT("AT"));
+        build_number(&reply, field_mark, at);
+        if (!space_fill(caller->space, at, bytes, access_write)) {
+            space_empty(caller->space, at, bytes);
+            why = TEXT("There is not that much memory.");
+        } else {
+            uint8_t mark = field_mark;
+            for (; caller->memory_end < at + bytes; caller->memory_end += page_size) {
+                if (caller->granted_end != device_base) {
+                    build_number(&reply, mark, space_find(caller->space, caller->memory_end));
+                    mark = value_mark;
+                }
+            }
+        }
+    } else if (!trusted) {
+        why = TEXT("Only the manager may ask the core for that.");
     } else if (text_same(operation, TEXT("START"))) {
         // START: field 1 is the module's name, field 2 its account, field 3 the device
         // memory it is granted and field 4 its priority level. The record after it is
-        // raw: the built code.
+        // raw: the built code. The reply holds the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -306,16 +348,20 @@ static void core_operation(struct copy *caller, struct span request) {
                   ? TEXT("The request holds no code.")
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0));
+        if (why.length == 0) {
+            build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
+        }
     } else if (text_same(operation, TEXT("GRANT"))) {
         // GRANT: lets the running module named in field 1 reach the device memory in
-        // field 2 as well. The reply's record AT says in field 1 where that memory went.
+        // field 2 as well. The reply holds the record AT (see build_at).
         struct copy *copy = find(record_part(record, 1, 0, 0));
         uint64_t at = 0;
-        why = copy != nullptr && grant(copy, record_part(record, 2, 0, 0), &at)
-                  ? (struct text){}
-                  : TEXT("The module could not be given that memory.");
-        build_record(&reply, TEXT("AT"));
-        build_number(&reply, field_mark, at);
+        if (copy != nullptr && grant(copy, record_part(record, 2, 0, 0), &at)) {
+            why = (struct text){};
+            build_at(&reply, copy, at);
+        } else {
+            why = TEXT("The module could not be given that memory.");
+        }
     } else if (text_same(operation, TEXT("HANDOVER"))) {
         // HANDOVER: replies with a record for each device the boot loader handed over,
         // laid out as records of the DEVICES file are: field 1 its kind, field 2 its
@@ -482,10 +528,32 @@ void copy_trap(struct context *live) {
     case trap_reply:
         reply(current);
         break;
+    case trap_wait:
+        current->state = current->signalled ? ready : waiting;
+        current->signalled = false;
+        break;
     default:
         stop(current);
     }
     run(live);
+}
+
+void copy_signal(struct context *live, uint64_t line) {
+    struct copy *copy = &copies[line < most_copies ? line : 0];
+    if (line >= most_copies || copy->state == unused) {
+        return;
+    }
+    copy->signalled = true;
+    if (copy->state == waiting) {
+        // Its device is waiting on it, so it runs at once.
+        copy->signalled = false;
+        copy->state = ready;
+        if (current != nullptr) {
+            current->context = *live;
+        }
+        current = copy;
+        run(live);
+    }
 }
 
 void copy_fault(struct context *live) {

@@ -15,6 +15,9 @@ void copy_trap(struct context *live);
 // The clock ticked.
 void copy_tick(struct context *live);
 
+// A device raised its signal line.
+void copy_signal(struct context *live, uint64_t line);
+
 // A module broke its confinement. It is stopped.
 void copy_fault(struct context *live);
 

@@ -12,6 +12,8 @@ struct text module_call(struct text module, struct text request) {
     return (struct text){(const uint8_t *)reply_base, length};
 }
 
+void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
+
 // Where every module starts: it handles one request at a time, for good.
 [[noreturn]] void module_entry(void) {
     constexpr uint64_t reply_capacity = 65536;
