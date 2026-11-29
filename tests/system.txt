@@ -3,6 +3,7 @@ type create notes
 type set dict.notes text field to 1
 type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
+type select devices with driver = NVME to found
 type enter system
 type set parameters reader.confirmover value to 7
 type enter home
@@ -12,6 +13,9 @@ type set parameters reader.confirmover value to 9
 < OK^1]1
 < 1^Hello
 < 2^typed in QEMU
+> SCAN^FOUND
+< OK^1
+< PCI.0.3.0^PCI.010802^NVME^*^^1B36.0010
 = SYSTEM
 > READ^PARAMETERS^READER.CONFIRMOVER
 < OK^2

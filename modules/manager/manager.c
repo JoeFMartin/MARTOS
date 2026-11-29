@@ -1,28 +1,54 @@
+// The manager (spec sections 4 and 8): it starts the system's modules, gives each
+// device to the module that drives it, starts a module again when it fails, and
+// serves the system files that show what is running and what devices there are. It is
+// the one module the core knows by name, and the only one that may ask the core to
+// start and stop modules.
 #include "abi.h"
 #include "declared.h"
 
 static uint8_t request_bytes[1 << 20]; // where requests to other modules are written
-static uint8_t device_bytes[1 << 16];  // every device found so far, as a set of records
-static struct builder devices = {.bytes = device_bytes, .capacity = sizeof device_bytes};
+static const struct text account = {(const uint8_t *)"SYSTEM", 6};
 
-static const struct text default_account = {(const uint8_t *)"HOME", 4};
-
-// What START is working from. Both lie in its request, so they last as long as it does.
+// The start-up bundle, kept so that a bundle module can be started again without the
+// disk. Each record of its MODULES file is a module's name, then a set: the lines of
+// its declaration and its CODE.
 static struct text bundle;
-static struct text account;
 
-// The names of the modules started so far.
+// The names of the modules that are running.
 constexpr uint64_t most_modules = 64;
 constexpr uint64_t name_room = 32;
 static uint8_t running[most_modules][name_room];
-static uint64_t running_count;
 
-static struct text running_name(uint64_t index) {
+// Every device found so far: its record, laid out as the core's HANDOVER operation
+// describes, and the module that drives it, if any.
+constexpr uint64_t most_devices = 64;
+static struct device {
+    uint8_t record[1024];
+    uint64_t length;
+    uint8_t driver[name_room];
+} devices[most_devices];
+static uint64_t device_count;
+
+// When each module last failed, to tell a module that fails once from one that
+// cannot be kept running.
+constexpr uint64_t most_remembered = 8;
+static struct {
+    uint8_t name[name_room];
+    uint64_t times[most_remembered];
+    uint64_t count;
+} failures[most_modules];
+
+static struct text name_of(const uint8_t *name) {
     uint64_t length = 0;
-    while (length < name_room && running[index][length] != 0) {
+    while (length < name_room && name[length] != 0) {
         length++;
     }
-    return (struct text){running[index], length};
+    return (struct text){name, length};
+}
+
+static void name_set(uint8_t *name, struct text text) {
+    memset(name, 0, name_room);
+    memcpy(name, text.bytes, text.length < name_room ? text.length : name_room);
 }
 
 // Sends what was written to a module. Returns why it failed, or nothing; the records
@@ -36,70 +62,90 @@ static struct text send(struct text module, const struct builder *request, struc
     return reply_failed(answer, &why) ? why : (struct text){};
 }
 
-static bool is_running(struct text name) {
-    for (uint64_t index = 0; index < running_count; index++) {
-        if (text_same(running_name(index), name)) {
-            return true;
+// Returns the place among the running modules of this name, or of a free place for
+// an empty name; null if there is none.
+static uint8_t *running_place(struct text name) {
+    for (uint64_t index = 0; index < most_modules; index++) {
+        if (text_same(name_of(running[index]), name)) {
+            return running[index];
+        }
+    }
+    return nullptr;
+}
+
+// Says whether a module's declaration has a line with this key that has this word.
+static bool declares(struct text module, struct text key, struct text word) {
+    struct text line = {};
+    while (set_next(&module, &line)) {
+        for (uint64_t field = 1; text_same(record_part(line, 0, 0, 0), key); field++) {
+            if (record_part(line, field, 0, 0).length == 0) {
+                break;
+            }
+            if (text_same(record_part(line, field, 0, 0), word)) {
+                return true;
+            }
         }
     }
     return false;
 }
 
-// Starts a module from its built form, with the device memory it is granted. The
-// core's answer says where that memory went. A module whose declaration says
-// "account: default" runs for the account the system starts in; any other runs for
-// the system account.
-static struct text start_module(struct text name, struct text module, struct text memory,
-                                struct text *answer) {
-    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    bool for_user =
-        text_same(record_part(set_find(module, TEXT("account")), 1, 0, 0), TEXT("default"));
-    build_record(&request, TEXT("START"));
-    build_field(&request, name);
-    build_field(&request, for_user ? default_account : account);
-    build_field(&request, memory);
-    build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
-    build_record(&request, set_find(module, TEXT("CODE")));
-    if (running_count == most_modules || name.length >= name_room) {
-        return TEXT("Too many modules to keep track of.");
-    }
-    memcpy(running[running_count++], name.bytes, name.length);
-    return send(TEXT("CORE"), &request, answer);
-}
-
-// Returns the bundle's module whose declaration says it drives this kind of device.
-static struct text driver_of(struct text kind, struct text *name) {
+// Returns a module of the bundle in its built form: the one of this name, or with no
+// name the one that drives this kind of device, whose name is then reported.
+static struct text bundled(struct text *name, struct text kind) {
     struct text rest = bundle;
     struct text entry = {};
     while (set_next(&rest, &entry)) {
         struct text module = record_raw(record_raw(entry));
-        struct text drives = set_find(module, TEXT("drives"));
-        for (uint64_t field = 1; record_part(drives, field, 0, 0).length > 0; field++) {
-            if (text_same(record_part(drives, field, 0, 0), kind)) {
-                *name = record_part(entry, 1, 0, 0);
-                return module;
-            }
+        if (!text_same(record_part(entry, 0, 0, 0), TEXT("MODULES"))) {
+            continue;
+        }
+        if (name->length > 0 ? text_same(record_part(entry, 1, 0, 0), *name)
+                             : declares(module, TEXT("drives"), kind)) {
+            *name = record_part(entry, 1, 0, 0);
+            return module;
         }
     }
     return (struct text){};
 }
 
-// Gives a device to the module that drives its kind: starts the module if need be,
-// grants it the device's memory and tells it to drive, passing on what the core said:
-// where the memory went and what the device must be told so its signals arrive
-// (fields 1 to 3 of DRIVE). The reply may hold the records of further devices found
-// through this one; they join the others. With no module, the device is left alone
-// (spec section 8, "Finding devices").
-static struct text give(struct text device, struct text name, struct text module) {
-    struct text memory = record_part(device, 3, 0, 0);
+// Starts a module from its built form, with the device memory it is granted. The
+// core's answer says where that memory went. A module whose declaration says
+// "account: default" runs for the account the system starts in, which the parameter
+// ACCOUNT names; any other runs for the system account.
+static struct text start_module(struct text name, struct text module, struct text memory,
+                                struct text *answer) {
+    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    uint8_t *place = running_place((struct text){});
+    build_record(&request, TEXT("START"));
+    build_field(&request, name);
+    build_field(&request,
+                declares(module, TEXT("account"), TEXT("default")) ? parameter_account : account);
+    build_field(&request, memory);
+    build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
+    build_record(&request, set_find(module, TEXT("CODE")));
+    if (place == nullptr || name.length >= name_room) {
+        return TEXT("Too many modules to keep track of.");
+    }
+    struct text why = send(TEXT("CORE"), &request, answer);
+    if (why.length == 0) {
+        name_set(place, name);
+    }
+    return why;
+}
+
+// Gives a device to a module to drive: starts the module if need be, grants it the
+// device's memory and tells it to drive, passing on what the core said: where the
+// memory went and what the device must be told so its signals arrive (fields 1 to 3
+// of DRIVE). The reply may hold the records of further devices found through this
+// one; they join the others (spec section 8, "Finding devices").
+static struct text give(struct device *device, struct text name, struct text module) {
+    struct text record = {device->record, device->length};
+    struct text memory = record_part(record, 3, 0, 0);
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text found = {};
     struct text why = {};
-    if (module.length == 0) {
-        return why;
-    }
-    if (!is_running(name)) {
+    if (running_place(name) == nullptr) {
         why = start_module(name, module, memory, &answer);
     } else {
         build_record(&request, TEXT("GRANT"));
@@ -111,30 +157,37 @@ static struct text give(struct text device, struct text name, struct text module
         request.length = 0;
         build_record(&request, TEXT("DRIVE"));
         build_field(&request, record_raw(set_find(answer, TEXT("AT"))));
-        build_record(&request, device);
+        build_record(&request, record);
         why = send(name, &request, &answer);
     }
+    if (why.length == 0) {
+        name_set(device->driver, name);
+    }
     while (why.length == 0 && set_next(&answer, &found)) {
-        build_record(&devices, found);
+        if (device_count == most_devices || found.length > sizeof devices[0].record) {
+            return TEXT("Too many devices to keep track of.");
+        }
+        memcpy(devices[device_count].record, found.bytes, found.length);
+        devices[device_count++].length = found.length;
     }
     return why;
 }
 
-static struct text drive(struct text device) {
-    struct text name = {};
-    struct text module = driver_of(record_part(device, 1, 0, 0), &name);
-    return give(device, name, module);
-}
-
-// Reads a module's built form from the system account's CODE file.
+// Reads a module's built form: from the bundle if it is there, else from the system
+// account's CODE file.
 static struct text load(struct text name, struct text *module) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text code = {};
+    struct text why = {};
+    *module = bundled(&name, (struct text){});
+    if (module->length > 0) {
+        return why;
+    }
     build_record(&ask, TEXT("READ"));
     build_field(&ask, TEXT("CODE"));
     build_field(&ask, name);
-    struct text why = send(TEXT("STORAGE"), &ask, &answer);
+    why = send(TEXT("STORAGE"), &ask, &answer);
     if (why.length == 0 && !set_next(&answer, &code)) {
         why = TEXT("There is no module of that name.");
     }
@@ -182,6 +235,24 @@ static void settle(struct text name) {
     module_post(name, built(&settings));
 }
 
+// Starts a module that drives no device, gives it its settings, and sends it BEGIN
+// if it has such an operation. BEGIN is posted, not called: to begin, the module may
+// need others started, and the manager must be free to start them.
+static struct text start_plain(struct text name, struct text module) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    bool begins = declares(module, TEXT("operation"), TEXT("BEGIN"));
+    struct text why = start_module(name, module, (struct text){}, &answer);
+    if (why.length == 0) {
+        settle(name);
+        if (begins) {
+            build_record(&ask, TEXT("BEGIN"));
+            module_post(name, built(&ask));
+        }
+    }
+    return why;
+}
+
 // Returns the module index's record of a module that is needed at start-up and
 // drives this kind of device, or nothing.
 static struct text disk_driver_of(struct text index, struct text kind) {
@@ -199,7 +270,7 @@ static struct text disk_driver_of(struct text index, struct text kind) {
 // start-up (spec section 8, "Startup order"). First those that drive devices: each
 // device one of them drives is given to it, taken from the bundle's driver if it had
 // one, and the devices found through it get the same treatment in their turn. Then
-// the rest, each of which is sent BEGIN if it has such an operation.
+// the rest.
 static struct text start_from_disk(void) {
     static uint8_t index_bytes[1 << 16];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -215,94 +286,102 @@ static struct text start_from_disk(void) {
     }
     memcpy(index_bytes, index.bytes, index.length);
     index.bytes = index_bytes;
-    for (uint64_t at = 0; why.length == 0 && at < devices.length;) {
-        struct text left = {devices.bytes + at, devices.length - at};
-        struct text device = {};
-        struct text old_name = {};
-        set_next(&left, &device);
-        at = devices.length - left.length;
-        entry = disk_driver_of(index, record_part(device, 1, 0, 0));
+    for (uint64_t at = 0; why.length == 0 && at < device_count; at++) {
+        struct device *device = &devices[at];
+        struct text kind = record_part((struct text){device->record, device->length}, 1, 0, 0);
+        entry = disk_driver_of(index, kind);
         if (entry.length == 0) {
             continue;
         }
-        driver_of(record_part(device, 1, 0, 0), &old_name);
-        for (uint64_t place = 0; place < running_count; place++) {
-            if (old_name.length > 0 && text_same(running_name(place), old_name)) {
-                ask.length = 0;
-                build_record(&ask, TEXT("STOP"));
-                build_field(&ask, old_name);
-                send(TEXT("CORE"), &ask, &answer);
-                running[place][0] = 0;
-            }
+        uint8_t *old = running_place(name_of(device->driver));
+        if (device->driver[0] != 0 && old != nullptr) {
+            ask.length = 0;
+            build_record(&ask, TEXT("STOP"));
+            build_field(&ask, name_of(device->driver));
+            send(TEXT("CORE"), &ask, &answer);
+            old[0] = 0;
         }
         why = load(record_part(entry, 0, 0, 0), &module);
         why = why.length > 0 ? why : give(device, record_part(entry, 0, 0, 0), module);
     }
     for (struct text rest = index; why.length == 0 && set_next(&rest, &entry);) {
         struct text name = record_part(entry, 0, 0, 0);
-        bool begins = false;
-        if (!text_same(record_part(entry, 3, 0, 0), TEXT("yes")) || is_running(name) ||
-            record_part(entry, 6, 0, 0).length > 0) {
-            continue;
-        }
-        for (uint64_t value = 1; record_part(entry, 2, value, 0).length > 0; value++) {
-            begins = begins || text_same(record_part(entry, 2, value, 1), TEXT("BEGIN"));
-        }
-        why = load(name, &module);
-        why = why.length > 0 ? why : start_module(name, module, (struct text){}, &answer);
-        if (why.length == 0) {
-            settle(name);
-        }
-        if (why.length == 0 && begins) {
-            // Posted, not called: to begin, the module may need others started, and
-            // the manager must be free to start them.
-            ask.length = 0;
-            build_record(&ask, TEXT("BEGIN"));
-            module_post(name, built(&ask));
+        if (text_same(record_part(entry, 3, 0, 0), TEXT("yes")) && running_place(name) == nullptr &&
+            record_part(entry, 6, 0, 0).length == 0) {
+            why = load(name, &module);
+            why = why.length > 0 ? why : start_plain(name, module);
         }
     }
-    // Every module started before this one could read its settings gets them now.
-    for (uint64_t place = 0; why.length == 0 && place < running_count; place++) {
-        if (running[place][0] != 0 && !text_same(running_name(place), module_name) &&
-            !text_same(running_name(place), TEXT("TERMINAL"))) {
-            settle(running_name(place));
+    // Every module started before its settings could be read gets them now.
+    for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
+        if (running[place][0] != 0 && !text_same(name_of(running[place]), TEXT("TERMINAL"))) {
+            settle(name_of(running[place]));
         }
     }
     return why;
 }
 
-// START: the core's one request at start-up. Its records are the bundle. Each record
-// of the bundle's MODULES file is a module's name, then a set: the lines of its
-// declaration and its CODE. Starts every module that drives no device, then gives
-// each device to its driver, beginning with those the boot loader handed over.
+// Asks the core for a record of every running copy (see its TASKS operation).
+static struct text tasks(void) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("TASKS"));
+    send(TEXT("CORE"), &ask, &answer);
+    return answer;
+}
+
+// START: the core's request at start-up. Its records are the bundle. Starts every
+// bundle module that drives no device, then gives each device to its driver,
+// beginning with those the boot loader handed over, then starts what is on disk.
+// With AGAIN in field 1 the manager itself is being started again after failing:
+// the system is running, and the manager only finds out what is.
 void do_start(const struct request *request, struct builder *reply) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text entry = {};
-    bundle = request->records;
-    account = request->account;
-    memcpy(running[running_count++], module_name.bytes, module_name.length);
-    build_record(&ask, TEXT("HANDOVER"));
+    build_record(&ask, TEXT("MEMORY"));
+    build_number(&ask, field_mark, request->records.length);
     struct text why = send(TEXT("CORE"), &ask, &answer);
-    while (why.length == 0 && set_next(&answer, &entry)) {
-        build_record(&devices, entry);
+    if (why.length > 0) {
+        reply_error(reply, why);
+        return;
+    }
+    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
+    memcpy((void *)at, request->records.bytes, request->records.length);
+    bundle = (struct text){(const uint8_t *)at, request->records.length};
+    if (text_same(record_part(request->record, 1, 0, 0), TEXT("AGAIN"))) {
+        for (struct text rest = tasks(); set_next(&rest, &entry);) {
+            uint8_t *place = running_place((struct text){});
+            if (place != nullptr && running_place(record_part(entry, 1, 0, 0)) == nullptr) {
+                name_set(place, record_part(entry, 1, 0, 0));
+            }
+        }
+        return;
+    }
+    name_set(running[0], module_name);
+    ask.length = 0;
+    build_record(&ask, TEXT("HANDOVER"));
+    why = send(TEXT("CORE"), &ask, &answer);
+    while (why.length == 0 && device_count < most_devices && set_next(&answer, &entry)) {
+        memcpy(devices[device_count].record, entry.bytes, entry.length);
+        devices[device_count++].length = entry.length;
     }
     for (struct text rest = bundle; why.length == 0 && set_next(&rest, &entry);) {
         struct text name = record_part(entry, 1, 0, 0);
         struct text module = record_raw(record_raw(entry));
-        if (!is_running(name) && set_find(module, TEXT("drives")).length == 0) {
+        if (running_place(name) == nullptr && set_find(module, TEXT("drives")).length == 0) {
             why = start_module(name, module, (struct text){}, &answer);
         }
     }
-    // The set of devices grows as drivers find more, so walk it by position.
-    for (uint64_t at = 0; why.length == 0 && at < devices.length;) {
-        struct text rest = {devices.bytes + at, devices.length - at};
-        set_next(&rest, &entry);
-        at = devices.length - rest.length;
-        why = drive(entry);
-    }
-    if (why.length == 0 && devices.full) {
-        why = TEXT("Too many devices to keep track of.");
+    // More devices are found as drivers are given theirs, so the count grows.
+    for (uint64_t index = 0; why.length == 0 && index < device_count; index++) {
+        struct device *device = &devices[index];
+        struct text name = {};
+        struct text module =
+            bundled(&name, record_part((struct text){device->record, device->length}, 1, 0, 0));
+        if (module.length > 0) {
+            why = give(device, name, module);
+        }
     }
     if (why.length == 0) {
         why = start_from_disk();
@@ -317,23 +396,93 @@ void do_start(const struct request *request, struct builder *reply) {
     }
 }
 
+// Says whether a module has failed as often as the parameter RESTARTS allows within
+// the number of seconds the parameter PERIOD gives, counting a failure now if told
+// of one. Such a module is left stopped (spec section 4, "When a module fails").
+static bool keeps_failing(struct text name, bool failed_now) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("TIME"));
+    send(TEXT("CORE"), &ask, &answer);
+    uint64_t now = text_number(record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+    uint64_t entry = 0;
+    while (entry < most_modules - 1 && failures[entry].name[0] != 0 &&
+           !text_same(name_of(failures[entry].name), name)) {
+        entry++;
+    }
+    name_set(failures[entry].name, name);
+    uint64_t recent = 0;
+    for (uint64_t index = 0; index < failures[entry].count; index++) {
+        if (now - failures[entry].times[index] < parameter_period * 100) {
+            failures[entry].times[recent++] = failures[entry].times[index];
+        }
+    }
+    failures[entry].count = recent;
+    if (recent >= parameter_restarts || recent == most_remembered) {
+        return true;
+    }
+    if (failed_now) {
+        failures[entry].times[failures[entry].count++] = now;
+    }
+    return false;
+}
+
 // WANT: the core's request when something calls a module that is not running. Field 1
-// is the module's name. Its built form is the record of that name in the system
-// account's CODE file.
+// is the module's name.
 void do_want(const struct request *request, struct builder *reply) {
     struct text name = record_part(request->record, 1, 0, 0);
     struct text module = {};
-    struct text answer = {};
-    account = request->account;
-    struct text why = load(name, &module);
-    if (why.length == 0) {
-        why = start_module(name, module, (struct text){}, &answer);
-    }
+    struct text why = keeps_failing(name, false)
+                          ? TEXT("That module keeps failing and has been left stopped.")
+                          : load(name, &module);
+    why = why.length > 0 ? why : start_plain(name, module);
     if (why.length > 0) {
         reply_error(reply, why);
-        return;
     }
-    settle(name);
+}
+
+// FAILED: the core's request when it has stopped a module that failed. Field 1 is the
+// module's name. The module is started again, fresh, with the devices it drove,
+// unless it keeps failing: then it is left stopped.
+void do_failed(const struct request *request, struct builder *reply) {
+    static uint8_t kept[name_room];
+    struct text module = {};
+    (void)reply;
+    name_set(kept, record_part(request->record, 1, 0, 0));
+    struct text name = name_of(kept);
+    uint8_t *place = running_place(name);
+    if (place != nullptr) {
+        place[0] = 0;
+    }
+    struct text why = keeps_failing(name, true) ? TEXT("it keeps failing") : load(name, &module);
+    if (why.length == 0) {
+        bool drove = false;
+        for (uint64_t index = 0; why.length == 0 && index < device_count; index++) {
+            if (text_same(name_of(devices[index].driver), name)) {
+                // Read the code afresh for each device: a copy read from disk does
+                // not outlast the next request.
+                devices[index].driver[0] = 0;
+                why = load(name, &module);
+                why = why.length > 0 ? why : give(&devices[index], name, module);
+                drove = true;
+            }
+        }
+        if (drove && why.length == 0) {
+            settle(name);
+        } else if (!drove) {
+            why = start_plain(name, module);
+        }
+    }
+    if (why.length == 0) {
+        event(event_restarted, name);
+    } else {
+        uint8_t bytes[200];
+        struct builder detail = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&detail, name);
+        build_text(&detail, TEXT(" was left stopped: "));
+        build_text(&detail, why);
+        event(event_stopped, (struct text){bytes + 4, detail.length - 4});
+    }
 }
 
 // ACT: the accounts module's request once it has checked that the terminal may enter
@@ -353,3 +502,78 @@ void do_act(const struct request *request, struct builder *reply) {
         reply_error(reply, why);
     }
 }
+
+// The manager serves two system files, which are not on disk but are what it and the
+// core know (spec section 6, "How long a module runs", and section 4, "Hardware
+// access for driver modules"):
+//     TASKS    a record for each running copy: its number, then its module, its
+//              account, when it started, what it is doing and its pages of memory.
+//              An account sees its own copies; deleting a record stops the copy.
+//     DEVICES  a record for each device, with the module that drives it in field 2.
+
+// Says whether a record is one of those a request asks for: any, for SCAN, or for
+// READ and DELETE those whose identifiers are the values of field 2.
+static bool asked_for(const struct request *request, struct text record) {
+    struct text wanted = record_part(request->record, 2, 0, 0);
+    if (text_same(record_part(request->record, 0, 0, 0), TEXT("SCAN"))) {
+        return true;
+    }
+    for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
+        if (text_same(record_part(wanted, 0, index, 0), record_part(record, 0, 0, 0))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void serve(const struct request *request, struct builder *reply) {
+    static uint8_t reply_bytes[1 << 17];
+    struct text file = record_part(request->record, 1, 1, 0);
+    struct text record = {};
+    bool stopping = text_same(record_part(request->record, 0, 0, 0), TEXT("DELETE"));
+    bool everything = text_same(request->account, account);
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    if (text_same(file, TEXT("TASKS"))) {
+        static uint8_t list[1 << 14];
+        struct text all = tasks();
+        all.length = all.length < sizeof list ? all.length : 0;
+        memcpy(list, all.bytes, all.length);
+        all.bytes = list;
+        while (set_next(&all, &record)) {
+            bool own = everything || text_same(record_part(record, 2, 0, 0), request->account);
+            if (!own || !asked_for(request, record)) {
+                continue;
+            }
+            if (stopping) {
+                struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+                struct text answer = {};
+                uint8_t *place = running_place(record_part(record, 1, 0, 0));
+                build_record(&ask, TEXT("STOP"));
+                build_field(&ask, (struct text){});
+                build_field(&ask, record_part(record, 0, 0, 0));
+                if (send(TEXT("CORE"), &ask, &answer).length == 0 && place != nullptr) {
+                    place[0] = 0;
+                }
+            } else {
+                build_record(reply, record);
+            }
+        }
+    } else if (text_same(file, TEXT("DEVICES")) && !stopping) {
+        for (uint64_t index = 0; index < device_count; index++) {
+            record = (struct text){devices[index].record, devices[index].length};
+            if (asked_for(request, record)) {
+                build_record(reply, (struct text){});
+                build_changed(reply, record, 2, 0, 0, name_of(devices[index].driver));
+            }
+        }
+    } else {
+        reply_error(reply, TEXT("The manager cannot do that with that file."));
+    }
+}
+
+void do_read(const struct request *request, struct builder *reply) { serve(request, reply); }
+
+void do_scan(const struct request *request, struct builder *reply) { serve(request, reply); }
+
+void do_delete(const struct request *request, struct builder *reply) { serve(request, reply); }

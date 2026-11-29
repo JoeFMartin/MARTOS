@@ -13,7 +13,8 @@
 //     < record           a record of the reply expected
 //     repeat N           the next request is made N times; {#} in its lines is the count
 // In a record ^ is the field mark, ] the value mark and \ the subvalue mark, %XX is
-// the byte with that hexadecimal code, and {N*text} is text repeated N times.
+// the byte with that hexadecimal code, and {N*text} is text repeated N times. In a
+// reply expected, * stands for any run of bytes, for what differs from run to run.
 //
 // The module's calls to other modules are answered here: CORE gives memory, and NVME
 // is the disk image, in blocks of 512 bytes. Any other module is started as a process
@@ -211,13 +212,43 @@ static uint64_t next_request(void) {
     return length;
 }
 
+// Says whether text is what a pattern describes, where * in the pattern stands for
+// any run of bytes.
+static bool matches(struct text pattern, struct text text) {
+    while (pattern.length > 0 && pattern.bytes[0] != '*') {
+        if (text.length == 0 || text.bytes[0] != pattern.bytes[0]) {
+            return false;
+        }
+        pattern = (struct text){pattern.bytes + 1, pattern.length - 1};
+        text = (struct text){text.bytes + 1, text.length - 1};
+    }
+    if (pattern.length == 0) {
+        return text.length == 0;
+    }
+    for (uint64_t skipped = 0; skipped <= text.length; skipped++) {
+        if (matches((struct text){pattern.bytes + 1, pattern.length - 1},
+                    (struct text){text.bytes + skipped, text.length - skipped})) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void check_reply(struct text reply) {
     struct text wanted = {expected, expected_length};
+    struct text wanted_left = wanted;
+    struct text reply_left = reply;
+    struct text wanted_record = {};
+    struct text reply_record = {};
+    bool same = true;
     if (unchecked) {
         unchecked = false;
         return;
     }
-    if (!text_same(reply, wanted)) {
+    while (same && set_next(&wanted_left, &wanted_record)) {
+        same = set_next(&reply_left, &reply_record) && matches(wanted_record, reply_record);
+    }
+    if (!same || reply_left.length > 0) {
         failures++;
         fprintf(stderr, "request %llu: the reply is not the one expected\n",
                 (unsigned long long)steps);

@@ -55,6 +55,8 @@ struct copy {
     bool asked;               // the manager has been asked to start that module
     uint64_t posts;           // messages posted to it, oldest first: a chain of pages
     uint64_t post_count;
+    uint64_t started;  // when it was started, in ticks
+    uint64_t asked_at; // when the request it awaits a reply to was received
 };
 
 // Posting: a request sent without waiting, whose reply nobody collects (spec section
@@ -74,6 +76,7 @@ static struct copy *current; // the copy whose registers are live; null when non
 static struct copy the_core; // stands for the core where a copy serves a request of its own
 static uint64_t ticks;       // since the core started
 static uint64_t turn_left;   // ticks before the current copy's turn ends
+static bool started_up;      // the manager has answered the core's START
 static struct copy *manager; // the one module the core knows by name
 
 static const struct handover *handed;
@@ -88,6 +91,8 @@ static void name_set(struct name *name, struct text text) {
     name->length = text.length < name_bytes ? text.length : name_bytes;
     memcpy(name->bytes, text.bytes, name->length);
 }
+
+static struct text manager_start(bool again);
 
 static struct copy *find(struct text module) {
     for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
@@ -174,6 +179,7 @@ static void take(struct copy *target) {
             caller->serving != nullptr && !own ? &caller->acting : &caller->account;
         if (hand_over(target, caller, account, name_text(&caller->module), &request, 1)) {
             caller->state = awaiting;
+            caller->asked_at = ticks;
             current = target;
         } else {
             answer_error(caller, TEXT("The request could not be delivered."));
@@ -184,9 +190,9 @@ static void take(struct copy *target) {
 // Stops a copy for good. Everything waiting on it gets an answer (spec section 4).
 static void stop(struct copy *copy) {
     const struct text why = TEXT("The module stopped.");
-    if (copy->serving == &the_core) {
+    if (copy->serving == &the_core && !started_up) {
         arch_serial_write(TEXT("MartinOS: start-up failed, a module stopped\n"));
-    } else if (copy->serving != nullptr) {
+    } else if (copy->serving != nullptr && copy->serving != &the_core) {
         answer_error(copy->serving, why);
     }
     while (copy->callers != nullptr) {
@@ -246,6 +252,7 @@ static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
 }
 
 static void line_up(struct copy *caller, struct copy *target);
+static void want(void);
 
 // Starts a running copy of a module from its built code, with the device memory it is
 // granted, if any. Returns why not, or nothing.
@@ -277,6 +284,7 @@ static struct text start(struct text module, struct text account, struct span im
         return TEXT("The module could not be given its code, memory and device.");
     }
     copy->state = ready;
+    copy->started = ticks;
     for (uint64_t index = 0; index < level_count; index++) {
         if (text_same(level, levels[index])) {
             copy->level = index;
@@ -338,7 +346,7 @@ static void core_operation(struct copy *caller, struct span request) {
     uint8_t code_bytes[name_bytes + 1];
     struct span record_at = {};
     struct span code_at = {};
-    uint8_t reply_bytes[2048];
+    static uint8_t reply_bytes[16384];
     struct builder reply = {.bytes = reply_bytes, .capacity = sizeof reply_bytes};
     span_next(&request, &record_at);
     struct text record = bring(record_at, record_bytes, sizeof record_bytes);
@@ -399,9 +407,37 @@ static void core_operation(struct copy *caller, struct span request) {
         if (copy != nullptr) {
             name_set(&copy->account, record_part(record, 2, 0, 0));
         }
+    } else if (text_same(operation, TEXT("TASKS"))) {
+        // TASKS: replies with a record for each running copy: its number, then its
+        // module, its account, when it started in hundredths of a second, what it is
+        // doing and how many pages of memory it holds.
+        static const struct text doing[] = {
+            [ready] = {(const uint8_t *)"READY", 5},
+            [receiving] = {(const uint8_t *)"IDLE", 4},
+            [calling] = {(const uint8_t *)"CALLING", 7},
+            [awaiting] = {(const uint8_t *)"CALLING", 7},
+            [waiting] = {(const uint8_t *)"WAITING", 7},
+        };
+        why = (struct text){};
+        for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+            if (copy->state != unused) {
+                build_record(&reply, (struct text){});
+                build_number(&reply, 0, (uint64_t)(copy - copies) + 1);
+                build_field(&reply, name_text(&copy->module));
+                build_field(&reply, name_text(&copy->account));
+                build_number(&reply, field_mark, copy->started * 100 / ticks_per_second);
+                build_field(&reply, doing[copy->state]);
+                build_number(&reply, field_mark, space_pages(copy->space));
+            }
+        }
     } else if (text_same(operation, TEXT("STOP"))) {
-        // STOP: stops the running module named in field 1.
-        struct copy *copy = find(record_part(record, 1, 0, 0));
+        // STOP: stops the running module named in field 1, or the copy whose number
+        // is in field 2.
+        uint64_t number = text_number(record_part(record, 2, 0, 0));
+        struct copy *copy =
+            number > 0 && number <= most_copies && copies[number - 1].state != unused
+                ? &copies[number - 1]
+                : find(record_part(record, 1, 0, 0));
         why = copy == nullptr || copy == manager ? TEXT("No such module is running.")
                                                  : (struct text){};
         if (why.length == 0) {
@@ -475,6 +511,87 @@ static void line_up(struct copy *caller, struct copy *target) {
     *last = caller;
 }
 
+// Starts the manager from the bundle and leaves it the core's request: START, with
+// the bundle as its records. Field 1 is AGAIN if the manager is being started after
+// failing, when the rest of the system is already running. Returns why not, or nothing.
+static struct text manager_start(bool again) {
+    static uint8_t request_bytes[24];
+    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    // The bundle is a set of records, each a file's name, then a record of that file.
+    // A record of MODULES is a module's name, then a set: its declaration and its CODE.
+    struct text bundle = {handed->bundle, handed->bundle_bytes};
+    struct text rest = bundle;
+    struct text record = {};
+    struct text why = TEXT("The bundle holds no manager.");
+    while (why.length > 0 && set_next(&rest, &record)) {
+        if (text_same(record_part(record, 0, 0, 0), TEXT("MODULES")) &&
+            text_same(record_part(record, 1, 0, 0), manager_name)) {
+            struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
+            why = start(manager_name, system_account,
+                        (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
+                        (struct text){});
+        }
+    }
+    if (why.length == 0) {
+        build_record(&request, TEXT("START"));
+        build_field(&request, again ? TEXT("AGAIN") : (struct text){});
+        manager = find(manager_name);
+        manager->from_core[0] = built(&request);
+        manager->from_core[1] = bundle;
+    }
+    return why;
+}
+
+// A copy that fails is stopped, and the manager is told, so that it can start the
+// module again (spec section 4, "When a module fails"): the request FAILED, with the
+// module's name in field 1. The core itself starts the manager again.
+constexpr uint64_t most_failed = 8;
+static struct name failed[most_failed];
+static uint64_t failed_count;
+
+static void fail(struct copy *copy) {
+    if (copy == manager) {
+        stop(copy);
+        for (struct copy *other = copies; other < copies + most_copies; other++) {
+            other->asked = false; // whatever the old manager was asked for is asked again
+        }
+        manager_start(true);
+    } else {
+        if (failed_count < most_failed) {
+            failed[failed_count++] = copy->module;
+        }
+        stop(copy);
+        want();
+    }
+}
+
+// A copy that has waited too long for a reply marks a module that has stopped
+// answering. The one to blame is at the end of the chain of copies waiting on each
+// other: the one that is not itself waiting for a reply.
+constexpr uint64_t reply_limit = 30 * ticks_per_second;
+
+static void fail_overdue(void) {
+    for (struct copy *caller = copies; caller < copies + most_copies; caller++) {
+        if (caller->state != awaiting || ticks - caller->asked_at <= reply_limit) {
+            continue;
+        }
+        struct copy *blamed = nullptr;
+        for (struct copy *link = caller; link != nullptr && link->state == awaiting;
+             link = blamed) {
+            blamed = nullptr;
+            for (struct copy *other = copies; other < copies + most_copies; other++) {
+                if (other->state != unused && other->serving == link) {
+                    blamed = other;
+                }
+            }
+        }
+        if (blamed != nullptr) {
+            fail(blamed);
+            return;
+        }
+    }
+}
+
 // A module that is not running is started when something first calls it (spec
 // section 8, "Startup order"). The caller waits while the manager, the next time it
 // is free, is asked to start the module: the request WANT, with the name in field 1.
@@ -484,9 +601,22 @@ static void want(void) {
     static uint8_t request_bytes[name_bytes + 16];
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct name account = {};
+    if (manager->state == receiving && failed_count > 0) {
+        build_record(&request, TEXT("FAILED"));
+        build_field(&request, name_text(&failed[0]));
+        name_set(&account, system_account);
+        struct span whole = {0, (uint64_t)request_bytes, request.length};
+        if (hand_over(manager, &the_core, &account, TEXT("CORE"), &whole, 1)) {
+            for (uint64_t index = 1; index < failed_count; index++) {
+                failed[index - 1] = failed[index];
+            }
+            failed_count--;
+        }
+    }
     for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
         if (manager->state == receiving && copy->state == calling && copy->wanted.length > 0 &&
             !copy->asked) {
+            request.length = 0;
             build_record(&request, TEXT("WANT"));
             build_field(&request, name_text(&copy->wanted));
             name_set(&account, system_account);
@@ -610,17 +740,16 @@ static void receive(struct copy *copy) {
 }
 
 static void reply(struct copy *copy) {
-    static bool started;
     struct copy *caller = copy->serving;
     struct span bytes = {copy->space, trap_argument(&copy->context, 1),
                          trap_argument(&copy->context, 2)};
     uint8_t reply_bytes[256];
     struct text why = {};
     copy->serving = nullptr;
-    if (caller == &the_core && !started) {
+    if (caller == &the_core && !started_up) {
         // The manager has answered the core's START, so start-up is over.
         struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
-        started = true;
+        started_up = true;
         if (reply_failed(&set, &why)) {
             arch_serial_write(TEXT("MartinOS: start-up failed: "));
             arch_serial_write(why);
@@ -628,7 +757,7 @@ static void reply(struct copy *copy) {
         } else {
             arch_serial_write(TEXT("MartinOS started\n"));
         }
-    } else if (caller == &the_core) {
+    } else if (caller == &the_core && wanted_now.length > 0) {
         // The manager has answered a WANT. Whoever still waits for that module gets
         // the manager's reason for not starting it.
         struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
@@ -641,7 +770,7 @@ static void reply(struct copy *copy) {
             }
         }
         wanted_now.length = 0;
-    } else if (caller != nullptr) {
+    } else if (caller != nullptr && caller != &the_core) {
         answer(caller, bytes);
         current = caller; // straight back to the caller
     }
@@ -683,7 +812,16 @@ static void run(struct context *live) {
 }
 
 void copy_tick(struct context *live) {
-    ticks++;
+    if (++ticks % ticks_per_second == 0) {
+        if (current != nullptr) {
+            current->context = *live;
+        }
+        fail_overdue();
+        if (current == nullptr) {
+            run(live);
+            return;
+        }
+    }
     if (current != nullptr) {
         if (--turn_left > 0) {
             return;
@@ -715,7 +853,7 @@ void copy_trap(struct context *live) {
         current->signalled = false;
         break;
     default:
-        stop(current);
+        fail(current);
     }
     run(live);
 }
@@ -743,40 +881,19 @@ void copy_signal(struct context *live, uint64_t line) {
 }
 
 void copy_fault(struct context *live) {
-    stop(current);
+    fail(current);
     run(live);
 }
 
 [[noreturn]] void copies_start(const struct handover *handover) {
-    static uint8_t request_bytes[16];
-    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    build_record(&request, TEXT("START"));
-
-    // The bundle is a set of records, each a file's name, then a record of that file.
-    // A record of MODULES is a module's name, then a set: its declaration and its CODE.
-    struct text bundle = {handover->bundle, handover->bundle_bytes};
-    struct text rest = bundle;
-    struct text record = {};
-    struct text why = TEXT("The bundle holds no manager.");
     handed = handover;
-    while (why.length > 0 && set_next(&rest, &record)) {
-        if (text_same(record_part(record, 0, 0, 0), TEXT("MODULES")) &&
-            text_same(record_part(record, 1, 0, 0), manager_name)) {
-            struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
-            why = start(manager_name, system_account,
-                        (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){});
-        }
-    }
+    struct text why = manager_start(false);
     if (why.length > 0) {
         arch_serial_write(TEXT("MartinOS: start-up failed: "));
         arch_serial_write(why);
         arch_serial_write(TEXT("\n"));
         arch_halt();
     }
-    manager = find(manager_name);
-    manager->from_core[0] = built(&request);
-    manager->from_core[1] = bundle;
     arch_clock_start(ticks_per_second);
     struct context first;
     run(&first);

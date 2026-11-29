@@ -1,0 +1,8 @@
+#! STRUCTURED ALL
+# The machine's devices. The manager serves the file DEVICES from what the drivers found.
+DEVICE^0^TEXT^Device^10
+KIND^1^TEXT^Kind^11
+DRIVER^2^TEXT^Driver^11
+MEMORY^3^TEXT^Memory^24
+SIGNAL^4^TEXT^Signal^6
+DETAIL^5^TEXT^Detail^12

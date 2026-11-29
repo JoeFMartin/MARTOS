@@ -1,7 +1,17 @@
 name: MANAGER
-job: Starts the system's modules and keeps them running.
+job: Starts the system's modules, keeps them running, and shows what is running.
 startup: bundle
+uses: CORE START STOP GRANT HANDOVER TASKS ACCOUNT MEMORY TIME
+uses: STORAGE READ SCAN
+parameter: ACCOUNT TEXT - - HOME load
+parameter: RESTARTS NUMBER 0 100 3 live
+parameter: PERIOD NUMBER 1 86400 60 live
+event: RESTARTED WARNING
+event: STOPPED CRITICAL
 operation: START
 operation: WANT
+operation: FAILED
 operation: ACT
-uses: STORAGE READ
+operation: READ
+operation: SCAN
+operation: DELETE

@@ -299,6 +299,17 @@ static bool write_chosen(struct file to,
     return ask_send(to, &status, &answer);
 }
 
+// A file's name is a word, and words are in capitals.
+static struct text capitals(struct text name) {
+    static uint8_t bytes[64];
+    name.length = name.length < sizeof bytes ? name.length : sizeof bytes;
+    for (uint64_t at = 0; at < name.length; at++) {
+        bytes[at] =
+            name.bytes[at] >= 'a' && name.bytes[at] <= 'z' ? name.bytes[at] - 32 : name.bytes[at];
+    }
+    return (struct text){bytes, name.length};
+}
+
 // Makes a file, and for a structured one its dictionary, and the word that names it
 // in the account's vocabulary (spec section 2, "File").
 static bool create(struct text name, struct text kind) {
@@ -461,6 +472,7 @@ void do_select(const struct request *request, struct builder *reply) {
     ask_begin(TEXT("SCAN"), to);
     if (!ask_send(to, &status, &answer)) {
         // The target is not a file yet: make it, and give it this file's names.
+        to.name = capitals(to.name);
         static uint8_t dictionary_bytes[80];
         struct builder dictionary = {.bytes = dictionary_bytes,
                                      .capacity = sizeof dictionary_bytes};
@@ -536,16 +548,7 @@ void do_create(const struct request *request, struct builder *reply) {
     struct text kind = parameter_kind;
     uint64_t count = 0;
     for (; record_part(wanted, 0, count + 1, 0).length > 0; count++) {
-        // A file's name is a word, and words are in capitals.
-        static uint8_t capitals[64];
-        struct text name = record_part(wanted, 0, count + 1, 0);
-        name.length = name.length < sizeof capitals ? name.length : sizeof capitals;
-        for (uint64_t at = 0; at < name.length; at++) {
-            uint8_t byte = name.bytes[at];
-            capitals[at] = byte >= 'a' && byte <= 'z' ? byte - 32 : byte;
-        }
-        name.bytes = capitals;
-        if (!create(name, kind)) {
+        if (!create(capitals(record_part(wanted, 0, count + 1, 0)), kind)) {
             reply_error(reply, why);
             return;
         }

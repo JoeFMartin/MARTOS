@@ -85,6 +85,20 @@ static void destroy(uint64_t table, int level, uint64_t count) {
     page_give(table);
 }
 
+// Counts the pages a table leads to.
+static uint64_t count(uint64_t table, int level, uint64_t entries_used) {
+    const uint64_t *entry = memory_at(table);
+    uint64_t pages = 0;
+    for (uint64_t index = 0; index < entries_used; index++) {
+        if ((entry[index] & present) != 0) {
+            pages += level > 0 ? count(entry[index] & where, level - 1, entries) : 1;
+        }
+    }
+    return pages;
+}
+
+uint64_t space_pages(uint64_t space) { return count(space, top_level, entries / 2); }
+
 void space_destroy(uint64_t space) {
     if (entered == space) {
         space_enter(0);

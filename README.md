@@ -130,8 +130,15 @@ among earlier sentences), and the manager has the core move the terminal. The
 system account makes accounts and any account can set its own password, by writes to
 the ACCOUNTS file. The input line shows the account.
 
-Not there yet, in the order planned: the system files the manager serves (tasks,
-devices), module failure and replacement, the pointer and moving and
+A module that fails is contained: the core stops it, whoever was waiting on it gets
+an error reply, and the manager starts it again fresh, with the devices it drove. One
+that fails more than the manager's RESTARTS in its PERIOD seconds is left stopped and
+a critical alert says so. A module that takes more than 30 seconds to reply is treated
+as failed. If the manager itself fails, the core starts it again. LIST TASKS shows
+the running copies of the account (all of them, for the system account) and STOP, or
+deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
+
+Not there yet, in the order planned: replacing a module while it runs, the pointer and moving and
 resizing windows, the rest of the storage engine (undo, indexes, delayed writing),
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

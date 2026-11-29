@@ -1,0 +1,8 @@
+#! STRUCTURED ALL
+# The running copies of modules. The manager serves the file TASKS from what the core knows.
+TASK^0^NUMBER^Task^4
+MODULE^1^TEXT^Module^12
+ACCOUNT^2^TEXT^Account^8
+STARTED^3^NUMBER^Started^8
+DOING^4^TEXT^Doing^8
+PAGES^5^NUMBER^Pages^6
