@@ -1,0 +1,680 @@
+// The query module: the standard verbs that work on files of records (spec section
+// 3, "Standard verbs"). Each operation receives a standard request, whose fields
+// module.h lists, and never the sentence itself.
+#include "declared.h"
+
+static const struct text storage = {(const uint8_t *)"STORAGE", 7};
+static const struct text system_account = {(const uint8_t *)"SYSTEM", 6};
+
+// A file as a request names it, and the dictionary that gives its fields names.
+struct file {
+    struct text name;
+    struct text owner;  // empty for the caller's own account
+    struct text server; // the module that reads and writes it
+};
+
+static uint8_t ask_bytes[8 << 20];   // requests to the modules that serve files
+static uint8_t work_bytes[8 << 20];  // records read from a file, as a set
+static uint8_t names_bytes[1 << 16]; // the file's dictionary, as a set
+static uint8_t reply_bytes[8 << 20];
+static uint8_t why_bytes[256]; // what went wrong, kept while other calls are made
+static struct builder ask = {.bytes = ask_bytes, .capacity = sizeof ask_bytes};
+static struct builder work = {.bytes = work_bytes, .capacity = sizeof work_bytes};
+static struct text names;
+static struct text why;
+
+// The records an operation acts on, in order. They lie in work or in the request.
+constexpr uint64_t most_chosen = 100000;
+static struct text chosen[most_chosen];
+static struct text spare[most_chosen];
+static uint64_t chosen_count;
+
+static bool fail(struct text reason) {
+    why.bytes = why_bytes;
+    why.length = reason.length < sizeof why_bytes ? reason.length : sizeof why_bytes;
+    memcpy(why_bytes, reason.bytes, why.length);
+    return false;
+}
+
+static struct file file_from(struct text clause) {
+    struct text server = record_part(clause, 0, 3, 0);
+    return (struct file){record_part(clause, 0, 1, 0), record_part(clause, 0, 2, 0),
+                         server.length > 0 ? server : storage};
+}
+
+// Starts a request to the module that serves a file: the operation, then the file.
+static void ask_begin(struct text operation, struct file file) {
+    ask.length = 0;
+    ask.full = false;
+    build_record(&ask, operation);
+    build_field(&ask, file.name);
+    build_part(&ask, value_mark, file.owner);
+}
+
+// Sends the request. On success the reply's first record is in status and the rest
+// in answer.
+static bool ask_send(struct file file, struct text *status, struct text *answer) {
+    *answer = module_call(file.server, built(&ask));
+    struct text all = *answer;
+    struct text reason = {};
+    if (ask.full) {
+        return fail(TEXT("That is more than one request can hold."));
+    }
+    if (reply_failed(answer, &reason)) {
+        return fail(reason);
+    }
+    set_next(&all, status);
+    return true;
+}
+
+// Loads the dictionary of a file: its own account's first, then the system's. Every
+// dictionary shares one dictionary, the system's DICT.DICT.
+static void names_load(struct file file) {
+    static uint8_t name_bytes[80];
+    struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+    struct text record = {};
+    struct text status = {};
+    struct text answer = {};
+    bool is_dictionary =
+        file.name.length > 5 && text_same((struct text){file.name.bytes, 5}, TEXT("DICT."));
+    build_record(&name, TEXT("DICT."));
+    build_text(&name, is_dictionary ? TEXT("DICT") : file.name);
+    struct text set = built(&name);
+    set_next(&set, &record);
+    struct file dictionary = {record, file.owner, storage};
+    names = (struct text){};
+    for (int layer = is_dictionary ? 1 : 0; layer < 2 && names.length == 0; layer++) {
+        dictionary.owner = layer == 0 ? file.owner : system_account;
+        ask_begin(TEXT("SCAN"), dictionary);
+        if (ask_send(dictionary, &status, &answer) && answer.length <= sizeof names_bytes) {
+            memcpy(names_bytes, answer.bytes, answer.length);
+            names = (struct text){names_bytes, answer.length};
+        }
+    }
+}
+
+// What a name stands for: its field in a record, and whether it is a number.
+struct meaning {
+    uint64_t field;
+    bool number;
+    struct text heading;
+    uint64_t width;
+};
+
+static bool meaning_of(struct text name, struct meaning *meaning) {
+    struct text record = set_find(names, name);
+    if (record.length == 0) {
+        return fail(TEXT("The file's dictionary has no such name."));
+    }
+    struct text heading = record_part(record, 3, 0, 0);
+    *meaning = (struct meaning){
+        .field = text_number(record_part(record, 1, 0, 0)),
+        .number = text_same(record_part(record, 2, 0, 0), TEXT("NUMBER")),
+        .heading = heading.length > 0 ? heading : name,
+        .width = text_number(record_part(record, 4, 0, 0)),
+    };
+    return true;
+}
+
+// Numbers are text. They are compared and added as whole ten-thousandths.
+constexpr int64_t unit = 10000;
+
+static int64_t number_of(struct text text) {
+    int64_t value = 0;
+    int64_t scale = 0;
+    bool negative = text.length > 0 && text.bytes[0] == '-';
+    for (uint64_t at = negative ? 1 : 0; at < text.length; at++) {
+        if (text.bytes[at] == '.' && scale == 0) {
+            scale = 1;
+        } else if (text.bytes[at] >= '0' && text.bytes[at] <= '9' && scale < unit) {
+            value = value * 10 + text.bytes[at] - '0';
+            scale *= 10;
+        } else {
+            break;
+        }
+    }
+    value *= scale == 0 ? unit : unit / scale;
+    return negative ? -value : value;
+}
+
+static void build_amount(struct builder *builder, int64_t amount) {
+    uint64_t whole = (uint64_t)(amount < 0 ? -amount : amount);
+    uint64_t fraction = whole % unit;
+    uint8_t digits[] = {(uint8_t)('0' + fraction / 1000), (uint8_t)('0' + fraction / 100 % 10),
+                        (uint8_t)('0' + fraction / 10 % 10), (uint8_t)('0' + fraction % 10)};
+    uint64_t length = sizeof digits;
+    while (length > 0 && digits[length - 1] == '0') {
+        length--;
+    }
+    build_text(builder, amount < 0 ? TEXT("-") : (struct text){});
+    build_number(builder, 0, whole / unit);
+    build_text(builder, length > 0 ? TEXT(".") : (struct text){});
+    build_text(builder, (struct text){digits, length});
+}
+
+// Compares two pieces of text as the name's type says: below 0, 0 or above 0.
+static int64_t compare(struct text one, struct text other, bool number) {
+    if (number) {
+        return number_of(one) - number_of(other);
+    }
+    for (uint64_t at = 0; at < one.length && at < other.length; at++) {
+        if (one.bytes[at] != other.bytes[at]) {
+            return (int64_t)one.bytes[at] - (int64_t)other.bytes[at];
+        }
+    }
+    return (int64_t)one.length - (int64_t)other.length;
+}
+
+// Says whether a record meets the selection clause. A field with several values
+// meets a condition if any of its values does.
+static bool selected(struct text record, struct text selection, bool *bad) {
+    bool result = true;
+    for (uint64_t index = 1; record_part(selection, 0, index, 0).length > 0; index++) {
+        struct text joiner = record_part(selection, 0, index, 1);
+        struct text test = record_part(selection, 0, index, 3);
+        struct text wanted = record_part(selection, 0, index, 4);
+        struct meaning meaning;
+        if (!meaning_of(record_part(selection, 0, index, 2), &meaning)) {
+            *bad = true;
+            return false;
+        }
+        struct text field = record_part(record, meaning.field, 0, 0);
+        bool met = false;
+        for (uint64_t value = 1; !met; value++) {
+            struct text part = record_part(field, 0, value, 0);
+            if (part.length == 0 && value > 1) {
+                break;
+            }
+            int64_t order = compare(part, wanted, meaning.number);
+            met = text_same(test, TEXT("EQ"))   ? order == 0
+                  : text_same(test, TEXT("NE")) ? order != 0
+                  : text_same(test, TEXT("GT")) ? order > 0
+                  : text_same(test, TEXT("LT")) ? order < 0
+                  : text_same(test, TEXT("GE")) ? order >= 0
+                                                : order <= 0;
+        }
+        result = text_same(joiner, TEXT("OR")) ? result || met : result && met;
+    }
+    return result;
+}
+
+// Sorts the chosen records by the names of the order clause, by merging.
+static bool sort(struct text order) {
+    struct meaning keys[8];
+    uint64_t key_count = 0;
+    for (; key_count < 8 && record_part(order, 0, key_count + 1, 0).length > 0; key_count++) {
+        if (!meaning_of(record_part(order, 0, key_count + 1, 0), &keys[key_count])) {
+            return false;
+        }
+    }
+    for (uint64_t width = 1; key_count > 0 && width < chosen_count; width *= 2) {
+        for (uint64_t start = 0; start < chosen_count; start += 2 * width) {
+            uint64_t left = start;
+            uint64_t middle = start + width < chosen_count ? start + width : chosen_count;
+            uint64_t right = middle;
+            uint64_t end = start + 2 * width < chosen_count ? start + 2 * width : chosen_count;
+            for (uint64_t to = start; to < end; to++) {
+                int64_t difference = 0;
+                for (uint64_t key = 0;
+                     key < key_count && difference == 0 && left < middle && right < end; key++) {
+                    difference = compare(record_part(chosen[left], keys[key].field, 0, 0),
+                                         record_part(chosen[right], keys[key].field, 0, 0),
+                                         keys[key].number);
+                }
+                spare[to] = left < middle && (right >= end || difference <= 0) ? chosen[left++]
+                                                                               : chosen[right++];
+            }
+        }
+        memcpy(chosen, spare, chosen_count * sizeof *chosen);
+    }
+    return true;
+}
+
+// Chooses the records a request acts on: those passed in by THEN if any, else those
+// the records clause names, else the whole file; then only those the selection clause
+// admits, in the order the order clause gives.
+static bool choose(const struct request *request, struct file file) {
+    struct text records = request->records;
+    struct text record = {};
+    struct text status = {};
+    struct text wanted = record_part(request->record, clause_records, 0, 0);
+    struct text selection = record_part(request->record, clause_selection, 0, 0);
+    bool bad = false;
+    names_load(file);
+    work.length = 0;
+    work.full = false;
+    if (records.length == 0 && wanted.length > 0) {
+        ask_begin(TEXT("READ"), file);
+        build_field(&ask, wanted);
+        if (!ask_send(file, &status, &records)) {
+            return false;
+        }
+        memcpy(work.bytes, records.bytes, records.length);
+        records.bytes = work.bytes;
+    } else if (records.length == 0) {
+        // The file comes a part at a time; the reply says where to carry on from.
+        for (struct text from = {}, part = {};;) {
+            ask_begin(TEXT("SCAN"), file);
+            build_field(&ask, from);
+            if (!ask_send(file, &status, &part)) {
+                return false;
+            }
+            while (set_next(&part, &record)) {
+                build_record(&work, record);
+            }
+            from = record_part(status, 2, 0, 0);
+            if (from.length == 0) {
+                break;
+            }
+            static uint8_t from_bytes[24];
+            memcpy(from_bytes, from.bytes, from.length < sizeof from_bytes ? from.length : 0);
+            from.bytes = from_bytes;
+        }
+        records = built(&work);
+    }
+    chosen_count = 0;
+    while (set_next(&records, &record)) {
+        if (selected(record, selection, &bad) && chosen_count < most_chosen) {
+            chosen[chosen_count++] = record;
+        }
+    }
+    if (work.full || chosen_count == most_chosen) {
+        return fail(TEXT("That is more records than can be worked on at once."));
+    }
+    return !bad && sort(record_part(request->record, clause_order, 0, 0));
+}
+
+// Begins a reply in this module's own memory: the first record, with a one-line message.
+static void reply_begin(struct builder *reply) {
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    build_field(reply, (struct text){});
+}
+
+// Adds "N record" or "N records" and what was done to them.
+static void build_count(struct builder *reply, uint64_t count, struct text noun, struct text done) {
+    build_number(reply, 0, count);
+    build_text(reply, TEXT(" "));
+    build_text(reply, noun);
+    build_text(reply, count == 1 ? (struct text){} : TEXT("s"));
+    build_text(reply, done);
+}
+
+// Writes every chosen record to a file, each first changed by change if given.
+static bool write_chosen(struct file to,
+                         void (*change)(struct text record, const struct request *request),
+                         const struct request *request) {
+    struct text status = {};
+    struct text answer = {};
+    ask_begin(TEXT("WRITE"), to);
+    for (uint64_t index = 0; index < chosen_count; index++) {
+        if (change != nullptr) {
+            change(chosen[index], request);
+        } else {
+            build_record(&ask, chosen[index]);
+        }
+    }
+    return ask_send(to, &status, &answer);
+}
+
+// Makes a file, and for a structured one its dictionary, and the word that names it
+// in the account's vocabulary (spec section 2, "File").
+static bool create(struct text name, struct text kind) {
+    static uint8_t dictionary_bytes[80];
+    struct builder dictionary = {.bytes = dictionary_bytes, .capacity = sizeof dictionary_bytes};
+    struct text status = {};
+    struct text answer = {};
+    struct text record = {};
+    struct file file = {name, {}, storage};
+    struct file vocabulary = {TEXT("VOCABULARY"), {}, storage};
+    bool raw = text_same(kind, TEXT("RAW"));
+    ask_begin(TEXT("CREATE"), file);
+    build_field(&ask, raw ? kind : TEXT("STRUCTURED"));
+    if (!ask_send(file, &status, &answer)) {
+        return false;
+    }
+    if (!raw) {
+        build_record(&dictionary, TEXT("DICT."));
+        build_text(&dictionary, name);
+        struct text set = built(&dictionary);
+        set_next(&set, &record);
+        file.name = record;
+        ask_begin(TEXT("CREATE"), file);
+        build_field(&ask, TEXT("STRUCTURED"));
+        if (!ask_send(file, &status, &answer)) {
+            return false;
+        }
+    }
+    ask_begin(TEXT("WRITE"), vocabulary);
+    build_record(&ask, name);
+    build_field(&ask, TEXT("FILE"));
+    build_field(&ask, (struct text){});
+    build_field(&ask, name);
+    return ask_send(vocabulary, &status, &answer);
+}
+
+// LIST: shows the chosen records as a table: a column for each name of the names
+// clause, or with none, for the identifier and every name in the dictionary.
+void do_list(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct text wanted = record_part(request->record, clause_names, 0, 0);
+    struct meaning columns[32];
+    uint64_t column_count = 0;
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    for (uint64_t index = 1; column_count < 32; index++) {
+        struct text name = record_part(wanted, 0, index, 0);
+        struct text entry = {};
+        if (wanted.length == 0) {
+            // No names asked for: the identifier, then the dictionary's names in the
+            // order of their fields, for as far as the fields have names.
+            struct text rest = names;
+            while (set_next(&rest, &entry) && name.length == 0) {
+                if (text_number(record_part(entry, 1, 0, 0)) == column_count) {
+                    name = record_part(entry, 0, 0, 0);
+                }
+            }
+            if (name.length == 0 && column_count == 0) {
+                columns[column_count++] = (struct meaning){.heading = TEXT("ID")};
+                continue;
+            }
+        }
+        if (name.length == 0) {
+            break;
+        }
+        if (!meaning_of(name, &columns[column_count++])) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    // A column is as wide as its dictionary says, or else as its widest entry.
+    for (uint64_t column = 0; column < column_count; column++) {
+        struct meaning *meaning = &columns[column];
+        for (uint64_t index = 0; meaning->width == 0 && index < chosen_count; index++) {
+            uint64_t length = record_part(chosen[index], meaning->field, 0, 0).length;
+            meaning->width = length > meaning->width ? length : meaning->width;
+        }
+        meaning->width =
+            meaning->heading.length > meaning->width ? meaning->heading.length : meaning->width;
+    }
+    reply_begin(reply);
+    for (uint64_t row = 0; row <= chosen_count; row++) {
+        build_record(reply, (struct text){});
+        for (uint64_t column = 0; column < column_count; column++) {
+            const struct meaning *meaning = &columns[column];
+            struct text cell =
+                row == 0 ? meaning->heading : record_part(chosen[row - 1], meaning->field, 0, 0);
+            uint64_t length = cell.length < meaning->width ? cell.length : meaning->width;
+            bool right = meaning->number && row > 0;
+            build_text(reply, column > 0 ? TEXT("  ") : (struct text){});
+            for (uint64_t pad = length; right && pad < meaning->width; pad++) {
+                build_text(reply, TEXT(" "));
+            }
+            for (uint64_t at = 0; at < length; at++) {
+                // Several values in one field are shown with commas between them.
+                uint8_t byte = cell.bytes[at] >= subvalue_mark ? ',' : cell.bytes[at];
+                build_text(reply, (struct text){&byte, 1});
+            }
+            for (uint64_t pad = length; !right && pad < meaning->width; pad++) {
+                build_text(reply, TEXT(" "));
+            }
+        }
+        // No spaces at the end of a line. Adding nothing brings the record's length up to date.
+        while (reply->length > 0 && reply->bytes[reply->length - 1] == ' ') {
+            reply->length--;
+        }
+        build_text(reply, (struct text){});
+    }
+    if (reply->full) {
+        reply_error(reply, TEXT("That is more than one reply can hold."));
+    }
+}
+
+// SELECT: produces the chosen records, for THEN, or with a target keeps them in the
+// file the target names, making it if need be with a copy of this file's dictionary.
+void do_select(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct text target = record_part(request->record, clause_target, 0, 0);
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    if (target.length == 0) {
+        for (uint64_t index = 0; index < chosen_count; index++) {
+            build_record(reply, chosen[index]);
+        }
+        return;
+    }
+    struct file to = file_from(target);
+    struct text status = {};
+    struct text answer = {};
+    ask_begin(TEXT("SCAN"), to);
+    if (!ask_send(to, &status, &answer)) {
+        // The target is not a file yet: make it, and give it this file's names.
+        static uint8_t dictionary_bytes[80];
+        struct builder dictionary = {.bytes = dictionary_bytes,
+                                     .capacity = sizeof dictionary_bytes};
+        struct text record = {};
+        struct text rest = names;
+        build_record(&dictionary, TEXT("DICT."));
+        build_text(&dictionary, to.name);
+        struct text set = built(&dictionary);
+        set_next(&set, &record);
+        struct file its_names = {record, {}, storage};
+        if (!create(to.name, (struct text){})) {
+            reply_error(reply, why);
+            return;
+        }
+        ask_begin(TEXT("WRITE"), its_names);
+        while (set_next(&rest, &record)) {
+            build_record(&ask, record);
+        }
+        if (names.length > 0 && !ask_send(its_names, &status, &answer)) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    if (!write_chosen(to, nullptr, request)) {
+        reply_error(reply, why);
+        return;
+    }
+    build_count(reply, chosen_count, TEXT("record"), TEXT(" selected"));
+}
+
+// COUNT: says how many records were chosen.
+void do_count(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    build_count(reply, chosen_count, TEXT("record"), (struct text){});
+}
+
+// SUM: totals each name of the names clause over the chosen records.
+void do_sum(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct text wanted = record_part(request->record, clause_names, 0, 0);
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
+        struct meaning meaning;
+        int64_t total = 0;
+        if (!meaning_of(record_part(wanted, 0, index, 0), &meaning)) {
+            reply_error(reply, why);
+            return;
+        }
+        for (uint64_t record = 0; record < chosen_count; record++) {
+            struct text field = record_part(chosen[record], meaning.field, 0, 0);
+            for (uint64_t value = 1; record_part(field, 0, value, 0).length > 0; value++) {
+                total += number_of(record_part(field, 0, value, 0));
+            }
+        }
+        build_text(reply, index > 1 ? TEXT("  ") : (struct text){});
+        build_amount(reply, total);
+    }
+}
+
+// CREATE: makes a file for each identifier of the records clause. The setting KIND
+// says what kind, STRUCTURED unless it is RAW.
+void do_create(const struct request *request, struct builder *reply) {
+    struct text wanted = record_part(request->record, clause_records, 0, 0);
+    struct text settings = record_part(request->record, clause_settings, 0, 0);
+    struct text kind = {};
+    uint64_t count = 0;
+    for (uint64_t index = 1; record_part(settings, 0, index, 0).length > 0; index++) {
+        if (text_same(record_part(settings, 0, index, 1), TEXT("KIND"))) {
+            kind = record_part(settings, 0, index, 2);
+        }
+    }
+    for (; record_part(wanted, 0, count + 1, 0).length > 0; count++) {
+        if (!create(record_part(wanted, 0, count + 1, 0), kind)) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    reply_begin(reply);
+    build_count(reply, count, TEXT("file"), TEXT(" created"));
+}
+
+// Adds to the request being written a record with every name of the names clause
+// set to the target.
+static void set_names(struct text record, const struct request *request) {
+    static uint8_t stage_bytes[2][1 << 20];
+    struct text wanted = record_part(request->record, clause_names, 0, 0);
+    struct text target = record_part(request->record, clause_target, 0, 0);
+    for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
+        struct builder stage = {.bytes = stage_bytes[index % 2], .capacity = sizeof stage_bytes[0]};
+        struct meaning meaning = {};
+        meaning_of(record_part(wanted, 0, index, 0), &meaning);
+        build_record(&stage, (struct text){});
+        build_changed(&stage, record, meaning.field, 0, 0, target);
+        struct text set = built(&stage);
+        set_next(&set, &record);
+    }
+    build_record(&ask, record);
+}
+
+// SET: writes the target into each name of the names clause, in the chosen records
+// and in a new record for each identifier of the records clause that has none.
+void do_set(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct text wanted = record_part(request->record, clause_records, 0, 0);
+    struct text names_wanted = record_part(request->record, clause_names, 0, 0);
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    for (uint64_t index = 1; record_part(names_wanted, 0, index, 0).length > 0; index++) {
+        struct meaning meaning;
+        if (!meaning_of(record_part(names_wanted, 0, index, 0), &meaning) || meaning.field == 0) {
+            reply_error(reply,
+                        meaning.field == 0 ? TEXT("A record's identifier cannot be set.") : why);
+            return;
+        }
+    }
+    for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
+        struct text identifier = record_part(wanted, 0, index, 0);
+        bool found = false;
+        for (uint64_t record = 0; record < chosen_count && !found; record++) {
+            found = text_same(record_part(chosen[record], 0, 0, 0), identifier);
+        }
+        if (!found && chosen_count < most_chosen && request->records.length == 0 &&
+            record_part(request->record, clause_selection, 0, 0).length == 0) {
+            chosen[chosen_count++] = identifier;
+        }
+    }
+    if (!write_chosen(file, set_names, request)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    build_count(reply, chosen_count, TEXT("record"), TEXT(" set"));
+}
+
+// COPY: writes the chosen records to the file the target names.
+void do_copy(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct file to = file_from(record_part(request->record, clause_target, 0, 0));
+    if (!choose(request, file) || !write_chosen(to, nullptr, request)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    build_count(reply, chosen_count, TEXT("record"), TEXT(" copied"));
+}
+
+// DELETE: removes the chosen records; or, with no records clause, selection or
+// records passed in, the whole file, its dictionary and its word. Asked to check, it
+// says what it would do and, in field 2 of the reply, how many records that is.
+void do_delete(const struct request *request, struct builder *reply) {
+    static uint8_t dictionary_bytes[80];
+    struct builder dictionary = {.bytes = dictionary_bytes, .capacity = sizeof dictionary_bytes};
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct file vocabulary = {TEXT("VOCABULARY"), {}, storage};
+    struct text status = {};
+    struct text answer = {};
+    struct text record = {};
+    bool whole = request->records.length == 0 &&
+                 record_part(request->record, clause_records, 0, 0).length == 0 &&
+                 record_part(request->record, clause_selection, 0, 0).length == 0;
+    bool check = record_part(request->record, clause_check, 0, 0).length > 0;
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    if (check) {
+        build_text(reply, TEXT("Delete "));
+        if (whole) {
+            build_text(reply, TEXT("the whole file "));
+        } else {
+            build_count(reply, chosen_count, TEXT("record"), TEXT(" from "));
+        }
+        build_text(reply, file.name);
+        build_text(reply, TEXT("?"));
+        build_number(reply, field_mark, whole ? UINT32_MAX : chosen_count);
+        return;
+    }
+    if (whole) {
+        build_record(&dictionary, TEXT("DICT."));
+        build_text(&dictionary, file.name);
+        struct text set = built(&dictionary);
+        set_next(&set, &record);
+        struct file its_names = {record, file.owner, storage};
+        ask_begin(TEXT("DROP"), file);
+        if (!ask_send(file, &status, &answer)) {
+            reply_error(reply, why);
+            return;
+        }
+        ask_begin(TEXT("DROP"), its_names);
+        ask_send(its_names, &status, &answer); // a raw file has no dictionary to drop
+        ask_begin(TEXT("DELETE"), vocabulary);
+        build_field(&ask, file.name);
+        ask_send(vocabulary, &status, &answer);
+        build_text(reply, file.name);
+        build_text(reply, TEXT(" deleted"));
+        return;
+    }
+    ask_begin(TEXT("DELETE"), file);
+    build_field(&ask, (struct text){});
+    for (uint64_t index = 0; index < chosen_count; index++) {
+        if (index > 0) {
+            build_part(&ask, value_mark, record_part(chosen[index], 0, 0, 0));
+        } else {
+            build_text(&ask, record_part(chosen[index], 0, 0, 0));
+        }
+    }
+    if (chosen_count > 0 && !ask_send(file, &status, &answer)) {
+        reply_error(reply, why);
+        return;
+    }
+    build_count(reply, chosen_count, TEXT("record"), TEXT(" deleted"));
+}

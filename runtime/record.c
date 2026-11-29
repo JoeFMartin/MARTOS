@@ -135,6 +135,39 @@ void build_number(struct builder *builder, uint8_t mark, uint64_t number) {
     build_text(builder, (struct text){digits + first, sizeof digits - first});
 }
 
+// Copies text with one of its pieces replaced: the piece at wanted[level], counting
+// from 0, where marks[level] divides pieces. A wanted of UINT64_MAX means the whole text.
+static void change(struct builder *builder, struct text text, const uint64_t *wanted, int level,
+                   struct text with) {
+    const uint8_t marks[] = {field_mark, value_mark, subvalue_mark};
+    if (level == 3 || wanted[level] == UINT64_MAX) {
+        build_text(builder, with);
+        return;
+    }
+    uint64_t count = 1;
+    for (uint64_t at = 0; at < text.length; at++) {
+        count += text.bytes[at] == marks[level] ? 1 : 0;
+    }
+    for (uint64_t index = 0; index < count || index <= wanted[level]; index++) {
+        struct text part = index < count ? piece(text, marks[level], index) : (struct text){};
+        if (index > 0) {
+            build_text(builder, (struct text){&marks[level], 1});
+        }
+        if (index == wanted[level]) {
+            change(builder, part, wanted, level + 1, with);
+        } else {
+            build_text(builder, part);
+        }
+    }
+}
+
+void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,
+                   uint64_t subvalue, struct text with) {
+    const uint64_t wanted[] = {field, value == 0 ? UINT64_MAX : value - 1,
+                               subvalue == 0 ? UINT64_MAX : subvalue - 1};
+    change(builder, record, wanted, 0, with);
+}
+
 void reply_error(struct builder *reply, struct text why) {
     reply->length = 0;
     build_record(reply, TEXT("ERROR"));

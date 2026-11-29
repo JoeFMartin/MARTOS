@@ -1,7 +1,7 @@
 """Tests MartinOS:  py test.py
 
 First each module alone: every file in tests/<module>/ is run through that module on
-this computer, with a stand-in for the core (tools/standin.c) and a blank disk.
+this computer, with a stand-in for the core (tools/standin.c) and a copy of the built disk.
 Then the whole system: the built image is started in QEMU without a window, and the
 serial port must say each line of tests/system.txt, in order."""
 
@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from build import BLANK, BUILD, ROOT
+from build import BUILD, IMAGE, ROOT
 from run import SERIAL_LOG, command
 
 SECONDS = 60  # how long the system gets to say everything
@@ -18,7 +18,7 @@ SECONDS = 60  # how long the system gets to say everything
 failed = False
 for test in sorted((ROOT / "tests").glob("*/*.txt")):
     disk = BUILD / "test.img"
-    shutil.copyfile(BLANK, disk)
+    shutil.copyfile(IMAGE, disk)
     program = BUILD / "host" / f"{test.parent.name}.exe"
     result = subprocess.run([program, test, disk], capture_output=True, text=True)
     print(f"{test.relative_to(ROOT)}: {result.stdout.strip() or 'stopped early'}")

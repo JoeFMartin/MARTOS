@@ -1,0 +1,9 @@
+#! STRUCTURED ALL
+# What a dictionary's own records hold, so a dictionary can be listed and changed
+# like any file: the field a name stands for (0 is the identifier), how its text is
+# read, and how it is shown.
+NAME^0^TEXT^Name^16
+FIELD^1^NUMBER^Field^5
+TYPE^2^TEXT^Type^8
+HEADING^3^TEXT^Heading^16
+WIDTH^4^NUMBER^Width^5

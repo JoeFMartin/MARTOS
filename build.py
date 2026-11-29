@@ -12,7 +12,6 @@ import zlib
 ROOT = pathlib.Path(__file__).parent
 BUILD = ROOT / "build"
 IMAGE = BUILD / "martinos.img"
-BLANK = BUILD / "blank.img"  # the same disk with nothing in its partitions, for tests
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
 
 # Programs are looked for on PATH, then where their Windows installers put them.
@@ -114,9 +113,9 @@ def font(source):
 
 
 def system_record(file, name):
-    """Returns a record of one of the system account's files, built from system/."""
+    """Returns a record of one of the system account's raw files, built from system/SYSTEM/."""
     converters = {"FONTS": font}
-    return converters[file](ROOT / "system" / file / f"{name}.txt")
+    return converters[file](ROOT / "system" / "SYSTEM" / file / f"{name}.txt")
 
 
 def declare(source, folder):
@@ -125,7 +124,8 @@ def declare(source, folder):
 
     The header declares one function per operation, named do_ and the operation's name
     in small letters; a module that leaves one out does not link. It also declares each
-    system record the module embeds, named after the file and record in small letters."""
+    system record the module embeds, named after the file and record in small letters.
+    Also returns the declaration's lines as (key, value) pairs."""
     pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
     name = next(value for key, value in pairs if key == "name")
     operations = [value.split()[0] for key, value in pairs if key == "operation"]
@@ -159,22 +159,35 @@ def declare(source, folder):
         FIELD.join(part.encode() for part in ([key, value] if key == "job" else [key, *value.split()]))
         for key, value in pairs
     ]
-    return name, records, folder / "declared.c"
+    return name, pairs, records, folder / "declared.c"
 
 
 def build_modules():
-    """Builds every module. Returns, for each, its declaration's pairs and its built
-    form: a set of records, the declaration's lines and then its built code, CODE."""
+    """Builds every module. Returns, for each, its built form (a set of records: its
+    declaration's lines and then its built code, CODE) and its record in the module
+    index, which the build generates so that it cannot drift from the code."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
     modules = {}
     for source in sorted((ROOT / "modules").iterdir()):
         folder = BUILD / "modules" / source.name
-        name, declaration, table = declare(source / f"{source.name}.decl", folder)
+        name, pairs, declaration, table = declare(source / f"{source.name}.decl", folder)
         objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
         built = folder / f"{source.name}.elf"
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
-        modules[name] = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
+
+        def said(key, joiner=" "):
+            return joiner.join(value for other, value in pairs if other == key)
+
+        # The index record's fields are those of system/SYSTEM/DICT.MODULES.txt. Each
+        # operation is a value: its name, then as subvalues what the declaration says of it.
+        operations = "]".join("\\".join(value.split()) for key, value in pairs if key == "operation")
+        index = "^".join(
+            [name, said("job"), operations, said("startup"), said("priority"), said("uses", "]"),
+             said("drives"), str(built.stat().st_size)]
+        )  # fmt: skip
+        code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
+        modules[name] = (code, index)
     return modules
 
 
@@ -205,14 +218,38 @@ def test_line(prefix, record):
 
 
 def fill_storage(image, modules):
-    """Prepares the storage area of a disk image and writes the system account's files
-    into it, by running the storage engine itself on this computer."""
-    files = {"FONTS": ("RAW", {path.stem: system_record("FONTS", path.stem) for path in (ROOT / "system" / "FONTS").iterdir()})}
+    """Prepares the storage area of a disk image and writes into it the files the
+    system starts with, by running the storage engine itself on this computer.
+
+    system/ has a folder for each account. A file ending .txt is a structured file:
+    each line is a record, written as test files write them, and a first line starting
+    #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
+    file whose records the build converts. The system account also gets the module
+    index, MODULES, and every module's built form, CODE."""
     lines = ["> PREPARE^256", "< OK"]
-    for file, (kind, records) in files.items():
-        lines += [f"> CREATE^{file}^{kind}", "< OK", f"> WRITE^{file}"]
-        lines += [test_line(">", name.encode() + FIELD + content) for name, content in records.items()]
-        lines += ["< OK"]
+
+    def add_file(name, attributes, records):
+        nonlocal lines
+        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", "< OK", f"> WRITE^{name}", *records, "< OK"]
+
+    for account in sorted((ROOT / "system").iterdir()):
+        lines.append(f"= {account.name}")
+        for source in sorted(account.iterdir()):
+            if source.is_dir():
+                records = [
+                    test_line(">", path.stem.encode() + FIELD + system_record(source.name, path.stem))
+                    for path in sorted(source.iterdir())
+                ]
+                add_file(source.name, ["RAW", "ALL"], records)
+            else:
+                text = source.read_text().splitlines()
+                records = [f"> {line}" for line in text if line and not line.startswith("#")]
+                add_file(source.stem, text[0][2:].split(), records)
+    lines.append("= SYSTEM")
+    add_file("MODULES", ["STRUCTURED", "ALL"], [f"> {index}" for code, index in modules.values()])
+    add_file(
+        "CODE", ["RAW"], [test_line(">", name.encode() + FIELD + code) for name, (code, index) in modules.items()]
+    )
     script = BUILD / "fill.txt"
     script.write_text("\n".join(lines) + "\n")
     run(BUILD / "host" / "storage.exe", script, image)
@@ -382,8 +419,12 @@ def main():
     core = build_core()
     modules = build_modules()
     # The start-up bundle is a set of records, each the name of a system file and then
-    # a record of that file. So far it is every module, as records of MODULES.
-    bundle = record_set(FIELD.join([b"MODULES", name.encode(), built]) for name, built in modules.items())
+    # a record of that file: the modules whose declarations say "startup: bundle".
+    bundle = record_set(
+        FIELD.join([b"MODULES", name.encode(), code])
+        for name, (code, index) in modules.items()
+        if "^bundle^" in index
+    )
     limine = ROOT / "boot" / "limine"
     boot = fat16_volume(
         {
@@ -394,7 +435,6 @@ def main():
         },
         BOOT_AT,
     )
-    BLANK.write_bytes(disk_image(bytes(len(boot))))
     IMAGE.write_bytes(disk_image(boot))
     for source in (ROOT / "modules").iterdir():
         build_standin(source.name)

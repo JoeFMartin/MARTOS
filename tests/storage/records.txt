@@ -1,8 +1,5 @@
 # The storage engine: files, records, versions.
 
-> READ^ORDERS^1001
-< ERROR^The disk's storage area has not been prepared.
-
 > PREPARE^64
 < OK
 

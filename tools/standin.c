@@ -44,6 +44,7 @@ static uint64_t expected_length;
 static long repeat_at;     // where in the test file the repeated request starts
 static uint64_t remaining; // how many more times it is to be made
 static uint64_t iteration; // which time this is, from 1
+static uint64_t request_length;
 static uint64_t steps;
 static uint64_t failures;
 
@@ -157,6 +158,7 @@ static uint64_t next_request(void) {
     }
     remaining -= remaining > 0 ? 1 : 0;
     steps++;
+    request_length = length;
     return length;
 }
 
@@ -168,7 +170,7 @@ static void check_reply(struct text reply) {
                 (unsigned long long)steps);
         show("<", wanted);
         show("got", reply);
-        show(">", (struct text){(const uint8_t *)inbox_base, 400});
+        show(">", (struct text){(const uint8_t *)inbox_base, request_length});
     }
 }
 

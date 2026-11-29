@@ -65,6 +65,10 @@ static inline void build_field(struct builder *builder, struct text field) {
 }
 // Adds a mark, unless it is 0, then a number as text.
 void build_number(struct builder *builder, uint8_t mark, uint64_t number);
+// Adds a copy of a record with one part replaced. The part is named as for
+// record_part, and parts the record lacks are made, empty, on the way to it.
+void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,
+                   uint64_t subvalue, struct text with);
 static inline struct text built(const struct builder *builder) {
     return (struct text){builder->bytes, builder->length};
 }

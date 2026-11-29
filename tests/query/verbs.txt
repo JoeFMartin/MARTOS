@@ -1,0 +1,95 @@
+# The query module, given standard requests as the shared reader would make them.
+# Fields: 1 file, 2 records, 3 selection, 4 order, 5 names, 6 target, 7 settings.
+# A condition of a selection is, as subvalues: AND or OR (nothing for the first),
+# a name, a comparison and what to compare with.
+= HOME
+
+> CREATE^^ORDERS
+< OK^1 file created
+
+# The new file's word is in the account's vocabulary, and its dictionary is empty.
+> LIST^VOCABULARY^ORDERS
+< OK^
+< Word          Kind          Means                             Detail        Server
+< ORDERS        FILE                                            ORDERS
+
+# Naming its fields is writing to its dictionary.
+> SET^DICT.ORDERS^CUSTOMER^^^FIELD^1
+< OK^1 record set
+> SET^DICT.ORDERS^DATE^^^FIELD^2
+< OK^1 record set
+> SET^DICT.ORDERS^QUANTITY^^^FIELD^4
+< OK^1 record set
+> SET^DICT.ORDERS^QUANTITY^^^TYPE^NUMBER
+< OK^1 record set
+> LIST^DICT.ORDERS^^^FIELD
+< OK^
+< Name              Field  Type      Heading           Width
+< CUSTOMER              1
+< DATE                  2
+< QUANTITY              4  NUMBER
+
+> SET^ORDERS^1001^^^CUSTOMER^C204
+< OK^1 record set
+> SET^ORDERS^1001^^^QUANTITY^15
+< OK^1 record set
+> SET^ORDERS^1002]1003^^^CUSTOMER^C117
+< OK^2 records set
+> SET^ORDERS^1002^^^QUANTITY^120
+< OK^1 record set
+> SET^ORDERS^1003^^^QUANTITY^7.5
+< OK^1 record set
+> SET^ORDERS^1001]1002]1003^^^DATE^2024-03-05
+< OK^3 records set
+
+> LIST^ORDERS^^^QUANTITY
+< OK^
+< ID    CUSTOMER  DATE
+< 1003  C117      2024-03-05
+< 1001  C204      2024-03-05
+< 1002  C117      2024-03-05
+
+> LIST^ORDERS^^\QUANTITY\GT\10^QUANTITY^CUSTOMER]QUANTITY
+< OK^
+< CUSTOMER  QUANTITY
+< C204            15
+< C117           120
+
+> LIST^ORDERS^^\CUSTOMER\EQ\C117]AND\QUANTITY\LT\100^^QUANTITY
+< OK^
+< QUANTITY
+<      7.5
+
+> COUNT^ORDERS
+< OK^3 records
+> COUNT^ORDERS^^\CUSTOMER\EQ\C204
+< OK^1 record
+> SUM^ORDERS^^^^QUANTITY
+< OK^142.5
+
+> SELECT^ORDERS^^\QUANTITY\GT\10^^^BIGORDERS
+< OK^2 records selected
+> LIST^BIGORDERS^^^QUANTITY^QUANTITY
+< OK^
+< QUANTITY
+<       15
+<      120
+
+> COPY^ORDERS^1003^^^^BIGORDERS
+< OK^1 record copied
+> COUNT^BIGORDERS
+< OK^3 records
+
+> DELETE^BIGORDERS^^\QUANTITY\LT\100^^^^^^CHECK
+< OK^Delete 2 records from BIGORDERS?^2
+> DELETE^BIGORDERS^^\QUANTITY\LT\100
+< OK^2 records deleted
+> DELETE^BIGORDERS^^^^^^^^CHECK
+< OK^Delete the whole file BIGORDERS?^4294967295
+> DELETE^BIGORDERS
+< OK^BIGORDERS deleted
+> COUNT^BIGORDERS
+< ERROR^There is no file of that name.
+
+> LIST^ORDERS^^^^NOSUCH
+< ERROR^The file's dictionary has no such name.

@@ -12,6 +12,23 @@ struct request {
     struct text records; // the set of records sent along with it
 };
 
+// The fields of a standard request, which the shared reader makes from a sentence
+// for the verb's operation (spec section 3, "Clauses").
+enum clause {
+    clause_file = 1,  // values: the file's name, the account that owns it if not the
+                      // caller's, the module that serves it if not the storage engine
+    clause_records,   // identifiers, as values
+    clause_selection, // conditions, as values; each is, as subvalues, AND or OR (empty
+                      // for the first), a name, one of EQ NE GT LT GE LE, and what to compare with
+    clause_order,     // names to sort by, as values
+    clause_names,     // names to show or act on, as values
+    clause_target,    // where the result goes, or the new value
+    clause_settings,  // values of the module's parameters for this run; each a name and a value
+    clause_text,      // quoted text the clauses could not take
+    clause_check,     // CHECK when the sentence must be confirmed first: the operation
+                      // is to say what it would do, in field 1 of its reply, and do nothing
+};
+
 // An operation writes its reply as a set (see record.h). One that writes nothing has
 // replied OK.
 typedef void operation(const struct request *request, struct builder *reply);

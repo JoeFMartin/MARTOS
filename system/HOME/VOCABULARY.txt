@@ -1,0 +1,2 @@
+#! STRUCTURED
+# The words of the account the system starts in. It has none of its own at first.
