@@ -229,6 +229,10 @@ void do_create(const struct request *request, struct builder *reply) {
 
 // DROP: removes a file and all its records.
 void do_drop(const struct request *request, struct builder *reply) {
+    if (is_changes(request)) {
+        reply_error(reply, TEXT("That file is the engine's own. Delete its records instead."));
+        return;
+    }
     uint64_t file = file_of(request, reply, true);
     if (file != 0) {
         enum outcome outcome = file_destroy(file);
@@ -486,10 +490,11 @@ void do_scan(const struct request *request, struct builder *reply) {
 // DELETE: removes the records whose identifiers are the values of field 2. Field 3
 // may hold the versions the removals were based on, as WRITE's field 2 does, and
 // field 4 a change to add to, as WRITE's field 3 does. Deleting records of the system
-// account's CHANGES file forgets those changes and the old values kept for them.
+// account's CHANGES file purges: it forgets those changes, if they are the account's
+// own, and the old values kept for them. A long purge is kept a part at a time.
 void do_delete(const struct request *request, struct builder *reply) {
     enum outcome outcome = fine;
-    bool purging = is_changes(request) && text_same(request->account, system_account);
+    bool purging = is_changes(request);
     uint64_t file = purging ? (open(reply) ? 1 : 0) : file_of(request, reply, true);
     if (file == 0) {
         return;
@@ -501,7 +506,8 @@ void do_delete(const struct request *request, struct builder *reply) {
             break;
         }
         if (purging) {
-            outcome = change_purge(text_number(identifier));
+            outcome = change_purge(request, text_number(identifier));
+            outcome = outcome == fine && index % 16 == 0 && !blocks_keep() ? failed : outcome;
             continue;
         }
         if (kept) {

@@ -2,7 +2,7 @@
 // record, the record's old value is saved. The values saved for one change are listed
 // by a record of the system account's CHANGES file:
 //     the change's number, then: 1 the time, 2 the account, 3 the file, 4 how many
-//     records, 5 YES once the change has been undone.
+//     records, 5 YES once the change has been undone, 6 the bytes its old values take.
 // The old values themselves are records of the raw file OLDVALUES. The record NEXT of
 // CHANGES, never shown, holds the number the next change will get. The identifier LAST
 // stands, in reading and in undoing, for the account's latest change not yet undone.
@@ -26,7 +26,9 @@ bool change_begin(uint64_t named);
 // Saves the present value of a record that is about to be written or removed.
 enum outcome change_note(struct text listing, struct text identifier, uint64_t file, bool removing);
 
-// Writes the change's record and reports its number. Changes too old to keep go.
+// Writes the change's record and reports its number. The oldest changes are
+// forgotten once they are older than the parameter UNDOSECONDS allows, or all the old
+// values together take more kilobytes than the parameter UNDOSPACE.
 enum outcome change_end(const struct request *request, uint64_t *number);
 
 // Undoes a change, by its number or LAST, if it is the account's to undo and nothing
@@ -37,7 +39,7 @@ bool change_undo(const struct request *request, struct text number, struct build
 // identifier LAST, and reports its version. Uses only the start of scratch memory.
 enum outcome change_latest(const struct request *request, struct builder *to, uint64_t *version);
 
-// Forgets a change and the old values kept for it.
-enum outcome change_purge(uint64_t number);
+// Forgets a change of the request's account, and the old values kept for it.
+enum outcome change_purge(const struct request *request, uint64_t number);
 
 #endif

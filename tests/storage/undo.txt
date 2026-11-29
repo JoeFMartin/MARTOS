@@ -12,8 +12,8 @@
 < OK^2
 > READ^CHANGES^1]2]NEXT
 < OK^1]1
-< 1^*^SYSTEM^ORDERS^1^
-< 2^*^SYSTEM^ORDERS^2^
+< 1^*^SYSTEM^ORDERS^1^^*
+< 2^*^SYSTEM^ORDERS^2^^*
 
 # Undoing a change is a write to its record. Both of its records go back.
 > WRITE^CHANGES
@@ -47,14 +47,14 @@
 < OK^
 > READ^CHANGES^LAST
 < OK^1
-< LAST^*^SYSTEM^ORDERS^1^
+< LAST^*^SYSTEM^ORDERS^1^^*
 > WRITE^CHANGES
 > LAST^^^^^YES
 < OK
 > READ^CHANGES^5]LAST
 < OK^2]1
-< 5^*^SYSTEM^ORDERS^1^YES
-< LAST^*^SYSTEM^ORDERS^1^
+< 5^*^SYSTEM^ORDERS^1^YES^*
+< LAST^*^SYSTEM^ORDERS^1^^*
 > READ^ORDERS^1001
 < OK^1
 < 1001^fourth
@@ -78,7 +78,7 @@
 < OK
 > READ^CHANGES^LAST
 < OK^1
-< LAST^*^SYSTEM^ORDERS^1^
+< LAST^*^SYSTEM^ORDERS^1^^*
 
 # An account sees and undoes only its own changes.
 = JOE
@@ -89,7 +89,7 @@
 < OK^7
 > SCAN^CHANGES]SYSTEM
 < OK^1
-< 7^*^JOE^NOTES^1^
+< 7^*^JOE^NOTES^1^^*
 > WRITE^CHANGES]SYSTEM
 > 4^^^^^YES
 < ERROR^There is no such change of yours.
@@ -98,3 +98,41 @@
 < OK
 > READ^NOTES^A
 < OK^
+
+# Purging: deleting a change's record forgets it and its old values. Only its own
+# account, or the system's, may.
+> DELETE^CHANGES]SYSTEM^3
+< ERROR^There is no such record.
+= SYSTEM
+> DELETE^CHANGES^3]7
+< OK
+> READ^CHANGES^3]7]6
+< OK^*
+< 6^*^SYSTEM^ORDERS^2^YES^*
+> DROP^CHANGES
+< ERROR^That file is the engine's own. Delete its records instead.
+
+# Old values are kept only for so long, and in only so much room: the oldest go first.
+> SETTINGS
+> UNDOSPACE^1
+< OK
+repeat 3
+> WRITE^ORDERS^^NEW
+> BIG^{500*x}{#}
+< OK^*
+> SCAN^CHANGES
+< OK^*
+< 10^*^SYSTEM^ORDERS^1^^*
+> SETTINGS
+> UNDOSPACE^4096
+> UNDOSECONDS^0
+< OK
+> WRITE^ORDERS^^NEW
+> SMALL^x
+< OK^11
+> WRITE^ORDERS^^NEW
+> SMALL^y
+< OK^12
+> SCAN^CHANGES
+< OK^*
+< 12^*^SYSTEM^ORDERS^1^^*

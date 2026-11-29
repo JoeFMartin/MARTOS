@@ -115,8 +115,10 @@ the old value, and lists the request as a record of the system account's CHANGES
 file. Setting a change's UNDONE to YES puts every record back, unless something has
 changed one of them since; UNDO is a stored sentence that does so for the account's
 latest change, and LIST CHANGES shows them. One verb is one change, however many
-requests it took. The engine keeps the latest UNDOKEEP changes. A request can ask for
-no old values to be kept (the build's filling of the disk and the event log do).
+requests it took. Old values are kept for UNDOSECONDS and in at most UNDOSPACE
+kilobytes, the oldest going first; deleting a change's record purges it at once, and
+PURGE is a stored sentence that purges all of the account's. A request can ask for no
+old values to be kept (the build's filling of the disk and the event log do).
 Dropping a whole file cannot be undone.
 
 The core's clock ticks 100 times a second and shares the processor by priority level.
