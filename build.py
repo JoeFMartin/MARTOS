@@ -302,12 +302,13 @@ def fill_storage(image, modules):
     each line is a record, written as test files write them, and a first line starting
     #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
     file whose records the build converts. The system account also gets the module
-    index, MODULES, and every module's built form, CODE."""
+    index, MODULES, and every module's built form, CODE. None of this is kept as
+    changes that could be undone."""
     lines = ["> PREPARE^256", "< OK"]
 
     def add_file(name, attributes, records):
         nonlocal lines
-        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", "< OK", f"> WRITE^{name}", *records, "< OK"]
+        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", "< OK", f"> WRITE^{name}^^NONE", *records, "< OK"]
 
     for account in sorted((ROOT / "system").iterdir()):
         lines.append(f"= {account.name}")

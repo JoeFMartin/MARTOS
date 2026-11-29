@@ -1,0 +1,100 @@
+# The storage engine: old values are kept, so that a change can be undone.
+> PREPARE^64
+< OK
+> CREATE^ORDERS^STRUCTURED
+< OK
+> WRITE^ORDERS^^NEW
+> 1001^first
+< OK^1
+> WRITE^ORDERS^^NEW
+> 1001^second
+> 1002^new
+< OK^2
+> READ^CHANGES^1]2]NEXT
+< OK^1]1
+< 1^*^SYSTEM^ORDERS^1^
+< 2^*^SYSTEM^ORDERS^2^
+
+# Undoing a change is a write to its record. Both of its records go back.
+> WRITE^CHANGES
+> 2^^^^^YES
+< OK
+> READ^ORDERS^1001]1002
+< OK^3
+< 1001^first
+> WRITE^CHANGES
+> 2^^^^^YES
+< ERROR^That change has been undone already.
+
+# A change cannot be undone once something later has changed the same record.
+> WRITE^ORDERS^^NEW
+> 1001^third
+< OK^3
+> WRITE^ORDERS
+> 1001^fourth
+< OK
+> WRITE^CHANGES
+> 3^^^^^YES
+< ERROR^SYSTEM ORDERS 1001 has been changed since, so the change cannot be undone.
+> READ^ORDERS^1001
+< OK^5
+< 1001^fourth
+
+# A removal is undone too, and LAST names the latest change not yet undone.
+> DELETE^ORDERS^1001
+< OK
+> READ^ORDERS^1001
+< OK^
+> READ^CHANGES^LAST
+< OK^1
+< LAST^*^SYSTEM^ORDERS^1^
+> WRITE^CHANGES
+> LAST^^^^^YES
+< OK
+> READ^CHANGES^5]LAST
+< OK^2]1
+< 5^*^SYSTEM^ORDERS^1^YES
+< LAST^*^SYSTEM^ORDERS^1^
+> READ^ORDERS^1001
+< OK^1
+< 1001^fourth
+
+# Requests can join one change, which is then undone as a whole.
+> WRITE^ORDERS^^NEW
+> 2001^a
+< OK^6
+> WRITE^ORDERS^^6
+> 2002^b
+< OK^6
+> WRITE^CHANGES
+> 6^^^^^YES
+< OK
+> READ^ORDERS^2001]2002
+< OK^
+
+# A request can ask for no old values to be kept.
+> WRITE^ORDERS^^NONE
+> 3001^unkept
+< OK
+> READ^CHANGES^LAST
+< OK^1
+< LAST^*^SYSTEM^ORDERS^1^
+
+# An account sees and undoes only its own changes.
+= JOE
+> CREATE^NOTES^STRUCTURED
+< OK
+> WRITE^NOTES^^NEW
+> A^joe's
+< OK^7
+> SCAN^CHANGES]SYSTEM
+< OK^1
+< 7^*^JOE^NOTES^1^
+> WRITE^CHANGES]SYSTEM
+> 4^^^^^YES
+< ERROR^There is no such change of yours.
+> WRITE^CHANGES]SYSTEM
+> 7^^^^^YES
+< OK
+> READ^NOTES^A
+< OK^

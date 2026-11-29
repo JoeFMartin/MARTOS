@@ -101,6 +101,15 @@ blocks of their own, and a version on every record so that a write based on a st
 read is refused. Each account has its own files, and can let others read one. A write
 that breaks a rule of the file's dictionary (a number, a date, a range) is refused.
 
+Changes can be undone: before a request changes or removes a record the engine keeps
+the old value, and lists the request as a record of the system account's CHANGES
+file. Setting a change's UNDONE to YES puts every record back, unless something has
+changed one of them since; UNDO is a stored sentence that does so for the account's
+latest change, and LIST CHANGES shows them. One verb is one change, however many
+requests it took. The engine keeps the latest UNDOKEEP changes. A request can ask for
+no old values to be kept (the build's filling of the disk and the event log do).
+Dropping a whole file cannot be undone.
+
 The core's clock ticks 100 times a second and shares the processor by priority level.
 On success the screen stays blank and the core writes "MartinOS started" to the
 serial port.
@@ -139,6 +148,6 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: replacing a module while it runs, the pointer and moving and
-resizing windows, the rest of the storage engine (undo, indexes, delayed writing),
+resizing windows, the rest of the storage engine (indexes, delayed writing),
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

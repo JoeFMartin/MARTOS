@@ -4,6 +4,7 @@
 // shares, or the request must be made for the system account. A request is carried
 // out completely or not at all.
 #include "blocks.h"
+#include "changes.h"
 #include "declared.h"
 #include "file.h"
 
@@ -11,27 +12,62 @@
 // what follows it, so it is written last, into the room left before the records.
 constexpr uint64_t head_room = 65536;
 static uint8_t head_bytes[head_room];
-static uint8_t reply_bytes[8 << 20];
+uint8_t storage_scratch[2 * scratch_bytes]; // also where READ and SCAN write their replies
 static struct builder head;
 static struct builder records;
 
+const struct text system_account = {(const uint8_t *)"SYSTEM", 6};
+
 static void begin_reply(void) {
     head = (struct builder){.bytes = head_bytes, .capacity = head_room - 32};
-    records = (struct builder){.bytes = reply_bytes + head_room,
-                               .capacity = sizeof reply_bytes - head_room};
+    records = (struct builder){.bytes = storage_scratch + head_room,
+                               .capacity = sizeof storage_scratch - head_room};
     build_record(&head, TEXT("OK"));
     build_field(&head, (struct text){});
 }
 
+// Leaves in a reply being written only the changes the account may see: its own, or
+// all of them for the system account, and never the counter. The versions in the
+// first record are kept in step.
+static void own_changes_only(const struct request *request) {
+    static uint8_t version_bytes[head_room];
+    struct builder versions = {.bytes = version_bytes, .capacity = sizeof version_bytes};
+    struct text all = built(&records);
+    struct text status = {};
+    struct text record = {};
+    struct text head_set = built(&head);
+    bool everything = text_same(request->account, system_account);
+    set_next(&head_set, &status);
+    struct text next = record_part(status, 2, 0, 0);
+    build_record(&versions, TEXT("OK"));
+    build_field(&versions, (struct text){});
+    records.length = 0;
+    for (uint64_t index = 1; set_next(&all, &record); index++) {
+        if (!text_same(record_part(record, 0, 0, 0), TEXT("NEXT")) &&
+            (everything || text_same(record_part(record, 2, 0, 0), request->account))) {
+            version_add(&versions, text_number(record_part(status, 1, index, 0)));
+            // The records only ever move towards the start, so this copies safely.
+            uint8_t *to = records.bytes + records.length;
+            for (uint64_t at = 0; at < record.length + 4; at++) {
+                to[at] = (record.bytes - 4)[at];
+            }
+            records.length += record.length + 4;
+        }
+    }
+    if (next.length > 0) {
+        build_field(&versions, next);
+    }
+    memcpy(head.bytes, versions.bytes, versions.length);
+    head.length = versions.length;
+}
+
 static void end_reply(struct builder *reply) {
-    uint8_t *start = reply_bytes + head_room - head.length;
+    uint8_t *start = storage_scratch + head_room - head.length;
     memcpy(start, head.bytes, head.length);
     *reply = (struct builder){.bytes = start,
                               .capacity = head.length + records.length,
                               .length = head.length + records.length};
 }
-
-static const struct text system_account = {(const uint8_t *)"SYSTEM", 6};
 
 // The account that owns a request's file.
 static struct text owner(const struct request *request) {
@@ -81,6 +117,27 @@ static bool owns(const struct request *request) {
            text_same(request->account, system_account);
 }
 
+uint64_t storage_file(struct text listed) {
+    static uint8_t bytes[2200];
+    struct builder found = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text set = {};
+    struct text record = {};
+    uint64_t version = 0;
+    if (file_get(area.files_at, listed, &found, &version) != fine) {
+        return 0;
+    }
+    set = built(&found);
+    set_next(&set, &record);
+    return text_number(record_part(record, 1, 0, 0));
+}
+
+// Says whether a request's file is the system account's CHANGES, which the engine
+// serves in its own way (see changes.h).
+static bool is_changes(const struct request *request) {
+    return text_same(record_part(request->record, 1, 1, 0), TEXT("CHANGES")) &&
+           text_same(owner(request), system_account);
+}
+
 // Returns the block of the heading of a request's file, or 0 if there is no such file
 // that the request's account may read, or may change.
 static uint64_t lookup(const struct request *request, bool changing) {
@@ -123,8 +180,29 @@ static void finish(struct builder *reply, enum outcome outcome) {
 void do_prepare(const struct request *request, struct builder *reply) {
     struct text why = blocks_prepare(text_number(record_part(request->record, 1, 0, 0)));
     if (why.length == 0) {
+        // The file that lists every file, and the two that undoing needs.
+        static const char *const listed[] = {"SYSTEM CHANGES\xfe%\xfeSTRUCTURED\xfe"
+                                             "ALL",
+                                             "SYSTEM OLDVALUES\xfe%\xfeRAW"};
         area.files_at = file_create();
         area_changed();
+        for (uint64_t index = 0; index < 2 && area.files_at != 0; index++) {
+            uint8_t bytes[80];
+            struct builder record = {.bytes = bytes, .capacity = sizeof bytes};
+            uint64_t file = file_create();
+            build_record(&record, (struct text){});
+            for (const char *at = listed[index]; *at != 0; at++) {
+                if (*at == '%') {
+                    build_number(&record, 0, file);
+                } else {
+                    build_text(&record, (struct text){(const uint8_t *)at, 1});
+                }
+            }
+            if (file == 0 ||
+                file_put(area.files_at, (struct text){bytes + 4, record.length - 4}, 0) != fine) {
+                area.files_at = 0;
+            }
+        }
         why = area.files_at != 0 && blocks_keep() ? why : TEXT("The disk could not be written.");
     }
     if (why.length > 0) {
@@ -275,15 +353,57 @@ static bool rules_kept(struct text rules, struct text record, struct builder *re
     return true;
 }
 
+// Begins keeping the old values of the records a request changes, as the field of
+// the request that may name a change says: nothing or NEW for a change of its own, a
+// number to add to that change, or NONE to keep no old values, for what will never
+// be undone.
+static bool keeping(const struct request *request, uint64_t field) {
+    struct text named = record_part(request->record, field, 0, 0);
+    return !text_same(named, TEXT("NONE")) && change_begin(text_number(named));
+}
+
+// Writes the reply to a request that changed records: OK, and in field 1 the change's
+// number if the request asked to know it.
+static void finish_change(const struct request *request, struct builder *reply,
+                          enum outcome outcome, bool kept, uint64_t field) {
+    uint64_t number = 0;
+    if (outcome == fine && kept) {
+        outcome = change_end(request, &number);
+    }
+    finish(reply, outcome);
+    if (reply->length == 0 && kept && record_part(request->record, field, 0, 0).length > 0) {
+        build_record(reply, TEXT("OK"));
+        build_number(reply, field_mark, number);
+    }
+}
+
 // WRITE: writes the records sent with the request, replacing any with the same
 // identifiers. Field 2 may hold, as values, the version each change was based on; a
 // record that has moved on since then stops the whole request, and so does a record
-// that breaks a rule of the file's dictionary.
+// that breaks a rule of the file's dictionary. The old values are kept, as one change,
+// so that the request can be undone. Field 3 may name a change (see keeping); the
+// reply then gives the change's number.
+// A write to the system account's CHANGES file undoes changes: each record sent whose
+// field 5 is YES names a change to undo.
 void do_write(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply, true);
     struct text rest = request->records;
     struct text record = {};
     enum outcome outcome = fine;
+    if (is_changes(request)) {
+        bool undone = open(reply);
+        while (undone && set_next(&rest, &record)) {
+            undone = !text_same(record_part(record, 5, 0, 0), TEXT("YES")) ||
+                     change_undo(request, record_part(record, 0, 0, 0), reply);
+        }
+        if (!undone || !blocks_keep()) {
+            blocks_drop();
+            if (reply->length == 0) {
+                reply_error(reply, TEXT("The disk failed, or is full."));
+            }
+        }
+        return;
+    }
+    uint64_t file = file_of(request, reply, true);
     if (file == 0) {
         return;
     }
@@ -293,10 +413,17 @@ void do_write(const struct request *request, struct builder *reply) {
             return;
         }
     }
+    bool kept = keeping(request, 3);
     for (uint64_t index = 1; outcome == fine && set_next(&rest, &record); index++) {
-        outcome = file_put(file, record, text_number(record_part(request->record, 2, index, 0)));
+        if (kept) {
+            outcome = change_note(listing(request, 0), record_part(record, 0, 0, 0), file, false);
+        }
+        if (outcome == fine) {
+            outcome =
+                file_put(file, record, text_number(record_part(request->record, 2, index, 0)));
+        }
     }
-    finish(reply, outcome);
+    finish_change(request, reply, outcome, kept, 3);
 }
 
 // READ: replies with the records whose identifiers are the values of field 2, in that
@@ -315,7 +442,9 @@ void do_read(const struct request *request, struct builder *reply) {
         if (identifier.length == 0) {
             break;
         }
-        outcome = file_get(file, identifier, &records, &version);
+        outcome = is_changes(request) && text_same(identifier, TEXT("LAST"))
+                      ? change_latest(request, &records, &version)
+                      : file_get(file, identifier, &records, &version);
         if (outcome == fine) {
             version_add(&head, version);
         }
@@ -323,6 +452,9 @@ void do_read(const struct request *request, struct builder *reply) {
     if (outcome == failed || records.full || head.full) {
         reply_error(reply, TEXT("The disk could not be read, or the records are too many."));
         return;
+    }
+    if (is_changes(request)) {
+        own_changes_only(request);
     }
     end_reply(reply);
 }
@@ -345,24 +477,40 @@ void do_scan(const struct request *request, struct builder *reply) {
     if (slot != 0) {
         build_number(&head, field_mark, slot);
     }
+    if (is_changes(request)) {
+        own_changes_only(request);
+    }
     end_reply(reply);
 }
 
 // DELETE: removes the records whose identifiers are the values of field 2. Field 3
-// may hold the versions the removals were based on, as WRITE's field 2 does.
+// may hold the versions the removals were based on, as WRITE's field 2 does, and
+// field 4 a change to add to, as WRITE's field 3 does. Deleting records of the system
+// account's CHANGES file forgets those changes and the old values kept for them.
 void do_delete(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply, true);
     enum outcome outcome = fine;
+    bool purging = is_changes(request) && text_same(request->account, system_account);
+    uint64_t file = purging ? (open(reply) ? 1 : 0) : file_of(request, reply, true);
     if (file == 0) {
         return;
     }
+    bool kept = !purging && keeping(request, 4);
     for (uint64_t index = 1; outcome == fine; index++) {
         struct text identifier = record_part(request->record, 2, index, 0);
         if (identifier.length == 0) {
             break;
         }
-        outcome =
-            file_remove(file, identifier, text_number(record_part(request->record, 3, index, 0)));
+        if (purging) {
+            outcome = change_purge(text_number(identifier));
+            continue;
+        }
+        if (kept) {
+            outcome = change_note(listing(request, 0), identifier, file, true);
+        }
+        if (outcome == fine) {
+            outcome = file_remove(file, identifier,
+                                  text_number(record_part(request->record, 3, index, 0)));
+        }
     }
-    finish(reply, outcome);
+    finish_change(request, reply, outcome, kept, 4);
 }

@@ -63,6 +63,8 @@ static void flush(void) {
         next = set_next(&answer, &record) ? text_number(record_part(record, 1, 0, 0)) : 1;
     }
     begin(TEXT("WRITE"));
+    build_field(&ask, (struct text){});
+    build_field(&ask, TEXT("NONE")); // events are not changes to undo
     for (uint64_t index = 0; index < waiting_count; index++) {
         build_record(&ask, (struct text){});
         build_number(&ask, 0, next + index);
@@ -93,6 +95,8 @@ static void flush(void) {
         if (next + index > parameter_most) {
             begin(TEXT("DELETE"));
             build_number(&ask, field_mark, next + index - parameter_most);
+            build_field(&ask, (struct text){});
+            build_field(&ask, TEXT("NONE"));
             send(&status, &answer);
         }
     }

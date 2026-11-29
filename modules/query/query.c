@@ -23,6 +23,19 @@ static struct builder work = {.bytes = work_bytes, .capacity = sizeof work_bytes
 static struct text names;
 static struct text why;
 
+// The change (spec section 5, "Undo") that the verb being carried out has made so
+// far: its number as the storage engine gave it, or NEW before the first.
+static uint8_t change_bytes[24] = "NEW";
+static struct text joined = {change_bytes, 3};
+
+static void change_from(struct text status) {
+    struct text number = record_part(status, 1, 0, 0);
+    if (number.length > 0 && number.length <= sizeof change_bytes) {
+        memcpy(change_bytes, number.bytes, number.length);
+        joined.length = number.length;
+    }
+}
+
 // The records an operation acts on, in order. They lie in work or in the request.
 constexpr uint64_t most_chosen = 100000;
 static struct text chosen[most_chosen];
@@ -222,6 +235,8 @@ static bool choose(const struct request *request, struct file file) {
     struct text wanted = record_part(request->record, clause_records, 0, 0);
     struct text selection = record_part(request->record, clause_selection, 0, 0);
     bool bad = false;
+    memcpy(change_bytes, "NEW", 3);
+    joined.length = 3;
     names_load(file);
     work.length = 0;
     work.full = false;
@@ -289,6 +304,8 @@ static bool write_chosen(struct file to,
     struct text status = {};
     struct text answer = {};
     ask_begin(TEXT("WRITE"), to);
+    build_field(&ask, (struct text){});
+    build_field(&ask, joined);
     for (uint64_t index = 0; index < chosen_count; index++) {
         if (change != nullptr) {
             change(chosen[index], request);
@@ -296,7 +313,11 @@ static bool write_chosen(struct file to,
             build_record(&ask, chosen[index]);
         }
     }
-    return ask_send(to, &status, &answer);
+    if (!ask_send(to, &status, &answer)) {
+        return false;
+    }
+    change_from(status);
+    return true;
 }
 
 // A file's name is a word, and words are in capitals.
@@ -339,11 +360,17 @@ static bool create(struct text name, struct text kind) {
         }
     }
     ask_begin(TEXT("WRITE"), vocabulary);
+    build_field(&ask, (struct text){});
+    build_field(&ask, joined);
     build_record(&ask, name);
     build_field(&ask, TEXT("FILE"));
     build_field(&ask, (struct text){});
     build_field(&ask, name);
-    return ask_send(vocabulary, &status, &answer);
+    if (!ask_send(vocabulary, &status, &answer)) {
+        return false;
+    }
+    change_from(status);
+    return true;
 }
 
 // NAMES: for the shared reader. Replies with the dictionary's record for each value
@@ -547,6 +574,8 @@ void do_create(const struct request *request, struct builder *reply) {
     struct text wanted = record_part(request->record, clause_records, 0, 0);
     struct text kind = parameter_kind;
     uint64_t count = 0;
+    memcpy(change_bytes, "NEW", 3);
+    joined.length = 3;
     for (; record_part(wanted, 0, count + 1, 0).length > 0; count++) {
         if (!create(capitals(record_part(wanted, 0, count + 1, 0)), kind)) {
             reply_error(reply, why);
@@ -685,6 +714,8 @@ void do_delete(const struct request *request, struct builder *reply) {
             build_text(&ask, record_part(chosen[index], 0, 0, 0));
         }
     }
+    build_field(&ask, (struct text){});
+    build_field(&ask, joined);
     if (chosen_count > 0 && !ask_send(file, &status, &answer)) {
         reply_error(reply, why);
         return;

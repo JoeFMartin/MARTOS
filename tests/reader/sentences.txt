@@ -124,6 +124,25 @@
 > SENTENCE^COUNT EVENTS
 < OK^0 records
 
+# What a sentence changed can be undone: a write to the change's record, for which
+# UNDO is a stored sentence.
+> SENTENCE^SET ORDERS 1001 QUANTITY TO 999
+< OK^1 record set
+> SENTENCE^SUM ORDERS QUANTITY
+< OK^1369
+> SENTENCE^UNDO
+< OK^1 record set
+> SENTENCE^SUM ORDERS QUANTITY
+< OK^385
+> SENTENCE^DELETE ORDERS 1001
+< OK^1 record deleted
+> SENTENCE^COUNT ORDERS
+< OK^2 records
+> SENTENCE^UNDO
+< OK^1 record set
+> SENTENCE^COUNT ORDERS
+< OK^3 records
+
 # A setting can also be given for one run only.
 > SENTENCE^CREATE SNAPS USING KIND RAW
 < OK^1 file created
