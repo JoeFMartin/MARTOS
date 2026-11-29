@@ -7,6 +7,19 @@ constexpr uint64_t most_copies = 64;
 constexpr uint64_t name_bytes = 32;
 constexpr uint64_t stack_bytes = 16 * page_size;
 
+// Scheduling (spec section 6). Copies at one priority level take equal turns, and
+// every so often a turn goes to the lowest level first, so none starves.
+constexpr uint64_t ticks_per_second = 100;
+constexpr uint64_t turn_ticks = 2;
+constexpr uint64_t spare_turn = 20; // one turn in this many
+static const struct text levels[] = {
+    {(const uint8_t *)"interactive", 11},
+    {(const uint8_t *)"normal", 6},
+    {(const uint8_t *)"background", 10},
+};
+constexpr uint64_t level_count = sizeof levels / sizeof *levels;
+constexpr uint64_t usual_level = 1;
+
 struct name {
     uint8_t bytes[name_bytes];
     uint64_t length;
@@ -24,6 +37,7 @@ struct copy {
     enum state state;
     struct context context;
     uint64_t space;
+    uint64_t level;           // its priority: an index into levels
     struct name module;       // the name requests reach it by
     struct name account;      // the account it runs for
     struct name acting;       // the account of the request it is handling
@@ -38,6 +52,7 @@ struct copy {
 static struct copy copies[most_copies];
 static struct copy *current; // the copy whose registers are live; null when none is
 static struct copy the_core; // stands for the core where a copy serves a request of its own
+static uint64_t turn_left;   // ticks before the current copy's turn ends
 static struct copy *manager; // the one module the core knows by name
 
 static const struct handover *handed;
@@ -194,7 +209,7 @@ static bool grant(uint64_t space, struct text memory) {
 // Starts a running copy of a module from its built code, with the device memory it is
 // granted, if any. Returns why not, or nothing.
 static struct text start(struct text module, struct text account, struct span image,
-                         struct text device_memory) {
+                         struct text device_memory, struct text level) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -215,7 +230,12 @@ static struct text start(struct text module, struct text account, struct span im
         }
         return TEXT("The module could not be given its code, memory and device.");
     }
-    *copy = (struct copy){.state = ready, .space = space};
+    *copy = (struct copy){.state = ready, .space = space, .level = usual_level};
+    for (uint64_t index = 0; index < level_count; index++) {
+        if (text_same(level, levels[index])) {
+            copy->level = index;
+        }
+    }
     name_set(&copy->module, module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
@@ -264,8 +284,9 @@ static void core_operation(struct copy *caller, struct span request) {
     if (caller != manager) {
         why = TEXT("Only the manager may ask the core.");
     } else if (text_same(operation, TEXT("START"))) {
-        // START: field 1 is the module's name, field 2 its account and field 3 the
-        // device memory it is granted. The record after it is raw: the built code.
+        // START: field 1 is the module's name, field 2 its account, field 3 the device
+        // memory it is granted and field 4 its priority level. The record after it is
+        // raw: the built code.
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -273,7 +294,7 @@ static void core_operation(struct copy *caller, struct span request) {
         why = skip > code_at.length
                   ? TEXT("The request holds no code.")
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
-                          record_part(record, 3, 0, 0));
+                          record_part(record, 3, 0, 0), record_part(record, 4, 0, 0));
     } else if (text_same(operation, TEXT("HANDOVER"))) {
         // HANDOVER: replies with a record for each device the boot loader handed over,
         // laid out as records of the DEVICES file are: field 1 its kind, field 2 its
@@ -365,23 +386,50 @@ static void reply(struct copy *copy) {
     }
 }
 
-// Makes the live context that of the copy to run next, or of a resting processor.
-static void run(struct context *live) {
-    static uint64_t turn;
-    for (uint64_t tried = 0; tried < most_copies; tried++) {
-        if (current != nullptr && current->state == ready) {
-            break;
+// Chooses the copy to have the next turn, or none.
+static struct copy *choose(void) {
+    static uint64_t turns;
+    static uint64_t last;
+    bool spare = ++turns % spare_turn == 0;
+    for (uint64_t rank = 0; rank < level_count; rank++) {
+        uint64_t level = spare ? level_count - 1 - rank : rank;
+        for (uint64_t step = 1; step <= most_copies; step++) {
+            struct copy *copy = &copies[(last + step) % most_copies];
+            if (copy->state == ready && copy->level == level) {
+                last = (last + step) % most_copies;
+                return copy;
+            }
         }
-        current = &copies[turn++ % most_copies];
     }
-    if (current != nullptr && current->state == ready) {
+    return nullptr;
+}
+
+// Makes the live context that of the copy to run next, or of a resting processor.
+// The current copy keeps its turn while it can run; a copy it hands off to runs on
+// what is left of that turn.
+static void run(struct context *live) {
+    if (current == nullptr || current->state != ready) {
+        current = choose();
+        turn_left = turn_ticks;
+    }
+    if (current != nullptr) {
         *live = current->context;
         space_enter(current->space);
     } else {
-        current = nullptr;
         context_idle(live);
         space_enter(0);
     }
+}
+
+void copy_tick(struct context *live) {
+    if (current != nullptr) {
+        if (--turn_left > 0) {
+            return;
+        }
+        current->context = *live;
+        current = nullptr;
+    }
+    run(live);
 }
 
 void copy_trap(struct context *live) {
@@ -424,7 +472,8 @@ void copy_fault(struct context *live) {
             text_same(record_part(record, 1, 0, 0), manager_name)) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
-                        (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){});
+                        (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
+                        (struct text){});
         }
     }
     if (why.length > 0) {
@@ -436,6 +485,7 @@ void copy_fault(struct context *live) {
     manager = find(manager_name);
     manager->from_core[0] = built(&request);
     manager->from_core[1] = bundle;
+    arch_clock_start(ticks_per_second);
     struct context first;
     run(&first);
     arch_resume(&first);

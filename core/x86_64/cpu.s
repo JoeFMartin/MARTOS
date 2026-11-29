@@ -66,6 +66,16 @@ cpu_forget:
     invlpg [rdi]
     ret
 
+# uint64_t cpu_register(uint32_t which)
+# Why not C: the processor's model-specific registers are read only by RDMSR.
+.global cpu_register
+cpu_register:
+    mov ecx, edi
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+
 # uint64_t cpu_fault_address(void)
 # Why not C: the address a page fault tripped on is in control register 2.
 .global cpu_fault_address

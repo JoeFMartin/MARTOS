@@ -2,16 +2,8 @@
 // interrupt goes. Also the first C code every interrupt reaches.
 #include "arch.h"
 #include "copy.h"
+#include "cpu.h"
 #include "trace.h"
-
-// Implemented in cpu.s.
-void cpu_load_tables(const void *segments, uint64_t segments_bytes, const void *gates,
-                     uint64_t gates_bytes);
-uint64_t cpu_fault_address(void);
-extern const uint8_t interrupt_entries[];
-void interrupt_arrived(struct context *context);
-
-void cpu_rest(void);
 
 // Segment selectors. cpu.s relies on core_code, core_data and task.
 constexpr uint16_t core_code = 0x08;
@@ -20,9 +12,7 @@ constexpr uint64_t module_data = 0x18;
 constexpr uint64_t module_code = 0x20;
 constexpr uint64_t task = 0x28;
 
-constexpr uint64_t interrupts_on = 0x202;    // the flags a context starts with
-constexpr uint64_t first_device_vector = 32; // lower vectors are the processor's own faults
-constexpr uint64_t trap_vector = 0x80;       // runtime/x86_64/trap.s uses this one
+constexpr uint64_t interrupts_on = 0x202; // the flags a context starts with
 
 // Stack the processor moves to when an interrupt arrives while a module is running.
 constexpr uint64_t stack_bytes = 4 * page_size;
@@ -110,5 +100,8 @@ void interrupt_arrived(struct context *context) {
             arch_halt();
         }
         copy_fault(context);
+    } else if (context->vector == clock_vector) {
+        clock_acknowledge();
+        copy_tick(context);
     }
 }

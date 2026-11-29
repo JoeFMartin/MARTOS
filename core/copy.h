@@ -12,6 +12,9 @@
 // holds on return is what runs next.
 void copy_trap(struct context *live);
 
+// The clock ticked.
+void copy_tick(struct context *live);
+
 // A module broke its confinement. It is stopped.
 void copy_fault(struct context *live);
 

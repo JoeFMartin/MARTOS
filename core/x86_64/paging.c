@@ -1,11 +1,7 @@
 // Confined memory spaces, built from the processor's four levels of page tables.
 #include "arch.h"
+#include "cpu.h"
 #include "memory.h"
-
-// Implemented in cpu.s.
-uint64_t cpu_space(void);
-void cpu_enter_space(uint64_t space);
-void cpu_forget(uint64_t address);
 
 // Bits of a table entry.
 constexpr uint64_t present = 1;
@@ -36,6 +32,28 @@ static uint64_t *entry_for(uint64_t space, uint64_t address, bool create) {
         table = memory_at(*entry & where);
     }
     return &table[address >> 12 & (entries - 1)];
+}
+
+void *arch_device(uint64_t physical) {
+    // Devices sit beside memory in the core's map of physical addresses, which every
+    // space shares. The boot loader mapped some of it with large pages, marked by bit 7.
+    constexpr uint64_t large = 1 << 7;
+    void *reached = memory_at(physical);
+    uint64_t address = (uint64_t)reached;
+    uint64_t *table = memory_at(cpu_space());
+    for (int level = top_level; level >= 0; level--) {
+        uint64_t *entry = &table[address >> (12 + 9 * level) & (entries - 1)];
+        if ((*entry & present) == 0) {
+            *entry = level == 0 ? physical | present | writable | uncached | no_execute
+                                : page_take() | present | writable;
+        }
+        if (level == 0 || (*entry & large) != 0) {
+            break;
+        }
+        table = memory_at(*entry & where);
+    }
+    cpu_forget(address);
+    return reached;
 }
 
 uint64_t space_create(void) {

@@ -35,6 +35,7 @@ static struct text start_module(struct text name, struct text account, struct te
     build_field(&request, name);
     build_field(&request, account);
     build_field(&request, record_part(device, 3, 0, 0));
+    build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
     build_record(&request, TEXT("CODE"));
     build_field(&request, record_raw(set_find(module, TEXT("CODE"))));
     struct text why = send(TEXT("CORE"), &request);

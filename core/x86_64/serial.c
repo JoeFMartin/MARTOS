@@ -1,9 +1,6 @@
 // The PC's first serial port (COM1).
 #include "arch.h"
-
-// Implemented in cpu.s.
-uint8_t port_read8(uint16_t port);
-void port_write8(uint16_t port, uint8_t value);
+#include "cpu.h"
 
 constexpr uint16_t com1_transmit = 0x3f8;
 constexpr uint16_t com1_line_status = 0x3fd;

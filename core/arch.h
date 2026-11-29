@@ -15,6 +15,12 @@ void arch_start(void);
 // Writes text to the machine's serial port, for start-up and fault text.
 void arch_serial_write(struct text text);
 
+// Starts the clock: copy_tick is called this many times a second from then on.
+void arch_clock_start(uint64_t ticks_per_second);
+
+// Lets the core itself reach one page of a device, and returns where.
+void *arch_device(uint64_t physical);
+
 // Confined memory spaces. A space is named by the physical address of its top table,
 // and 0 names the core's own space, which holds no module. Modules get addresses
 // below module_limit; every space maps the core above that, out of a module's reach.
