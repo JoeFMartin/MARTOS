@@ -1,0 +1,550 @@
+// The shared reader (spec section 3). It is the one place that reads sentences: it
+// looks each word up, turns the sentence into a standard request, sends that to the
+// module the verb names, and passes records from one sentence to the next over THEN.
+#include "declared.h"
+
+static const struct text storage = {(const uint8_t *)"STORAGE", 7};
+static const struct text system_account = {(const uint8_t *)"SYSTEM", 6};
+
+// A word of the line: as typed, in capitals for looking up, and what the vocabulary
+// says it is (its record there), which is nothing for a word it does not have.
+constexpr uint64_t most_words = 128;
+struct word {
+    struct text typed;
+    struct text capitals;
+    struct text meaning;
+    bool quoted;
+};
+static struct word words[most_words];
+static uint64_t word_count;
+
+constexpr uint64_t line_room = 4096;
+static uint8_t line_bytes[2][line_room]; // the line, and the line with words replaced
+static uint8_t capitals_bytes[line_room];
+static uint8_t found_bytes[2][1 << 16]; // vocabulary records: the account's, the system's
+static uint8_t ask_bytes[8 << 20];      // a request being written
+static uint8_t passed_bytes[8 << 20];   // records one sentence passes to the next
+static uint8_t reply_bytes[8 << 20];
+static struct builder ask = {.bytes = ask_bytes, .capacity = sizeof ask_bytes};
+
+static struct text kind_of(const struct word *word) { return record_part(word->meaning, 1, 0, 0); }
+
+static bool is_kind(const struct word *word, struct text kind) {
+    return !word->quoted && text_same(kind_of(word), kind);
+}
+
+// A connective's role, or nothing for any other word.
+static struct text role_of(const struct word *word) {
+    return is_kind(word, TEXT("CONNECTIVE")) ? record_part(word->meaning, 2, 0, 0)
+                                             : (struct text){};
+}
+
+// Splits the line into words at spaces. Text in quotes is one word, kept as typed.
+static void split(struct text line) {
+    uint64_t capitals = 0;
+    word_count = 0;
+    for (uint64_t at = 0; at < line.length && word_count < most_words;) {
+        bool quoted = line.bytes[at] == '"';
+        uint8_t end = quoted ? '"' : ' ';
+        uint64_t start = quoted ? at + 1 : at;
+        for (at = start; at < line.length && line.bytes[at] != end; at++) {
+        }
+        if (at > start || quoted) {
+            struct word *word = &words[word_count++];
+            *word = (struct word){.typed = {line.bytes + start, at - start}, .quoted = quoted};
+            word->capitals = (struct text){capitals_bytes + capitals, at - start};
+            for (uint64_t from = start; from < at; from++) {
+                uint8_t byte = line.bytes[from];
+                capitals_bytes[capitals++] = byte >= 'a' && byte <= 'z' ? byte - 32 : byte;
+            }
+        }
+        at++;
+    }
+}
+
+// Reads records of a file by identifier. Returns the reply's records, or nothing.
+static struct text read(struct text file, struct text owner, const struct builder *identifiers) {
+    struct text why = {};
+    ask.length = 0;
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, file);
+    build_part(&ask, value_mark, owner);
+    build_field(&ask, (struct text){identifiers->bytes + 4, identifiers->length - 4});
+    struct text answer = module_call(storage, built(&ask));
+    return reply_failed(&answer, &why) ? (struct text){} : answer;
+}
+
+// Adds a value to a list being gathered in a builder that holds one record.
+static void add_value(struct builder *list, struct text value) {
+    if (list->length == 0) {
+        build_record(list, value);
+    } else {
+        build_part(list, value_mark, value);
+    }
+}
+
+static struct text gathered(const struct builder *list) {
+    return list->length == 0 ? (struct text){} : (struct text){list->bytes + 4, list->length - 4};
+}
+
+// Finds what each word means: in the account's own vocabulary, then the system's.
+static void look_up(void) {
+    static uint8_t list_bytes[line_room + 4];
+    struct builder list = {.bytes = list_bytes, .capacity = sizeof list_bytes};
+    struct text found[2] = {};
+    for (uint64_t index = 0; index < word_count; index++) {
+        if (!words[index].quoted) {
+            add_value(&list, words[index].capitals);
+        }
+    }
+    for (int layer = 0; layer < 2 && list.length > 0; layer++) {
+        struct text answer =
+            read(TEXT("VOCABULARY"), layer == 0 ? (struct text){} : system_account, &list);
+        answer.length = answer.length < sizeof found_bytes[0] ? answer.length : 0;
+        memcpy(found_bytes[layer], answer.bytes, answer.length);
+        found[layer] = (struct text){found_bytes[layer], answer.length};
+    }
+    for (uint64_t index = 0; index < word_count; index++) {
+        struct word *word = &words[index];
+        word->meaning = word->quoted ? (struct text){} : set_find(found[0], word->capitals);
+        if (word->meaning.length == 0 && !word->quoted) {
+            word->meaning = set_find(found[1], word->capitals);
+        }
+    }
+}
+
+// What a verb's operation accepts, from its module's declaration in the module
+// index: the words after the operation's name there. Needed ones end in "!".
+static struct text accepted;
+
+static bool accepts(struct text what, bool needed) {
+    for (uint64_t index = 2; record_part(accepted, 0, 0, index).length > 0; index++) {
+        struct text word = record_part(accepted, 0, 0, index);
+        bool marked = word.bytes[word.length - 1] == '!';
+        word.length -= marked ? 1 : 0;
+        if (text_same(word, what) && (marked || !needed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool load_accepted(struct text module, struct text operation) {
+    static uint8_t kept[4096];
+    static uint8_t name_bytes[80];
+    struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+    struct text record = {};
+    add_value(&name, module);
+    struct text answer = read(TEXT("MODULES"), system_account, &name);
+    set_next(&answer, &record);
+    struct text operations = record_part(record, 2, 0, 0);
+    accepted = (struct text){};
+    for (uint64_t index = 1; record_part(operations, 0, index, 0).length > 0; index++) {
+        struct text entry = record_part(operations, 0, index, 0);
+        if (text_same(record_part(entry, 0, 0, 1), operation) && entry.length <= sizeof kept) {
+            memcpy(kept, entry.bytes, entry.length);
+            accepted = (struct text){kept, entry.length};
+        }
+    }
+    return accepted.length > 0;
+}
+
+// Splits the line and looks its words up, again and again while a word stands for
+// other words: a synonym anywhere, or a stored sentence as the first word. Returns
+// false if that never ends. A verb whose declaration says TYPED gets its words as
+// they were typed: nothing is replaced and nothing left out.
+static bool understand(struct text line) {
+    for (int round = 0; round < 8; round++) {
+        struct builder next = {.bytes = line_bytes[round % 2], .capacity = line_room};
+        bool replaced = false;
+        split(line);
+        look_up();
+        if (word_count > 0 && is_kind(&words[0], TEXT("VERB")) &&
+            load_accepted(record_part(words[0].meaning, 2, 0, 0),
+                          record_part(words[0].meaning, 3, 0, 0)) &&
+            accepts(TEXT("TYPED"), false)) {
+            return true;
+        }
+        build_record(&next, (struct text){});
+        for (uint64_t index = 0; index < word_count; index++) {
+            const struct word *word = &words[index];
+            bool stands_for = (is_kind(word, TEXT("SYNONYM")) ||
+                               (index == 0 && is_kind(word, TEXT("SENTENCE")))) &&
+                              record_part(word->meaning, 2, 0, 0).length > 0;
+            replaced = replaced || stands_for;
+            build_text(&next, index > 0 ? TEXT(" ") : (struct text){});
+            build_text(&next, word->quoted ? TEXT("\"") : (struct text){});
+            build_text(&next, stands_for ? record_part(word->meaning, 2, 0, 0) : word->typed);
+            build_text(&next, word->quoted ? TEXT("\"") : (struct text){});
+        }
+        if (!replaced) {
+            // Filler words have done their part: leave them out from here on.
+            uint64_t kept = 0;
+            for (uint64_t index = 0; index < word_count; index++) {
+                if (!is_kind(&words[index], TEXT("FILLER"))) {
+                    words[kept++] = words[index];
+                }
+            }
+            word_count = kept;
+            return true;
+        }
+        line = (struct text){next.bytes + 4, next.length - 4};
+    }
+    return false;
+}
+
+// Returns a file word as a request names a file: its name, the account that owns it
+// and the module that serves it. The dictionary of file X is the file DICT.X.
+static struct text file_reference(const struct word *word) {
+    static uint8_t bytes[4][256];
+    static uint64_t next;
+    static uint8_t base_bytes[80];
+    struct builder reference = {.bytes = bytes[next++ % 4], .capacity = sizeof bytes[0]};
+    struct builder base = {.bytes = base_bytes, .capacity = sizeof base_bytes};
+    struct text meaning = word->meaning;
+    struct text record = {};
+    bool dictionary = !word->quoted && word->capitals.length > 5 &&
+                      text_same((struct text){word->capitals.bytes, 5}, TEXT("DICT."));
+    if (dictionary) {
+        add_value(&base, (struct text){word->capitals.bytes + 5, word->capitals.length - 5});
+        for (int layer = 0; layer < 2 && record.length == 0; layer++) {
+            struct text answer =
+                read(TEXT("VOCABULARY"), layer == 0 ? (struct text){} : system_account, &base);
+            set_next(&answer, &record);
+        }
+        meaning = record;
+    }
+    if (word->quoted || !text_same(record_part(meaning, 1, 0, 0), TEXT("FILE"))) {
+        return (struct text){};
+    }
+    build_record(&reference, dictionary ? TEXT("DICT.") : (struct text){});
+    build_text(&reference, record_part(meaning, 3, 0, 0));
+    build_part(&reference, value_mark, record_part(meaning, 2, 0, 0));
+    build_part(&reference, value_mark, record_part(meaning, 4, 0, 0));
+    return gathered(&reference);
+}
+
+// Writes a word with a capital first letter and the rest small, to begin a question.
+static void build_name(struct builder *builder, struct text word) {
+    for (uint64_t at = 0; at < word.length; at++) {
+        uint8_t byte = word.bytes[at];
+        byte = at > 0 && byte >= 'A' && byte <= 'Z' ? byte + 32 : byte;
+        build_text(builder, (struct text){&byte, 1});
+    }
+}
+
+// The clauses of a request being gathered, by their field numbers (module.h).
+constexpr uint64_t clause_room = 16384;
+static uint8_t clause_bytes[clause_check + 1][clause_room];
+static struct builder clauses[clause_check + 1];
+static const struct {
+    struct text flag;
+    struct text called;
+    struct text question;
+} clause_words[] = {
+    [clause_file] = {{(const uint8_t *)"FILE", 4},
+                     {(const uint8_t *)"a file", 6},
+                     {(const uint8_t *)" which file?", 12}},
+    [clause_records] = {{(const uint8_t *)"RECORDS", 7},
+                        {(const uint8_t *)"records", 7},
+                        {(const uint8_t *)" which records?", 15}},
+    [clause_selection] = {{(const uint8_t *)"SELECTION", 9},
+                          {(const uint8_t *)"a selection", 11},
+                          {}},
+    [clause_order] = {{(const uint8_t *)"ORDER", 5}, {(const uint8_t *)"an order", 8}, {}},
+    [clause_names] = {{(const uint8_t *)"NAMES", 5},
+                      {(const uint8_t *)"names", 5},
+                      {(const uint8_t *)" which names?", 13}},
+    [clause_target] = {{(const uint8_t *)"TARGET", 6},
+                       {(const uint8_t *)"a target", 8},
+                       {(const uint8_t *)" to what?", 9}},
+    [clause_settings] = {{(const uint8_t *)"SETTINGS", 8}, {(const uint8_t *)"settings", 8}, {}},
+    [clause_text] = {{(const uint8_t *)"TEXT", 4}, {(const uint8_t *)"quoted text", 11}, {}},
+};
+
+// Asks the query module which of a sentence's words are names in the file's dictionary.
+static struct text names_among(struct text file, uint64_t first, uint64_t end) {
+    static uint8_t kept[1 << 16];
+    static uint8_t list_bytes[line_room + 4];
+    struct builder list = {.bytes = list_bytes, .capacity = sizeof list_bytes};
+    struct text why = {};
+    for (uint64_t index = first; index < end; index++) {
+        if (!words[index].quoted && words[index].meaning.length == 0) {
+            add_value(&list, words[index].capitals);
+        }
+    }
+    if (file.length == 0 || list.length == 0) {
+        return (struct text){};
+    }
+    ask.length = 0;
+    build_record(&ask, TEXT("NAMES"));
+    build_field(&ask, file);
+    build_field(&ask, gathered(&list));
+    struct text answer = module_call(TEXT("QUERY"), built(&ask));
+    if (reply_failed(&answer, &why) || answer.length > sizeof kept) {
+        return (struct text){};
+    }
+    memcpy(kept, answer.bytes, answer.length);
+    return (struct text){kept, answer.length};
+}
+
+// Reads one sentence, words first to end, into a request and sends it. incoming is
+// the records the sentence before passed on, and file the file it named. Returns
+// true if the sentence was carried out, with the reply's records in answer. Otherwise
+// the reply has been written: an error or a question.
+static bool carry_out(uint64_t first, uint64_t end, struct text line, struct text *file,
+                      struct text incoming, bool confirmed, bool last, struct builder *reply,
+                      struct text *status, struct text *answer) {
+    const struct word *verb = &words[first];
+    if (!is_kind(verb, TEXT("VERB"))) {
+        reply_error(reply, TEXT("I do not know how to "));
+        build_text(reply, verb->typed);
+        build_text(reply, TEXT("."));
+        return false;
+    }
+    if (!load_accepted(record_part(verb->meaning, 2, 0, 0), record_part(verb->meaning, 3, 0, 0))) {
+        reply_error(reply, TEXT("No module carries out "));
+        build_text(reply, verb->capitals);
+        build_text(reply, TEXT("."));
+        return false;
+    }
+    for (uint64_t clause = 0; clause <= clause_check; clause++) {
+        clauses[clause] = (struct builder){.bytes = clause_bytes[clause], .capacity = clause_room};
+    }
+    // The file is the first file word; a sentence after THEN keeps the file before it.
+    uint64_t at = first + 1;
+    struct text named = at < end ? file_reference(&words[at]) : (struct text){};
+    if (named.length > 0 && accepts(TEXT("FILE"), false)) {
+        *file = named;
+        at++;
+    }
+    if (accepts(TEXT("FILE"), false) && file->length > 0) {
+        build_record(&clauses[clause_file], *file);
+    }
+    struct text names = names_among(*file, at, end);
+    for (; at < end; at++) {
+        const struct word *word = &words[at];
+        struct text role = role_of(word);
+        struct text following = at + 1 < end ? words[at + 1].typed : (struct text){};
+        if (accepts(TEXT("TYPED"), false)) {
+            add_value(&clauses[clause_records], word->capitals);
+            continue;
+        }
+        if (text_same(role, TEXT("SELECTION")) || text_same(role, TEXT("AND")) ||
+            text_same(role, TEXT("OR"))) {
+            // A condition: a name, a comparison (taken as "equals" if left out), a value.
+            struct text test = at + 2 < end ? role_of(&words[at + 2]) : (struct text){};
+            bool compares = test.length == 2 && !text_same(test, TEXT("OR"));
+            uint64_t value_at = at + (compares ? 3 : 2);
+            if (value_at >= end) {
+                reply_error(reply,
+                            TEXT("A condition needs a name and something to compare it with."));
+                return false;
+            }
+            add_value(&clauses[clause_selection],
+                      text_same(role, TEXT("SELECTION")) ? (struct text){} : role);
+            build_part(&clauses[clause_selection], subvalue_mark, words[at + 1].capitals);
+            build_part(&clauses[clause_selection], subvalue_mark, compares ? test : TEXT("EQ"));
+            build_part(&clauses[clause_selection], subvalue_mark, words[value_at].typed);
+            at = value_at;
+        } else if (text_same(role, TEXT("ORDER")) && at + 1 < end) {
+            add_value(&clauses[clause_order], words[++at].capitals);
+        } else if (text_same(role, TEXT("TARGET")) && at + 1 < end) {
+            struct text to_file = file_reference(&words[at + 1]);
+            // A plain word that is no file yet is taken as the name of a file to be.
+            build_record(&clauses[clause_target], to_file.length > 0 ? to_file : following);
+            at++;
+        } else if (text_same(role, TEXT("SETTINGS"))) {
+            while (at + 2 < end && role_of(&words[at + 1]).length == 0) {
+                add_value(&clauses[clause_settings], words[at + 1].capitals);
+                build_part(&clauses[clause_settings], subvalue_mark, words[at + 2].typed);
+                at += 2;
+            }
+        } else if (role.length > 0) {
+            reply_error(reply, TEXT("Something is missing after "));
+            build_text(reply, word->capitals);
+            build_text(reply, TEXT("."));
+            return false;
+        } else if (word->quoted && accepts(TEXT("TEXT"), false)) {
+            add_value(&clauses[clause_text], word->typed);
+        } else if (set_find(names, word->capitals).length > 0) {
+            add_value(&clauses[clause_names], word->capitals);
+        } else {
+            add_value(&clauses[clause_records], word->typed);
+        }
+    }
+    // Every clause given must be one the verb takes, and every one it needs must be given.
+    for (uint64_t clause = clause_file; clause <= clause_text; clause++) {
+        bool given = clauses[clause].length > 0 || (clause == clause_file && incoming.length > 0);
+        if (given && !accepts(clause_words[clause].flag, false)) {
+            reply_error(reply, verb->capitals);
+            build_text(reply, TEXT(" does not take "));
+            build_text(reply, clause_words[clause].called);
+            build_text(reply, TEXT("."));
+            return false;
+        }
+        if (!given && accepts(clause_words[clause].flag, true)) {
+            // Ask for it (spec section 3, "Questions and confirmations"). The answer
+            // will be put after what field 2 holds, and the whole read again.
+            reply->length = 0;
+            build_record(reply, last ? TEXT("ASK") : TEXT("ERROR"));
+            build_field(reply, (struct text){});
+            build_name(reply, verb->capitals);
+            build_text(reply, clause_words[clause].question);
+            build_field(reply, line);
+            build_text(reply, clause == clause_target ? TEXT(" TO ") : TEXT(" "));
+            return false;
+        }
+    }
+    if (incoming.length > 0 && !accepts(TEXT("TAKES"), false)) {
+        reply_error(reply, verb->capitals);
+        build_text(reply, TEXT(" cannot follow THEN."));
+        return false;
+    }
+    if (!last && !accepts(TEXT("GIVES"), false)) {
+        reply_error(reply, verb->capitals);
+        build_text(reply, TEXT(" produces nothing for THEN to pass on."));
+        return false;
+    }
+    // A verb that destroys is first asked what it would do. More than one record, or
+    // a whole file, needs the user's agreement.
+    bool checking = accepts(TEXT("DESTROYS"), false) && !confirmed;
+    for (int pass = checking ? 0 : 1; pass < 2; pass++) {
+        struct text why = {};
+        ask.length = 0;
+        build_record(&ask, record_part(verb->meaning, 3, 0, 0));
+        for (uint64_t clause = clause_file; clause <= clause_check; clause++) {
+            build_field(&ask, clause == clause_check && pass == 0 ? TEXT("CHECK")
+                                                                  : gathered(&clauses[clause]));
+        }
+        for (struct text rest = incoming; set_next(&rest, status);) {
+            build_record(&ask, *status);
+        }
+        *answer = module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
+        struct text all = *answer;
+        set_next(&all, status);
+        if (ask.full || reply_failed(answer, &why)) {
+            reply_error(reply, ask.full ? TEXT("That is more than one request can hold.") : why);
+            return false;
+        }
+        if (pass == 0 && text_number(record_part(*status, 2, 0, 0)) > 1) {
+            reply->length = 0;
+            build_record(reply, TEXT("ASK"));
+            build_field(reply, record_part(*status, 1, 0, 0));
+            build_field(reply, line);
+            build_field(reply, TEXT("CONFIRM"));
+            return false;
+        }
+    }
+    return true;
+}
+
+// SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
+// user has agreed to what the line destroys. The reply is the last verb's: a line of
+// message in field 1 and then lines to show. Or its first record is ASK: field 1 is a
+// question; the answer is to be put after field 2 and sent again, or if field 3 is
+// CONFIRM, a yes means field 2 is to be sent again as CONFIRMED.
+void do_sentence(const struct request *request, struct builder *reply) {
+    static uint8_t typed[line_room];
+    struct text line = record_part(request->record, 1, 0, 0);
+    bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
+    struct text file = {};
+    struct text incoming = {};
+    struct text status = {};
+    struct text answer = {};
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    line.length = line.length < line_room ? line.length : line_room;
+    memcpy(typed, line.bytes, line.length);
+    line.bytes = typed;
+    if (!understand(line)) {
+        reply_error(reply, TEXT("Some of those words stand for each other without end."));
+        return;
+    }
+    if (word_count == 0) {
+        return;
+    }
+    for (uint64_t first = 0; first < word_count;) {
+        uint64_t end = first;
+        while (end < word_count && !text_same(role_of(&words[end]), TEXT("THEN"))) {
+            end++;
+        }
+        bool last = end >= word_count;
+        if (end == first || !carry_out(first, end, line, &file, incoming, confirmed, last, reply,
+                                       &status, &answer)) {
+            if (end == first) {
+                reply_error(reply, TEXT("A sentence begins with a verb."));
+            }
+            return;
+        }
+        if (last) {
+            build_record(reply, status);
+            while (set_next(&answer, &status)) {
+                build_record(reply, status);
+            }
+        } else {
+            answer.length = answer.length < sizeof passed_bytes ? answer.length : 0;
+            memcpy(passed_bytes, answer.bytes, answer.length);
+            incoming = (struct text){passed_bytes, answer.length};
+        }
+        first = end + 1;
+    }
+}
+
+// EXPLAIN: says what each word of the records clause means, and for a verb what it
+// does and takes. Its words reach it as typed, so that a synonym can be explained.
+void do_explain(const struct request *request, struct builder *reply) {
+    struct text wanted = record_part(request->record, clause_records, 0, 0);
+    static uint8_t line[line_room];
+    uint64_t length = 0;
+    for (uint64_t at = 0; at < wanted.length && at < line_room; at++) {
+        line[length++] = wanted.bytes[at] == value_mark ? ' ' : wanted.bytes[at];
+    }
+    split((struct text){line, length});
+    look_up();
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    for (uint64_t index = 0; index < word_count; index++) {
+        const struct word *word = &words[index];
+        struct text means = record_part(word->meaning, 2, 0, 0);
+        build_record(reply, word->capitals);
+        if (is_kind(word, TEXT("VERB"))) {
+            static uint8_t name_bytes[80];
+            struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+            struct text record = {};
+            add_value(&name, means);
+            struct text module = read(TEXT("MODULES"), system_account, &name);
+            set_next(&module, &record);
+            build_text(reply, TEXT(" is a verb of the module "));
+            build_text(reply, means);
+            build_text(reply, TEXT(": "));
+            build_text(reply, record_part(record, 1, 0, 0));
+            if (load_accepted(means, record_part(word->meaning, 3, 0, 0))) {
+                build_text(reply, TEXT(" It takes:"));
+                for (uint64_t clause = clause_file; clause <= clause_text; clause++) {
+                    if (accepts(clause_words[clause].flag, false)) {
+                        build_text(reply, TEXT(" "));
+                        build_text(reply, clause_words[clause].called);
+                        build_text(reply, accepts(clause_words[clause].flag, true)
+                                              ? TEXT(" (needed);")
+                                              : TEXT(";"));
+                    }
+                }
+            }
+        } else if (is_kind(word, TEXT("SYNONYM")) || is_kind(word, TEXT("SENTENCE"))) {
+            build_text(reply, TEXT(" stands for: "));
+            build_text(reply, means);
+        } else if (is_kind(word, TEXT("FILE"))) {
+            build_text(reply, TEXT(" is a file"));
+            build_text(reply, means.length > 0 ? TEXT(" of the account ") : (struct text){});
+            build_text(reply, means);
+            build_text(reply, TEXT("."));
+        } else if (is_kind(word, TEXT("FILLER"))) {
+            build_text(reply, TEXT(" is ignored."));
+        } else if (is_kind(word, TEXT("CONNECTIVE"))) {
+            build_text(reply, TEXT(" is a connective: "));
+            build_text(reply, means);
+        } else {
+            build_text(reply, TEXT(" is not a word I know."));
+        }
+    }
+}

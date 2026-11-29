@@ -1,0 +1,121 @@
+# The shared reader: sentences as they would be typed at the terminal.
+= HOME
+
+> SENTENCE^create orders
+< OK^1 file created
+> SENTENCE^SET DICT.ORDERS CUSTOMER FIELD TO 1
+< OK^1 record set
+> SENTENCE^SET DICT.ORDERS DATE FIELD TO 2
+< OK^1 record set
+> SENTENCE^SET DICT.ORDERS QUANTITY FIELD TO 4
+< OK^1 record set
+> SENTENCE^SET DICT.ORDERS QUANTITY TYPE TO NUMBER
+< OK^1 record set
+> SENTENCE^SET ORDERS 1001 CUSTOMER TO C204
+< OK^1 record set
+> SENTENCE^SET ORDERS 1001 QUANTITY TO 15
+< OK^1 record set
+> SENTENCE^SET ORDERS 1002 1003 CUSTOMER TO C117
+< OK^2 records set
+> SENTENCE^SET ORDERS 1002 QUANTITY TO 120
+< OK^1 record set
+> SENTENCE^SET ORDERS 1003 QUANTITY TO 250
+< OK^1 record set
+> SENTENCE^SET ORDERS 1001 1002 DATE TO 2024-03-05
+< OK^2 records set
+> SENTENCE^SET ORDERS 1003 DATE TO 2024-03-01
+< OK^1 record set
+
+# The spec's own example, and the same sentence in friendlier words.
+> SENTENCE^LIST ORDERS WITH QUANTITY > 100 BY DATE CUSTOMER QUANTITY
+< OK^
+< CUSTOMER  QUANTITY
+< C117           250
+< C117           120
+> SENTENCE^Show me the orders with a quantity over 100 by date customer quantity
+< OK^
+< CUSTOMER  QUANTITY
+< C117           250
+< C117           120
+
+> SENTENCE^COUNT ORDERS WITH CUSTOMER = C117 AND QUANTITY < 200
+< OK^1 record
+> SENTENCE^COUNT ORDERS WITH CUSTOMER C204 OR QUANTITY > 200
+< OK^2 records
+> SENTENCE^SUM ORDERS QUANTITY
+< OK^385
+
+# Sentences joined by THEN: the records of one take the place of the next one's file.
+> SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN COUNT
+< OK^2 records
+> SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN LIST BY QUANTITY QUANTITY
+< OK^
+< QUANTITY
+<      120
+<      250
+> SENTENCE^SELECT ORDERS WITH QUANTITY > 100 TO BIGORDERS
+< OK^2 records selected
+> SENTENCE^COUNT BIGORDERS
+< OK^2 records
+> SENTENCE^LIST ORDERS THEN COUNT
+< ERROR^LIST produces nothing for THEN to pass on.
+
+# A missing part is asked for, and the answer completes the sentence.
+> SENTENCE^COPY ORDERS 1001
+< ASK^Copy to what?^COPY ORDERS 1001 TO%20
+> SENTENCE^COPY ORDERS 1001 TO BIGORDERS
+< OK^1 record copied
+> SENTENCE^LIST
+< ASK^List which file?^LIST%20
+
+# Destroying more than one record is confirmed first.
+> SENTENCE^DELETE BIGORDERS 1001
+< OK^1 record deleted
+> SENTENCE^DELETE BIGORDERS WITH QUANTITY > 100
+< ASK^Delete 2 records from BIGORDERS?^DELETE BIGORDERS WITH QUANTITY > 100^CONFIRM
+> SENTENCE^DELETE BIGORDERS WITH QUANTITY > 100^CONFIRMED
+< OK^2 records deleted
+> SENTENCE^DELETE BIGORDERS
+< ASK^Delete the whole file BIGORDERS?^DELETE BIGORDERS^CONFIRM
+> SENTENCE^DELETE BIGORDERS^CONFIRMED
+< OK^BIGORDERS deleted
+
+# Words the user adds: a synonym, and a stored sentence that takes the rest of the line.
+# Once a word stands for something it is named in quotes to change it.
+> SENTENCE^SET VOCABULARY BIG KIND TO SYNONYM
+< OK^1 record set
+> SENTENCE^SET VOCABULARY "BIG" MEANS TO "ORDERS WITH QUANTITY > 100"
+< OK^1 record set
+> SENTENCE^COUNT BIG
+< OK^2 records
+> SENTENCE^SET VOCABULARY HOWMANY KIND TO SENTENCE
+< OK^1 record set
+> SENTENCE^SET VOCABULARY "HOWMANY" MEANS TO "COUNT ORDERS"
+< OK^1 record set
+> SENTENCE^HOWMANY WITH CUSTOMER = C117
+< OK^2 records
+> SENTENCE^LIST FILES
+< OK^
+< Word          Kind          Means                             Detail        Server
+< ORDERS        FILE                                            ORDERS
+> SENTENCE^LIST OVERRIDES
+< OK^
+< Word          Kind          Means                             Detail        Server
+< BIG           SYNONYM       ORDERS WITH QUANTITY > 100
+< HOWMANY       SENTENCE      COUNT ORDERS
+
+# What is not understood is said plainly.
+> SENTENCE^FROBNICATE ORDERS
+< ERROR^I do not know how to FROBNICATE.
+> SENTENCE^COUNT ORDERS TO SOMEWHERE
+< ERROR^COUNT does not take a target.
+> SENTENCE^LIST ORDERS NOSUCH
+< OK^
+< ID  CUSTOMER  DATE
+
+> SENTENCE^EXPLAIN SHOW COPY THE ORDERS
+< OK
+< SHOW stands for: LIST
+< COPY is a verb of the module QUERY: Carries out the standard verbs on files of records. It takes: a file (needed); records; a selection; a target (needed);
+< THE is ignored.
+< ORDERS is a file.

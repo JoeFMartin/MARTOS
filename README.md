@@ -51,6 +51,14 @@ against. The boot loader is in the repository.
   named `CORE`.
 - **A declaration file** holds `key: value` lines. The build turns it into the table
   that ties each operation to the module's function `do_<operation>`.
+- **A sentence** is read by the READER module only. It looks each word up in the
+  account's VOCABULARY file and then the system account's, makes a standard request
+  (its fields are listed in `runtime/module.h`) and sends it to the module the verb
+  names. What an operation accepts is the words after its name in the declaration:
+  the clauses it takes, with `!` on those it needs, and `TAKES`, `GIVES`, `SHOWS`,
+  `DESTROYS` and `TYPED`.
+- **A dictionary** of a file `X` is the file `DICT.X`, looked for in the file's own
+  account and then in the system account. The QUERY module reads names through it.
 - **The disk** has a GPT partition table with two partitions: the boot partition the
   firmware starts from, and the storage area. The build fills the storage area by
   running the storage engine itself on this computer.
@@ -80,7 +88,14 @@ The core's clock ticks 100 times a second and shares the processor by priority l
 On success the screen stays blank and the core writes "MartinOS started" to the
 serial port.
 
-Not there yet, in the order planned: events and parameters, the command language,
-the terminal and display, USB input, the rest of the storage engine (undo, indexes,
-dictionary rules, delayed writing), moving memory to disk, replacing and restarting
-modules, device confinement, more than one processor.
+The command language works, so far only in tests on the development computer
+(`tests/reader/sentences.txt` shows it): the reader understands sentences with
+fillers, synonyms, stored sentences, selections, orders, targets, settings and THEN;
+asks for a missing part; and has destroying more than one record confirmed. The query
+module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
+says what a word means.
+
+Not there yet, in the order planned: starting modules from disk, the terminal and
+display, USB input, events and parameters, accounts and ENTER, the rest of the
+storage engine (undo, indexes, dictionary rules, delayed writing), moving memory to
+disk, replacing and restarting modules, device confinement, more than one processor.

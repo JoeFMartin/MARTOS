@@ -1,0 +1,6 @@
+name: READER
+job: Turns a typed sentence into a request for the module its verb names.
+uses: STORAGE READ
+uses: QUERY NAMES
+operation: SENTENCE
+operation: EXPLAIN RECORDS! SHOWS TYPED

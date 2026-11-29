@@ -353,6 +353,20 @@ static bool create(struct text name, struct text kind) {
     return ask_send(vocabulary, &status, &answer);
 }
 
+// NAMES: for the shared reader. Replies with the dictionary's record for each value
+// of field 2 that is a name in the dictionary of the file in field 1.
+void do_names(const struct request *request, struct builder *reply) {
+    struct text wanted = record_part(request->record, 2, 0, 0);
+    names_load(file_from(record_part(request->record, 1, 0, 0)));
+    reply_begin(reply);
+    for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
+        struct text record = set_find(names, record_part(wanted, 0, index, 0));
+        if (record.length > 0) {
+            build_record(reply, record);
+        }
+    }
+}
+
 // LIST: shows the chosen records as a table: a column for each name of the names
 // clause, or with none, for the identifier and every name in the dictionary.
 void do_list(const struct request *request, struct builder *reply) {
@@ -535,7 +549,16 @@ void do_create(const struct request *request, struct builder *reply) {
         }
     }
     for (; record_part(wanted, 0, count + 1, 0).length > 0; count++) {
-        if (!create(record_part(wanted, 0, count + 1, 0), kind)) {
+        // A file's name is a word, and words are in capitals.
+        static uint8_t capitals[64];
+        struct text name = record_part(wanted, 0, count + 1, 0);
+        name.length = name.length < sizeof capitals ? name.length : sizeof capitals;
+        for (uint64_t at = 0; at < name.length; at++) {
+            uint8_t byte = name.bytes[at];
+            capitals[at] = byte >= 'a' && byte <= 'z' ? byte - 32 : byte;
+        }
+        name.bytes = capitals;
+        if (!create(name, kind)) {
             reply_error(reply, why);
             return;
         }
