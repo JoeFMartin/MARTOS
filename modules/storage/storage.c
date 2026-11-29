@@ -7,6 +7,7 @@
 #include "changes.h"
 #include "declared.h"
 #include "file.h"
+#include "index.h"
 
 // Where READ and SCAN write their replies. The first record of such a reply lists
 // what follows it, so it is written last, into the room left before the records.
@@ -117,18 +118,32 @@ static bool owns(const struct request *request) {
            text_same(request->account, system_account);
 }
 
-uint64_t storage_file(struct text listed) {
-    static uint8_t bytes[2200];
+struct text storage_listed(struct text listed) {
+    static uint8_t bytes[2300];
     struct builder found = {.bytes = bytes, .capacity = sizeof bytes};
     struct text set = {};
     struct text record = {};
     uint64_t version = 0;
-    if (file_get(area.files_at, listed, &found, &version) != fine) {
-        return 0;
+    if (file_get(area.files_at, listed, &found, &version) == fine) {
+        set = built(&found);
+        set_next(&set, &record);
     }
-    set = built(&found);
-    set_next(&set, &record);
-    return text_number(record_part(record, 1, 0, 0));
+    return record;
+}
+
+// Says whether a request's file's name begins as given.
+static bool begins(const struct request *request, struct text start) {
+    struct text name = record_part(request->record, 1, 1, 0);
+    return name.length > start.length && text_same((struct text){name.bytes, start.length}, start);
+}
+
+// A dictionary's name is DICT. and its file's name. When a request has changed a
+// dictionary, the indexes of its file are made those the dictionary now asks for.
+static enum outcome dictionary_changed(const struct request *request) {
+    struct text name = record_part(request->record, 1, 1, 0);
+    return begins(request, TEXT("DICT."))
+               ? index_settle(owner(request), (struct text){name.bytes + 5, name.length - 5}, true)
+               : fine;
 }
 
 // Says whether a request's file is the system account's CHANGES, which the engine
@@ -138,21 +153,22 @@ static bool is_changes(const struct request *request) {
            text_same(owner(request), system_account);
 }
 
+static struct indexes indexed; // the indexes of the file a request is changing
+
 // Returns the block of the heading of a request's file, or 0 if there is no such file
-// that the request's account may read, or may change.
+// that the request's account may read, or may change. An index changes only with its
+// file. For a change, the file's indexes are found too.
 static uint64_t lookup(const struct request *request, bool changing) {
-    static uint8_t bytes[2200];
-    struct builder found = {.bytes = bytes, .capacity = sizeof bytes};
-    struct text set = {};
-    struct text record = {};
-    uint64_t version = 0;
-    if (file_get(area.files_at, listing(request, 0), &found, &version) != fine) {
+    struct text record = storage_listed(listing(request, 0));
+    bool shared = !changing && text_same(record_part(record, 3, 0, 0), TEXT("ALL"));
+    uint64_t file = owns(request) || shared ? text_number(record_part(record, 1, 0, 0)) : 0;
+    if (changing && (file == 0 || begins(request, TEXT("INDEX.")))) {
         return 0;
     }
-    set = built(&found);
-    set_next(&set, &record);
-    bool shared = !changing && text_same(record_part(record, 3, 0, 0), TEXT("ALL"));
-    return owns(request) || shared ? text_number(record_part(record, 1, 0, 0)) : 0;
+    if (changing) {
+        indexed = index_of(listing(request, 0), record);
+    }
+    return file;
 }
 
 // Opens the disk and finds a request's file. Writes the reply if either fails.
@@ -217,14 +233,20 @@ void do_create(const struct request *request, struct builder *reply) {
     if (!open(reply)) {
         return;
     }
-    if (!owns(request) || lookup(request, true) != 0) {
+    if (!owns(request) || lookup(request, false) != 0 || begins(request, TEXT("INDEX."))) {
         reply_error(reply, owns(request) ? TEXT("There is a file of that name already.")
                                          : TEXT("A file can be made only in your own account."));
         return;
     }
     uint64_t file = file_create();
     struct text record = listing(request, file);
-    finish(reply, file == 0 || record.length == 0 ? failed : file_put(area.files_at, record, 0));
+    enum outcome outcome =
+        file == 0 || record.length == 0 ? failed : file_put(area.files_at, record, 0);
+    // The file's dictionary may be there already, and ask for indexes.
+    outcome = outcome == fine
+                  ? index_settle(owner(request), record_part(request->record, 1, 1, 0), true)
+                  : outcome;
+    finish(reply, outcome == fine ? dictionary_changed(request) : outcome);
 }
 
 // DROP: removes a file and all its records.
@@ -235,9 +257,13 @@ void do_drop(const struct request *request, struct builder *reply) {
     }
     uint64_t file = file_of(request, reply, true);
     if (file != 0) {
-        enum outcome outcome = file_destroy(file);
-        finish(reply,
-               outcome == fine ? file_remove(area.files_at, listing(request, 0), 0) : outcome);
+        // Its indexes go first, then the file, then, if it was a dictionary, the
+        // indexes it asked for.
+        enum outcome outcome =
+            index_settle(owner(request), record_part(request->record, 1, 1, 0), false);
+        outcome = outcome == fine ? file_destroy(file) : outcome;
+        outcome = outcome == fine ? file_remove(area.files_at, listing(request, 0), 0) : outcome;
+        finish(reply, outcome == fine ? dictionary_changed(request) : outcome);
     }
 }
 
@@ -374,7 +400,7 @@ static void finish_change(const struct request *request, struct builder *reply,
     if (outcome == fine && kept) {
         outcome = change_end(request, &number);
     }
-    finish(reply, outcome);
+    finish(reply, outcome == fine ? dictionary_changed(request) : outcome);
     if (reply->length == 0 && kept && record_part(request->record, field, 0, 0).length > 0) {
         build_record(reply, TEXT("OK"));
         build_number(reply, field_mark, number);
@@ -423,8 +449,8 @@ void do_write(const struct request *request, struct builder *reply) {
             outcome = change_note(listing(request, 0), record_part(record, 0, 0, 0), file, false);
         }
         if (outcome == fine) {
-            outcome =
-                file_put(file, record, text_number(record_part(request->record, 2, index, 0)));
+            outcome = index_put(&indexed, file, record,
+                                text_number(record_part(request->record, 2, index, 0)));
         }
     }
     finish_change(request, reply, outcome, kept, 3);
@@ -448,6 +474,8 @@ void do_read(const struct request *request, struct builder *reply) {
         }
         outcome = is_changes(request) && text_same(identifier, TEXT("LAST"))
                       ? change_latest(request, &records, &version)
+                  : identifier.length > longest_identifier
+                      ? failed // so that nobody takes it that there is no such record
                       : file_get(file, identifier, &records, &version);
         if (outcome == fine) {
             version_add(&head, version);
@@ -514,8 +542,8 @@ void do_delete(const struct request *request, struct builder *reply) {
             outcome = change_note(listing(request, 0), identifier, file, true);
         }
         if (outcome == fine) {
-            outcome = file_remove(file, identifier,
-                                  text_number(record_part(request->record, 3, index, 0)));
+            outcome = index_remove(&indexed, file, identifier,
+                                   text_number(record_part(request->record, 3, index, 0)));
         }
     }
     finish_change(request, reply, outcome, kept, 4);

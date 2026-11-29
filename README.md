@@ -150,6 +150,15 @@ among earlier sentences), and the manager has the core move the terminal. The
 system account makes accounts and any account can set its own password, by writes to
 the ACCOUNTS file. The input line shows the account.
 
+Records can be found by a field's value without reading the whole file: setting INDEX
+to YES in a name's dictionary record has the storage engine build an index of that
+field, an ordinary file of its own, and keep it in step with every write, removal and
+undo, in the same change to the disk. The query module uses an index for a selection
+whose conditions must all be met when one of them is that an indexed name equals
+some text; sentences are written the same either way. Numbers are not looked up
+through an index, since 5 and 5.0 are equal but are different text. An index is asked
+for in the file's own account's dictionary, and holds values of up to 1024 bytes.
+
 The date and time work: the device finder reports the PC's battery-backed clock, the
 clock driver reads it, and CLOCK (a stored sentence, LIST TIME) shows the time. Events,
 changes and tasks carry real dates. The clock cannot be set from the system yet.
@@ -163,6 +172,6 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: replacing a module while it runs, the pointer and moving and
-resizing windows, the rest of the storage engine (indexes, delayed writing),
+resizing windows, delayed writing in the storage engine,
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

@@ -1,5 +1,6 @@
 #include "changes.h"
 #include "declared.h"
+#include "index.h"
 
 static const struct text counts = {(const uint8_t *)"NEXT", 4};
 static const struct text last = {(const uint8_t *)"LAST", 4};
@@ -233,7 +234,8 @@ bool change_undo(const struct request *request, struct text number, struct build
             struct text old =
                 fetch(old_at, (struct text){place.bytes + 4, place.length - 4}, 1, &version);
             struct text identifier = record_part(old, 2, 0, 0);
-            uint64_t file = storage_file(record_part(old, 1, 0, 0));
+            struct text its_file = storage_listed(record_part(old, 1, 0, 0));
+            uint64_t file = text_number(record_part(its_file, 1, 0, 0));
             uint64_t left_at = text_number(record_part(old, 3, 0, 0));
             bool existed = text_same(record_part(old, 4, 0, 0), TEXT("E"));
             if (old.length == 0 || file == 0) {
@@ -250,8 +252,11 @@ bool change_undo(const struct request *request, struct text number, struct build
                                TEXT(" has been changed since, so the change cannot be undone."));
                     return false;
                 }
-            } else if (existed ? file_put(file, after_marks(old, 5), 0) != fine
-                               : file_remove(file, identifier, 0) == failed) {
+                continue;
+            }
+            struct indexes indexes = index_of(record_part(old, 1, 0, 0), its_file);
+            if (existed ? index_put(&indexes, file, after_marks(old, 5), 0) != fine
+                        : index_remove(&indexes, file, identifier, 0) == failed) {
                 reply_error(reply, TEXT("The disk failed, or is full."));
                 return false;
             }

@@ -124,6 +124,16 @@
 > SENTENCE^COUNT EVENTS
 < OK^0 records
 
+# An index is asked for in the dictionary, and used without being named.
+> SENTENCE^SET DICT.ORDERS CUSTOMER INDEX TO YES
+< OK^1 record set
+> SENTENCE^COUNT ORDERS WITH CUSTOMER = C117
+< OK^2 records
+> SENTENCE^COUNT ORDERS WITH CUSTOMER = C117 AND QUANTITY > 200
+< OK^1 record
+> SENTENCE^COUNT ORDERS WITH CUSTOMER = NOBODY
+< OK^0 records
+
 # A time is kept as a number and shown as a date and a time of day.
 > SENTENCE^CLOCK
 < OK^

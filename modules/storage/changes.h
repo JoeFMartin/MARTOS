@@ -9,15 +9,7 @@
 #ifndef STORAGE_CHANGES_H
 #define STORAGE_CHANGES_H
 
-#include "file.h"
-
-// Implemented by storage.c: returns the heading's block of the file listed under an
-// account, a space and a name; or 0.
-uint64_t storage_file(struct text listing);
-extern const struct text system_account; // which may reach every file and change
-// Memory that is free while a request changes records: two stretches of this size.
-constexpr uint64_t scratch_bytes = 4 << 20;
-extern uint8_t storage_scratch[2 * scratch_bytes];
+#include "storage.h"
 
 // Begins saving old values: for a new change, or adding to the one named. Returns
 // false if this disk keeps no changes.

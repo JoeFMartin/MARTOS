@@ -13,3 +13,6 @@ WIDTH^4^NUMBER^Width^5^NUMBER^0^200
 RULE^5^TEXT^Rule^8
 LEAST^6^TEXT^Least^8
 MOST^7^TEXT^Most^8
+# YES to have the storage engine keep an index of the field, so that records are found
+# by its value without reading the whole file.
+INDEX^8^TEXT^Index^5

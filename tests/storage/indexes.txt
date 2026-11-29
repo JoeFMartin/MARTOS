@@ -1,0 +1,88 @@
+# The storage engine: an index of a field is made by a write to the dictionary, and
+# kept in step with every change to the file.
+> PREPARE^64
+< OK
+> CREATE^ORDERS^STRUCTURED
+< OK
+> CREATE^DICT.ORDERS^STRUCTURED
+< OK
+> WRITE^ORDERS
+> 1001^ACME^5
+> 1002^BOLT^7
+> 1003^ACME^1
+< OK
+> WRITE^DICT.ORDERS
+> CUSTOMER^1^TEXT^Customer^10
+> QUANTITY^2^NUMBER^Quantity^8
+< OK
+> READ^INDEX.ORDERS.1^ACME
+< ERROR^There is no file of that name.
+
+# Asking for the index builds it from the records there are.
+> WRITE^DICT.ORDERS
+> CUSTOMER^1^TEXT^Customer^10^^^^YES
+< OK
+> READ^INDEX.ORDERS.1^ACME]BOLT]NOBODY
+< OK^*
+< ACME^1001]1003
+< BOLT^1002
+
+# Every write, removal and undo keeps it in step.
+> WRITE^ORDERS^^NEW
+> 1002^ACME^7
+> 1004^CASE]BOLT^2
+< OK^*
+> READ^INDEX.ORDERS.1^ACME]BOLT]CASE
+< OK^*
+< ACME^1001]1003]1002
+< BOLT^1004
+< CASE^1004
+> DELETE^ORDERS^1001
+< OK
+> READ^INDEX.ORDERS.1^ACME
+< OK^*
+< ACME^1003]1002
+> WRITE^CHANGES
+> LAST^^^^^YES
+< OK
+> WRITE^CHANGES
+> LAST^^^^^YES
+< OK
+> READ^INDEX.ORDERS.1^ACME]BOLT]CASE
+< OK^*
+< ACME^1003]1001
+< BOLT^1002
+
+# An index is the engine's to change, and goes when the dictionary no longer asks
+# for it, or with its file.
+> WRITE^INDEX.ORDERS.1
+> ACME^9999
+< ERROR^There is no file of that name.
+> WRITE^DICT.ORDERS
+> CUSTOMER^1^TEXT^Customer^10
+< OK
+> READ^INDEX.ORDERS.1^ACME
+< ERROR^There is no file of that name.
+> WRITE^DICT.ORDERS
+> CUSTOMER^1^TEXT^Customer^10^^^^YES
+> QUANTITY^2^NUMBER^Quantity^8^^^^YES
+< OK
+> READ^INDEX.ORDERS.2^7
+< OK^*
+< 7^1002
+> DROP^ORDERS
+< OK
+> READ^INDEX.ORDERS.1^ACME
+< ERROR^There is no file of that name.
+
+# A file made after its dictionary is indexed from the start; and many records with
+# one value make one long record of the index.
+> CREATE^ORDERS^STRUCTURED
+< OK
+repeat 300
+> WRITE^ORDERS
+> {#}^ACME^1
+< OK
+> READ^INDEX.ORDERS.2^1
+< OK^*
+< 1^1]2]3]4]5]6]7]8]9]10]*]299]300

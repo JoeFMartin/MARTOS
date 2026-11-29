@@ -112,6 +112,7 @@ struct meaning {
     uint64_t field;
     bool number;
     bool time;
+    bool indexed; // the storage engine keeps an index of the field
     struct text heading;
     uint64_t width;
 };
@@ -125,6 +126,7 @@ static bool meaning_of(struct text name, struct meaning *meaning) {
     *meaning = (struct meaning){
         .field = text_number(record_part(record, 1, 0, 0)),
         .time = text_same(record_part(record, 2, 0, 0), TEXT("TIME")),
+        .indexed = text_same(record_part(record, 8, 0, 0), TEXT("YES")),
         .number = text_same(record_part(record, 2, 0, 0), TEXT("NUMBER")) ||
                   text_same(record_part(record, 2, 0, 0), TEXT("TIME")),
         .heading = heading.length > 0 ? heading : name,
@@ -259,9 +261,47 @@ static bool sort(struct text order) {
     return true;
 }
 
+// Asks an index which records a selection can admit (spec section 5, "Finding records
+// by field"). An index helps when every condition must be met and one of them is that
+// a name with an index equals some text: only the records the index holds for that
+// text need reading. Returns false if no index helps; else the identifiers, as values.
+static bool from_index(struct file file, struct text selection, struct text *identifiers) {
+    static uint8_t name_bytes[100];
+    struct text status = {};
+    struct text answer = {};
+    struct text entry = {};
+    for (uint64_t index = 1; record_part(selection, 0, index, 0).length > 0; index++) {
+        if (text_same(record_part(selection, 0, index, 1), TEXT("OR"))) {
+            return false;
+        }
+    }
+    for (uint64_t index = 1; record_part(selection, 0, index, 0).length > 0; index++) {
+        struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+        struct meaning meaning;
+        if (!text_same(record_part(selection, 0, index, 3), TEXT("EQ")) ||
+            !meaning_of(record_part(selection, 0, index, 2), &meaning) || !meaning.indexed ||
+            meaning.number || !text_same(file.server, storage)) {
+            continue;
+        }
+        build_record(&name, TEXT("INDEX."));
+        build_text(&name, file.name);
+        build_number(&name, '.', meaning.field);
+        struct file its_index = {{name_bytes + 4, name.length - 4}, file.owner, storage};
+        ask_begin(TEXT("READ"), its_index);
+        build_field(&ask, record_part(selection, 0, index, 4));
+        if (!name.full && ask_send(its_index, &status, &answer)) {
+            *identifiers =
+                set_next(&answer, &entry) ? record_part(entry, 1, 0, 0) : (struct text){};
+            return true;
+        }
+    }
+    return false;
+}
+
 // Chooses the records a request acts on: those passed in by THEN if any, else those
-// the records clause names, else the whole file; then only those the selection clause
-// admits, in the order the order clause gives.
+// the records clause names, else those an index gives for the selection clause, else
+// the whole file; then only those the selection clause admits, in the order the order
+// clause gives.
 static bool choose(const struct request *request, struct file file) {
     struct text records = request->records;
     struct text record = {};
@@ -274,7 +314,10 @@ static bool choose(const struct request *request, struct file file) {
     names_load(file);
     work.length = 0;
     work.full = false;
-    if (records.length == 0 && wanted.length > 0) {
+    bool found = records.length == 0 && wanted.length == 0 && from_index(file, selection, &wanted);
+    if (found && wanted.length == 0) {
+        // The index holds no record for what the selection asks.
+    } else if (records.length == 0 && wanted.length > 0) {
         ask_begin(TEXT("READ"), file);
         build_field(&ask, wanted);
         if (!ask_send(file, &status, &records)) {

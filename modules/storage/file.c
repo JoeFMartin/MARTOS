@@ -27,8 +27,8 @@ enum { chain_next = 0, chain_used = 8, chain_entries = 16 };
 enum { entry_length = 0, entry_version = 4, entry_bytes = 8 };
 constexpr uint64_t chain_room = payload - chain_entries;
 constexpr uint32_t is_long = 1u << 31;
-constexpr uint64_t long_tail = 16;       // the run's first block and the record's length
-constexpr uint64_t longest_short = 1024; // a record over this gets a run of its own
+constexpr uint64_t long_tail = 16; // the run's first block and the record's length
+constexpr uint64_t longest_short = longest_identifier; // a record over this gets a run of its own
 
 // A file grows by a slot when its entries fill more of its slots' first blocks than
 // the parameter FILL says, in hundredths, and shrinks by one when they fill less than

@@ -12,6 +12,8 @@ enum outcome {
     failed,   // the disk failed, a block is damaged, or there is no room
 };
 
+constexpr uint64_t longest_identifier = 1024;
+
 // Makes an empty file and returns its heading's block, or 0.
 uint64_t file_create(void);
 
