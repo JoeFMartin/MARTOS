@@ -215,7 +215,7 @@ def fill_storage(image, modules):
         lines += ["< OK"]
     script = BUILD / "fill.txt"
     script.write_text("\n".join(lines) + "\n")
-    run(build_standin("storage"), script, image)
+    run(BUILD / "host" / "storage.exe", script, image)
 
 
 SECTOR = 512
@@ -396,10 +396,9 @@ def main():
     )
     BLANK.write_bytes(disk_image(bytes(len(boot))))
     IMAGE.write_bytes(disk_image(boot))
+    for source in (ROOT / "modules").iterdir():
+        build_standin(source.name)
     fill_storage(IMAGE, modules)
-    for tests in sorted((ROOT / "tests").iterdir()):
-        if tests.is_dir() and tests.name != "storage":
-            build_standin(tests.name)
     print(f"Built {IMAGE.relative_to(ROOT)}")
 
 

@@ -80,6 +80,29 @@
 < OK^3
 < 1002^changed too
 
+# A file of another account is reached by naming the account, but only if it is
+# shared, and then only to read. The system account reaches every file.
+> CREATE^WORDS^STRUCTURED^ALL
+< OK
+> WRITE^WORDS
+> LIST^VERB
+< OK
+= JOE
+> READ^WORDS]SYSTEM^LIST
+< OK^1
+< LIST^VERB
+> WRITE^WORDS]SYSTEM
+> LIST^mine now
+< ERROR^There is no file of that name.
+> READ^ORDERS]SYSTEM^1002
+< ERROR^There is no file of that name.
+> CREATE^PLANS]SYSTEM^STRUCTURED
+< ERROR^A file can be made only in your own account.
+= SYSTEM
+> READ^ORDERS]JOE^1
+< OK^1
+< 1^mine
+
 # A record too long for a slot goes to blocks of its own.
 > CREATE^PICTURES^RAW
 < OK

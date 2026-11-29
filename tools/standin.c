@@ -15,7 +15,10 @@
 // the byte with that hexadecimal code, and {N*text} is text repeated N times.
 //
 // The module's calls to other modules are answered here: CORE gives memory, and NVME
-// is the disk image, in blocks of 512 bytes. Nothing else is running.
+// is the disk image, in blocks of 512 bytes. Any other module is started as a process
+// of its own from the program beside this one that bears its name, and stays until
+// the test ends.
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,68 +172,226 @@ static void check_reply(struct text reply) {
     }
 }
 
-// Answers a call the module makes to another module, writing the reply at reply_base.
-static uint64_t answer_call(struct text module, struct text request) {
-    static uint8_t block[disk_block];
-    struct builder reply = {.bytes = (uint8_t *)reply_base, .capacity = region_bytes};
-    struct text record = {};
-    set_next(&request, &record);
-    struct text operation = record_part(record, 0, 0, 0);
-    build_record(&reply, TEXT("OK"));
-    if (text_same(module, TEXT("CORE")) && text_same(operation, TEXT("MEMORY"))) {
-        void *memory = VirtualAlloc(NULL, text_number(record_part(record, 1, 0, 0)),
-                                    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        build_record(&reply, TEXT("AT"));
-        build_number(&reply, field_mark, (uint64_t)(uintptr_t)memory);
-    } else if (text_same(module, TEXT("NVME")) && disk != NULL) {
-        if (text_same(operation, TEXT("SIZE"))) {
-            fseek(disk, 0, SEEK_END);
-            build_record(&reply, TEXT("SIZE"));
-            build_number(&reply, field_mark, (uint64_t)_ftelli64(disk) / disk_block);
-            build_number(&reply, field_mark, disk_block);
+// The other modules. Each is this same program linked with that module, started with
+// --serve, and spoken to over its standard input and output in frames: a kind, a
+// length as eight bytes, and that many bytes.
+//     Q  a request for the module: the account's record and then the request
+//     R  the module's reply
+//     C  a call the module makes: the called module's name, a zero byte, the request
+//     A  the answer to that call
+// The program started by hand is the hub. Every call comes to it, so there is one of
+// each module and one disk, as in the real system.
+struct other {
+    char name[64];
+    HANDLE to;
+    HANDLE from;
+};
+static struct other others[32];
+static int other_count;
+static bool serving; // this process is one of the others
+static HANDLE hub_in;
+static HANDLE hub_out;
+
+static void frame_write(HANDLE to, char kind, struct text first, struct text second) {
+    DWORD written = 0;
+    uint64_t length = first.length + second.length;
+    if (!WriteFile(to, &kind, 1, &written, NULL) || !WriteFile(to, &length, 8, &written, NULL) ||
+        !WriteFile(to, first.bytes, (DWORD)first.length, &written, NULL) ||
+        !WriteFile(to, second.bytes, (DWORD)second.length, &written, NULL)) {
+        stop("a module's process has gone");
+    }
+}
+
+static bool read_all(HANDLE from, void *to, uint64_t length) {
+    for (DWORD got = 0; length > 0; length -= got, to = (char *)to + got) {
+        if (!ReadFile(from, to, (DWORD)length, &got, NULL) || got == 0) {
+            return false;
         }
-        bool write = text_same(operation, TEXT("WRITE"));
-        bool read = text_same(operation, TEXT("READ"));
-        for (uint64_t run = 1; (read || write) && record_part(record, 1, run, 0).length > 0;
-             run++) {
-            struct text data = {};
-            uint64_t blocks = text_number(record_part(record, 2, run, 0));
-            _fseeki64(disk, (long long)text_number(record_part(record, 1, run, 0)) * disk_block,
-                      SEEK_SET);
-            if (write) {
-                set_next(&request, &data);
-                data = record_raw(data);
-                fwrite(data.bytes, 1, data.length, disk);
-            } else {
-                build_record(&reply, TEXT("DATA"));
-                build_field(&reply, (struct text){});
-                for (uint64_t count = 0; count < blocks; count++) {
-                    if (fread(block, 1, disk_block, disk) != disk_block) {
-                        reply_error(&reply, TEXT("The disk could not read or write those blocks."));
-                        return reply.length;
-                    }
-                    build_text(&reply, (struct text){block, disk_block});
+    }
+    return true;
+}
+
+// Reads a frame into memory the caller frees. Returns false when the other end has gone.
+static bool frame_read(HANDLE from, char *kind, uint8_t **bytes, uint64_t *length) {
+    if (!read_all(from, kind, 1) || !read_all(from, length, 8)) {
+        return false;
+    }
+    *bytes = malloc(*length + 1);
+    return *bytes != NULL && read_all(from, *bytes, *length);
+}
+
+// Returns the process of another module, starting it if it is not running yet.
+static struct other *other_for(struct text module) {
+    char name[64] = "";
+    char command[MAX_PATH + 100];
+    for (uint64_t at = 0; at < module.length && at < sizeof name - 1; at++) {
+        name[at] = (char)tolower(module.bytes[at]);
+    }
+    for (int index = 0; index < other_count; index++) {
+        if (strcmp(others[index].name, name) == 0) {
+            return &others[index];
+        }
+    }
+    GetModuleFileNameA(NULL, command, MAX_PATH);
+    sprintf(strrchr(command, '\\') + 1, "%s.exe --serve", name);
+    SECURITY_ATTRIBUTES inherited = {.nLength = sizeof inherited, .bInheritHandle = TRUE};
+    HANDLE its_in, its_out;
+    struct other *other = &others[other_count];
+    PROCESS_INFORMATION process;
+    if (other_count == 32 || !CreatePipe(&its_in, &other->to, &inherited, 1 << 20) ||
+        !CreatePipe(&other->from, &its_out, &inherited, 1 << 20)) {
+        return NULL;
+    }
+    SetHandleInformation(other->to, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(other->from, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA start = {.cb = sizeof start,
+                          .dwFlags = STARTF_USESTDHANDLES,
+                          .hStdInput = its_in,
+                          .hStdOutput = its_out,
+                          .hStdError = GetStdHandle(STD_ERROR_HANDLE)};
+    if (!CreateProcessA(NULL, command, NULL, NULL, TRUE, 0, NULL, NULL, &start, &process)) {
+        return NULL;
+    }
+    CloseHandle(its_in);
+    CloseHandle(its_out);
+    strcpy(other->name, name);
+    other_count++;
+    return other;
+}
+
+// The disk driver, as far as the storage engine can tell.
+static void answer_disk(struct text record, struct text request, struct builder *reply) {
+    static uint8_t block[disk_block];
+    struct text operation = record_part(record, 0, 0, 0);
+    if (text_same(operation, TEXT("SIZE"))) {
+        fseek(disk, 0, SEEK_END);
+        build_record(reply, TEXT("SIZE"));
+        build_number(reply, field_mark, (uint64_t)_ftelli64(disk) / disk_block);
+        build_number(reply, field_mark, disk_block);
+    }
+    bool write = text_same(operation, TEXT("WRITE"));
+    bool read = text_same(operation, TEXT("READ"));
+    for (uint64_t run = 1; (read || write) && record_part(record, 1, run, 0).length > 0; run++) {
+        struct text data = {};
+        uint64_t blocks = text_number(record_part(record, 2, run, 0));
+        _fseeki64(disk, (long long)text_number(record_part(record, 1, run, 0)) * disk_block,
+                  SEEK_SET);
+        if (write) {
+            set_next(&request, &data);
+            data = record_raw(data);
+            fwrite(data.bytes, 1, data.length, disk);
+        } else {
+            build_record(reply, TEXT("DATA"));
+            build_field(reply, (struct text){});
+            for (uint64_t count = 0; count < blocks; count++) {
+                if (fread(block, 1, disk_block, disk) != disk_block) {
+                    reply_error(reply, TEXT("The disk could not read or write those blocks."));
+                    return;
                 }
+                build_text(reply, (struct text){block, disk_block});
             }
         }
-        fflush(disk);
-    } else {
-        reply_error(&reply, TEXT("No module of that name is running."));
     }
-    return reply.length;
+    fflush(disk);
+}
+
+// Answers a call to another module, writing the reply where asked. Returns its length.
+static uint64_t answer(struct text module, struct text request, uint8_t *to) {
+    struct builder reply = {.bytes = to, .capacity = region_bytes};
+    struct text rest = request;
+    struct text record = {};
+    set_next(&rest, &record);
+    build_record(&reply, TEXT("OK"));
+    if (text_same(module, TEXT("CORE"))) {
+        if (text_same(record_part(record, 0, 0, 0), TEXT("MEMORY"))) {
+            void *memory = VirtualAlloc(NULL, text_number(record_part(record, 1, 0, 0)),
+                                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            build_record(&reply, TEXT("AT"));
+            build_number(&reply, field_mark, (uint64_t)(uintptr_t)memory);
+        }
+        return reply.length;
+    }
+    if (serving) {
+        // Pass the call up to the hub and wait for its answer.
+        char kind;
+        uint8_t *bytes;
+        uint64_t length;
+        frame_write(hub_out, 'C', module, (struct text){(const uint8_t *)"", 1});
+        frame_write(hub_out, 'c', request, (struct text){});
+        if (!frame_read(hub_in, &kind, &bytes, &length)) {
+            exit(0);
+        }
+        memcpy(to, bytes, length);
+        free(bytes);
+        return length;
+    }
+    if (text_same(module, TEXT("NVME")) && disk != NULL) {
+        answer_disk(record, rest, &reply);
+        return reply.length;
+    }
+    struct other *other = other_for(module);
+    if (other == NULL) {
+        reply_error(&reply, TEXT("No module of that name is running."));
+        return reply.length;
+    }
+    uint8_t stamp[80];
+    frame_write(other->to, 'Q', (struct text){stamp, add_record(stamp, 0, account)}, request);
+    for (;;) {
+        char kind;
+        uint8_t *bytes;
+        uint8_t *called;
+        uint64_t length;
+        uint64_t called_length;
+        if (!frame_read(other->from, &kind, &bytes, &length)) {
+            reply_error(&reply, TEXT("The module stopped."));
+            return reply.length;
+        }
+        if (kind == 'R') {
+            memcpy(to, bytes, length);
+            free(bytes);
+            return length;
+        }
+        // It called another module: the name came in this frame, the request in the next.
+        if (!frame_read(other->from, &kind, &called, &called_length)) {
+            stop("a module's process has gone");
+        }
+        uint8_t *answered = malloc(region_bytes);
+        uint64_t answered_length = answer((struct text){bytes, length - 1},
+                                          (struct text){called, called_length}, answered);
+        frame_write(other->to, 'A', (struct text){answered, answered_length}, (struct text){});
+        free(answered);
+        free(called);
+        free(bytes);
+    }
 }
 
 uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_t third,
                    uint64_t fourth) {
+    char kind;
+    uint8_t *bytes;
+    uint64_t length;
     switch (operation) {
     case trap_receive:
-        return next_request();
+        if (!serving) {
+            return next_request();
+        }
+        if (!frame_read(hub_in, &kind, &bytes, &length)) {
+            exit(0);
+        }
+        memcpy((void *)inbox_base, bytes, length);
+        free(bytes);
+        return length;
     case trap_reply:
-        check_reply((struct text){(const uint8_t *)first, second});
+        if (serving) {
+            frame_write(hub_out, 'R', (struct text){(const uint8_t *)first, second},
+                        (struct text){});
+        } else {
+            check_reply((struct text){(const uint8_t *)first, second});
+        }
         return 0;
     case trap_call:
-        return answer_call((struct text){(const uint8_t *)first, second},
-                           (struct text){(const uint8_t *)third, fourth});
+        return answer((struct text){(const uint8_t *)first, second},
+                      (struct text){(const uint8_t *)third, fourth}, (uint8_t *)reply_base);
     case trap_wait:
         return 0;
     }
@@ -238,7 +399,10 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
 }
 
 int main(int count, char **arguments) {
-    if (count < 2 || (test = fopen(arguments[1], "rb")) == NULL) {
+    serving = count == 2 && strcmp(arguments[1], "--serve") == 0;
+    hub_in = GetStdHandle(STD_INPUT_HANDLE);
+    hub_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!serving && (count < 2 || (test = fopen(arguments[1], "rb")) == NULL)) {
         stop("usage: standin <test file> [disk image]");
     }
     if (count > 2 && (disk = fopen(arguments[2], "r+b")) == NULL) {

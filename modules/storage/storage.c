@@ -1,6 +1,8 @@
 // The storage engine's operations (spec section 5). Every request names a file in
-// field 1; the file belongs to the account the request is made for. A request is
-// carried out completely or not at all.
+// field 1. The file belongs to the account the request is made for, unless a second
+// value of field 1 names another account: then the file must be one that account
+// shares, or the request must be made for the system account. A request is carried
+// out completely or not at all.
 #include "blocks.h"
 #include "declared.h"
 #include "file.h"
@@ -29,21 +31,30 @@ static void end_reply(struct builder *reply) {
                               .length = head.length + records.length};
 }
 
+static const struct text system_account = {(const uint8_t *)"SYSTEM", 6};
+
+// The account that owns a request's file.
+static struct text owner(const struct request *request) {
+    struct text named = record_part(request->record, 1, 2, 0);
+    return named.length > 0 ? named : request->account;
+}
+
 // Every file is a record in one file of the engine's own: the identifier is the
-// account, a space and the file's name; field 1 is the block of the file's heading
-// and field 2 its kind. Returns that record for a request's file; with no block given,
-// just its identifier.
+// owning account, a space and the file's name; field 1 is the block of the file's
+// heading, field 2 its kind, and field 3 is ALL if every account may read it.
+// Returns that record for a request's file; with no block given, just its identifier.
 static struct text listing(const struct request *request, uint64_t file) {
     static uint8_t bytes[2200];
     struct builder builder = {.bytes = bytes, .capacity = sizeof bytes};
     struct text set = {};
     struct text record = {};
-    build_record(&builder, request->account);
+    build_record(&builder, owner(request));
     build_text(&builder, TEXT(" "));
-    build_text(&builder, record_part(request->record, 1, 0, 0));
+    build_text(&builder, record_part(request->record, 1, 1, 0));
     if (file != 0) {
         build_number(&builder, field_mark, file);
         build_field(&builder, record_part(request->record, 2, 0, 0));
+        build_field(&builder, record_part(request->record, 3, 0, 0));
     }
     set = built(&builder);
     set_next(&set, &record);
@@ -63,8 +74,16 @@ static bool open(struct builder *reply) {
     return opened;
 }
 
-// Returns the block of the heading of a request's file, or 0 if there is no such file.
-static uint64_t lookup(const struct request *request) {
+// Says whether a request is made for the account that owns its file, or for the
+// system account, which may reach every file.
+static bool owns(const struct request *request) {
+    return text_same(owner(request), request->account) ||
+           text_same(request->account, system_account);
+}
+
+// Returns the block of the heading of a request's file, or 0 if there is no such file
+// that the request's account may read, or may change.
+static uint64_t lookup(const struct request *request, bool changing) {
     static uint8_t bytes[2200];
     struct builder found = {.bytes = bytes, .capacity = sizeof bytes};
     struct text set = {};
@@ -75,12 +94,13 @@ static uint64_t lookup(const struct request *request) {
     }
     set = built(&found);
     set_next(&set, &record);
-    return text_number(record_part(record, 1, 0, 0));
+    bool shared = !changing && text_same(record_part(record, 3, 0, 0), TEXT("ALL"));
+    return owns(request) || shared ? text_number(record_part(record, 1, 0, 0)) : 0;
 }
 
 // Opens the disk and finds a request's file. Writes the reply if either fails.
-static uint64_t file_of(const struct request *request, struct builder *reply) {
-    uint64_t file = open(reply) ? lookup(request) : 0;
+static uint64_t file_of(const struct request *request, struct builder *reply, bool changing) {
+    uint64_t file = open(reply) ? lookup(request, changing) : 0;
     if (file == 0 && reply->length == 0) {
         reply_error(reply, TEXT("There is no file of that name."));
     }
@@ -113,13 +133,15 @@ void do_prepare(const struct request *request, struct builder *reply) {
     }
 }
 
-// CREATE: makes an empty file. Field 2 is its kind, STRUCTURED or RAW.
+// CREATE: makes an empty file. Field 2 is its kind, STRUCTURED or RAW, and field 3 is
+// ALL if every account may read it.
 void do_create(const struct request *request, struct builder *reply) {
     if (!open(reply)) {
         return;
     }
-    if (lookup(request) != 0) {
-        reply_error(reply, TEXT("There is a file of that name already."));
+    if (!owns(request) || lookup(request, true) != 0) {
+        reply_error(reply, owns(request) ? TEXT("There is a file of that name already.")
+                                         : TEXT("A file can be made only in your own account."));
         return;
     }
     uint64_t file = file_create();
@@ -129,7 +151,7 @@ void do_create(const struct request *request, struct builder *reply) {
 
 // DROP: removes a file and all its records.
 void do_drop(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply);
+    uint64_t file = file_of(request, reply, true);
     if (file != 0) {
         enum outcome outcome = file_destroy(file);
         finish(reply,
@@ -141,7 +163,7 @@ void do_drop(const struct request *request, struct builder *reply) {
 // identifiers. Field 2 may hold, as values, the version each change was based on; a
 // record that has moved on since then stops the whole request.
 void do_write(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply);
+    uint64_t file = file_of(request, reply, true);
     struct text rest = request->records;
     struct text record = {};
     enum outcome outcome = fine;
@@ -158,7 +180,7 @@ void do_write(const struct request *request, struct builder *reply) {
 // order, leaving out any that do not exist. Field 1 of the reply's first record holds
 // their versions as values.
 void do_read(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply);
+    uint64_t file = file_of(request, reply, false);
     enum outcome outcome = fine;
     if (file == 0) {
         return;
@@ -186,7 +208,7 @@ void do_read(const struct request *request, struct builder *reply) {
 // carry on from, and is empty to begin. In the reply's first record, field 1 holds
 // the records' versions and field 2 where to carry on, which is empty at the end.
 void do_scan(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply);
+    uint64_t file = file_of(request, reply, false);
     uint64_t slot = text_number(record_part(request->record, 2, 0, 0));
     if (file == 0) {
         return;
@@ -206,7 +228,7 @@ void do_scan(const struct request *request, struct builder *reply) {
 // DELETE: removes the records whose identifiers are the values of field 2. Field 3
 // may hold the versions the removals were based on, as WRITE's field 2 does.
 void do_delete(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply);
+    uint64_t file = file_of(request, reply, true);
     enum outcome outcome = fine;
     if (file == 0) {
         return;
