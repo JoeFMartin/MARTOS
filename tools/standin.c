@@ -8,6 +8,7 @@
 // A test file is lines:
 //     # a comment
 //     = ACCOUNT          the account the following requests are made for (SYSTEM at first)
+//     from MODULE        the module the following requests come from (TEST at first)
 //     > record           a record of a request; the first is the request itself
 //     < record           a record of the reply expected
 //     repeat N           the next request is made N times; {#} in its lines is the count
@@ -40,6 +41,7 @@ static FILE *test;
 static FILE *disk;
 static char account[64] = "SYSTEM"; // the account the test's requests are made for
 static char acting[64] = "SYSTEM";  // the account the request being handled is made for
+static char from[64] = "TEST";      // the module the test's requests come from
 static bool delivering_post;        // the next request sent to a module is a posted one
 static char pending[line_bytes];    // a line read but not yet used
 static bool have_pending;
@@ -177,7 +179,7 @@ static uint64_t next_request(void) {
         if (line[0] == '>' && phase != in_reply) {
             if (phase == before) {
                 strcpy(acting, account);
-                length = stamp(inbox, TEXT("TEST"));
+                length = stamp(inbox, (struct text){(const uint8_t *)from, strlen(from)});
             }
             length = add_record(inbox, length, line + 2);
             phase = in_request;
@@ -190,6 +192,8 @@ static uint64_t next_request(void) {
             break;
         } else if (line[0] == '=') {
             sscanf(line + 1, "%63s", account);
+        } else if (strncmp(line, "from ", 5) == 0) {
+            sscanf(line + 5, "%63s", from);
         } else if (strncmp(line, "repeat ", 7) == 0) {
             remaining = strtoull(line + 7, NULL, 10);
             iteration = 1;
@@ -445,7 +449,15 @@ static uint64_t answer_acting(struct text caller, struct text module, struct tex
     struct text record = {};
     set_next(&rest, &record);
     build_record(&reply, TEXT("OK"));
-    if (text_same(module, TEXT("CORE"))) {
+    struct text core_asks = record_part(record, 0, 0, 0);
+    bool local = text_same(core_asks, TEXT("MEMORY")) || text_same(core_asks, TEXT("TIME"));
+    if (text_same(module, TEXT("CORE")) && (local || !serving)) {
+        if (text_same(core_asks, TEXT("ACCOUNT"))) {
+            // The module moved is taken to be the one the test's requests come from.
+            struct text name = record_part(record, 2, 0, 0);
+            memset(account, 0, sizeof account);
+            memcpy(account, name.bytes, name.length < 63 ? name.length : 63);
+        }
         static uint64_t clock;
         if (text_same(record_part(record, 0, 0, 0), TEXT("TIME"))) {
             // The time is how often it has been asked, so that tests always go the same way.

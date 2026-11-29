@@ -123,8 +123,15 @@ asks for a missing part; and has destroying more than one record confirmed. The 
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
+Accounts work: ENTER, typed at the terminal, moves the terminal to another account.
+The reader hands that verb back to the terminal, the ACCOUNTS module checks the
+password if the account has one (kept only scrambled, typed as stars, never kept
+among earlier sentences), and the manager has the core move the terminal. The
+system account makes accounts and any account can set its own password, by writes to
+the ACCOUNTS file. The input line shows the account.
+
 Not there yet, in the order planned: the system files the manager serves (tasks,
-devices), accounts and ENTER, the pointer and moving and
+devices), module failure and replacement, the pointer and moving and
 resizing windows, the rest of the storage engine (undo, indexes, delayed writing),
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

@@ -24,6 +24,11 @@ static uint8_t held[2048];
 static uint64_t held_length;
 static bool asked;
 static bool confirming;
+static bool for_password; // the question is an account's password; held is the account
+
+// The account the terminal is working in, shown before the input line.
+static uint8_t account[32];
+static uint64_t account_length;
 
 // Earlier sentences, to bring back with the up and down keys.
 constexpr uint64_t most_earlier = 64;
@@ -86,15 +91,59 @@ static void draw(void) {
         build_text_at(&frame, 0, rows - kept_lines - shown + row, colours[lines[place].tone],
                       (struct text){lines[place].bytes, lines[place].length});
     }
-    build_text_at(&frame, 0, rows - 1, colours[typed], asked ? TEXT("?") : TEXT(">"));
-    build_text_at(&frame, 2, rows - 1, colours[plain], (struct text){input, input_length});
+    // The input line: the account, a mark, and what has been typed. A password is
+    // shown only as stars.
+    static uint8_t stars[sizeof input];
+    memset(stars, '*', sizeof stars);
+    uint64_t before = account_length + 2;
+    build_text_at(&frame, 0, rows - 1, colours[typed], (struct text){account, account_length});
+    build_text_at(&frame, account_length, rows - 1, colours[typed], asked ? TEXT("?") : TEXT(">"));
+    build_text_at(&frame, before, rows - 1, colours[plain],
+                  (struct text){for_password ? stars : input, input_length});
     build_record(&frame, TEXT("RECT"));
-    build_number(&frame, field_mark, margin + (2 + input_length) * cell_wide);
+    build_number(&frame, field_mark, margin + (before + input_length) * cell_wide);
     build_number(&frame, field_mark, margin + (rows - 1) * cell_high);
     build_number(&frame, field_mark, cell_wide);
     build_number(&frame, field_mark, cell_high);
     build_field(&frame, colours[plain]);
     module_call(TEXT("DISPLAY"), built(&frame));
+}
+
+// Asks the accounts module which account the terminal is working in.
+static void learn_account(void) {
+    struct builder who = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text status = {};
+    build_record(&who, TEXT("WHO"));
+    struct text reply = module_call(TEXT("ACCOUNTS"), built(&who));
+    set_next(&reply, &status);
+    struct text name = record_part(status, 1, 0, 0);
+    account_length = name.length < sizeof account ? name.length : 0;
+    memcpy(account, name.bytes, account_length);
+}
+
+// ENTER (spec section 2, "Entering an account"): asks the accounts module to move the
+// terminal to an account. If it asks for the password, the next line typed is taken
+// as the password: shown as stars, and not kept among the earlier sentences.
+static void enter_account(struct text name, struct text password) {
+    static uint8_t bytes[sizeof held + sizeof input + 64];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text status = {};
+    build_record(&ask, TEXT("ENTER"));
+    build_field(&ask, name);
+    build_field(&ask, password);
+    struct text reply = module_call(TEXT("ACCOUNTS"), built(&ask));
+    set_next(&reply, &status);
+    struct text kind = record_part(status, 0, 0, 0);
+    if (text_same(kind, TEXT("ASK"))) {
+        asked = for_password = true;
+        held_length = name.length < sizeof held ? name.length : 0;
+        memcpy(held, name.bytes, held_length);
+        say(record_part(status, 1, 0, 0), plain);
+    } else if (text_same(kind, TEXT("OK"))) {
+        learn_account();
+    } else {
+        say(record_part(status, 1, 0, 0), wrong);
+    }
 }
 
 // Gives a line to the shared reader and shows what comes back.
@@ -120,6 +169,18 @@ static void read(struct text line, bool confirmed) {
     if (message.length > 0) {
         say(message, text_same(kind, TEXT("ERROR")) ? wrong : plain);
     }
+    if (text_same(kind, TEXT("DO"))) {
+        // A verb of the terminal's own, handed back by the reader: the request follows.
+        set_next(&reply, &record);
+        if (text_same(record_part(record, 0, 0, 0), TEXT("ENTER"))) {
+            static uint8_t name[32];
+            struct text wanted = record_part(record, clause_records, 1, 0);
+            wanted.length = wanted.length < sizeof name ? wanted.length : sizeof name;
+            memcpy(name, wanted.bytes, wanted.length);
+            enter_account((struct text){name, wanted.length}, (struct text){});
+        }
+        return;
+    }
     while (set_next(&reply, &record)) {
         say(record, plain);
     }
@@ -131,11 +192,17 @@ static void enter(void) {
     struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
     struct text typed_line = {input, input_length};
     bool was_asked = asked;
-    build_record(&line, asked ? TEXT("? ") : TEXT("> "));
-    build_text(&line, typed_line);
+    bool was_password = for_password;
+    build_record(&line, (struct text){account, account_length});
+    build_text(&line, asked ? TEXT("? ") : TEXT("> "));
+    build_text(&line, was_password ? TEXT("********") : typed_line);
     say((struct text){line.bytes + 4, line.length - 4}, typed);
-    asked = false;
-    if (was_asked && confirming) {
+    asked = for_password = false;
+    if (was_password) {
+        static uint8_t name[32];
+        memcpy(name, held, held_length < sizeof name ? held_length : 0);
+        enter_account((struct text){name, held_length < sizeof name ? held_length : 0}, typed_line);
+    } else if (was_asked && confirming) {
         bool yes = input_length > 0 && (input[0] == 'y' || input[0] == 'Y');
         if (yes) {
             read((struct text){held, held_length}, true);
@@ -178,6 +245,7 @@ void do_begin(const struct request *request, struct builder *reply) {
     high = text_number(record_part(made, 3, 0, 0));
     cell_wide = text_number(record_part(made, 4, 0, 0));
     cell_high = text_number(record_part(made, 5, 0, 0));
+    learn_account();
     draw();
 }
 
@@ -209,4 +277,11 @@ void do_key(const struct request *request, struct builder *reply) {
         input_length += character.length;
     }
     draw();
+}
+
+// ENTER: declared so that the shared reader knows the verb and what it takes. The
+// reader hands the request back in its reply (see read above); nothing calls this.
+void do_enter(const struct request *request, struct builder *reply) {
+    (void)request;
+    reply_error(reply, TEXT("An account is entered only by a sentence typed at the terminal."));
 }

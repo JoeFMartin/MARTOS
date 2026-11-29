@@ -391,6 +391,14 @@ static void core_operation(struct copy *caller, struct span request) {
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
+    } else if (text_same(operation, TEXT("ACCOUNT"))) {
+        // ACCOUNT: from now on the running module named in field 1 runs for the
+        // account in field 2.
+        struct copy *copy = find(record_part(record, 1, 0, 0));
+        why = copy == nullptr ? TEXT("No such module is running.") : (struct text){};
+        if (copy != nullptr) {
+            name_set(&copy->account, record_part(record, 2, 0, 0));
+        }
     } else if (text_same(operation, TEXT("STOP"))) {
         // STOP: stops the running module named in field 1.
         struct copy *copy = find(record_part(record, 1, 0, 0));

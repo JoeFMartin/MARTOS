@@ -3,8 +3,16 @@ type create notes
 type set dict.notes text field to 1
 type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
+type enter system
+type set parameters reader.confirmover value to 7
+type enter home
+type set parameters reader.confirmover value to 9
 = HOME
 > READ^NOTES^1]2
 < OK^1]1
 < 1^Hello
 < 2^typed in QEMU
+= SYSTEM
+> READ^PARAMETERS^READER.CONFIRMOVER
+< OK^2
+< READER.CONFIRMOVER^7^1^NUMBER^0^1000000^LIVE

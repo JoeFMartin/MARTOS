@@ -38,3 +38,32 @@
 < OK
 > KEY^DOWN^ENTER
 < OK
+
+# ENTER is the terminal's own verb: the reader hands it back, and the accounts module
+# moves the terminal to the account.
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^N^n
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^R^r
+< OK
+> KEY^DOWN^SPACE^%20
+< OK
+> KEY^DOWN^S^s
+< OK
+> KEY^DOWN^Y^y
+< OK
+> KEY^DOWN^S^s
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^M^m
+< OK
+> KEY^DOWN^ENTER
+< OK

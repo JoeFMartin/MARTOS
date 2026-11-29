@@ -1,0 +1,50 @@
+# The accounts module: who may enter which account.
+= HOME
+> WHO
+< OK^HOME
+> ENTER^SYSTEM
+< ERROR^An account is entered only at the terminal's input line.
+
+from TERMINAL
+> ENTER^NOBODY
+< ERROR^There is no account of that name.
+> ENTER^system
+< OK^SYSTEM
+> WHO
+< OK^SYSTEM
+
+# The system account makes an account and gives it a password.
+> WRITE^ACCOUNTS
+> JOE^opensesame
+< OK
+> READ^ACCOUNTS^JOE]HOME
+< OK^1]1
+< JOE^SET
+< HOME^
+> ENTER^JOE
+< ASK^Password?
+> ENTER^JOE^wrong
+< ERROR^That is not the password.
+> WHO
+< OK^SYSTEM
+> ENTER^JOE^opensesame
+< OK^JOE
+> WHO
+< OK^JOE
+
+# An account can set its own password and nobody else's, and cannot make accounts.
+> WRITE^ACCOUNTS
+> JOE^another
+< OK
+> WRITE^ACCOUNTS
+> HOME^mine
+< ERROR^Only the system account can make an account or change another's.
+> WRITE^ACCOUNTS
+> SUE^x
+< ERROR^Only the system account can make an account or change another's.
+> ENTER^HOME
+< OK^HOME
+> ENTER^JOE^opensesame
+< ERROR^That is not the password.
+> ENTER^JOE^another
+< OK^JOE

@@ -1,0 +1,12 @@
+name: ACCOUNTS
+job: Keeps the accounts and checks who may enter them.
+uses: STORAGE READ SCAN WRITE CREATE
+uses: MANAGER ACT
+event: ENTERED NOTE
+event: REFUSED WARNING
+operation: ENTER
+operation: WHO
+operation: READ
+operation: SCAN
+operation: WRITE
+operation: DELETE

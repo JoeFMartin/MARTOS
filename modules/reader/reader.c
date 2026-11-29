@@ -288,6 +288,8 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
     return (struct text){kept, answer.length};
 }
 
+static struct text sender; // the module that sent the sentence being read
+
 // Reads one sentence, words first to end, into a request and sends it. incoming is
 // the records the sentence before passed on, and file the file it named. Returns
 // true if the sentence was carried out, with the reply's records in answer. Otherwise
@@ -412,6 +414,17 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         build_text(reply, TEXT(" produces nothing for THEN to pass on."));
         return false;
     }
+    if (text_same(record_part(verb->meaning, 2, 0, 0), sender)) {
+        // The verb is the sender's own, such as the terminal's ENTER. It cannot be
+        // called while it waits for this reply, so the request goes back in the reply.
+        reply->length = 0;
+        build_record(reply, TEXT("DO"));
+        build_record(reply, record_part(verb->meaning, 3, 0, 0));
+        for (uint64_t clause = clause_file; clause <= clause_text; clause++) {
+            build_field(reply, gathered(&clauses[clause]));
+        }
+        return false;
+    }
     // A verb that destroys is first asked what it would do. More records than the
     // parameter CONFIRMOVER says, or a whole file, needs the user's agreement.
     bool checking = accepts(TEXT("DESTROYS"), false) && !confirmed;
@@ -447,7 +460,9 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
 
 // SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
 // user has agreed to what the line destroys. The reply is the last verb's: a line of
-// message in field 1 and then lines to show. Or its first record is ASK: field 1 is a
+// message in field 1 and then lines to show. Or its first record is DO, when the verb
+// is the sending module's own: the record after it is the request for the sender to
+// carry out itself. Or its first record is ASK: field 1 is a
 // question; the answer is to be put after field 2 and sent again, or if field 3 is
 // CONFIRM, a yes means field 2 is to be sent again as CONFIRMED.
 void do_sentence(const struct request *request, struct builder *reply) {
@@ -459,6 +474,7 @@ void do_sentence(const struct request *request, struct builder *reply) {
     struct text status = {};
     struct text answer = {};
     *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    sender = request->module;
     line.length = line.length < line_room ? line.length : line_room;
     memcpy(typed, line.bytes, line.length);
     line.bytes = typed;

@@ -199,7 +199,7 @@ static struct text disk_driver_of(struct text index, struct text kind) {
 // start-up (spec section 8, "Startup order"). First those that drive devices: each
 // device one of them drives is given to it, taken from the bundle's driver if it had
 // one, and the devices found through it get the same treatment in their turn. Then
-// the rest, each of which is told to BEGIN if it has such an operation.
+// the rest, each of which is sent BEGIN if it has such an operation.
 static struct text start_from_disk(void) {
     static uint8_t index_bytes[1 << 16];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -254,9 +254,11 @@ static struct text start_from_disk(void) {
             settle(name);
         }
         if (why.length == 0 && begins) {
+            // Posted, not called: to begin, the module may need others started, and
+            // the manager must be free to start them.
             ask.length = 0;
             build_record(&ask, TEXT("BEGIN"));
-            why = send(name, &ask, &answer);
+            module_post(name, built(&ask));
         }
     }
     // Every module started before this one could read its settings gets them now.
@@ -332,4 +334,22 @@ void do_want(const struct request *request, struct builder *reply) {
         return;
     }
     settle(name);
+}
+
+// ACT: the accounts module's request once it has checked that the terminal may enter
+// an account. Field 1 is the module to move, field 2 the account it is to run for.
+void do_act(const struct request *request, struct builder *reply) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    if (!text_same(request->module, TEXT("ACCOUNTS"))) {
+        reply_error(reply, TEXT("Only the accounts module may ask that."));
+        return;
+    }
+    build_record(&ask, TEXT("ACCOUNT"));
+    build_field(&ask, record_part(request->record, 1, 0, 0));
+    build_field(&ask, record_part(request->record, 2, 0, 0));
+    struct text why = send(TEXT("CORE"), &ask, &answer);
+    if (why.length > 0) {
+        reply_error(reply, why);
+    }
 }

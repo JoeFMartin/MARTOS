@@ -1,0 +1,5 @@
+#! STRUCTURED
+# One record for each account. The accounts module serves this file. Field 1 is the
+# account's password, scrambled; at first no account has one.
+SYSTEM
+HOME
