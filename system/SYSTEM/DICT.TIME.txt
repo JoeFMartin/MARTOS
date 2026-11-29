@@ -1,0 +1,4 @@
+#! STRUCTURED ALL
+# The clock driver serves the file TIME: one record, NOW.
+TIME^1^TIME^Date and time^19
+RUNNING^2^NUMBER^Seconds running^15

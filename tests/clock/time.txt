@@ -1,0 +1,13 @@
+# The clock driver. On this computer every register of the clock reads as 1, which
+# is one second past one minute past one in the morning of 1 January 2001.
+> DRIVE^0
+> CLOCK^CLOCK^^PORTS\112\2^^0
+< OK
+> READ^TIME^NOW
+< OK
+< NOW^978310862^0
+> SCAN^TIME
+< OK
+< NOW^978310863^0
+> READ^TIME^THEN
+< OK

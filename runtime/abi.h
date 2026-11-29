@@ -17,6 +17,8 @@ enum trap {
     trap_post = 5,     // (module name, its length, request, its length): sends a request of
                        // at most a page without waiting; nobody sees the reply. Returns 1,
                        // or 0 if it could not be sent
+    trap_port = 7,     // (port, value, whether to write): reads or writes a byte at an I/O
+                       // port of the device the module drives; returns the byte read
 };
 
 // Where things are in every module's memory.

@@ -73,6 +73,15 @@ against. The boot loader is in the repository.
   file's word in the vocabulary names the module, and QUERY sends it the same READ,
   SCAN, WRITE and DELETE requests it would send the storage engine. Such a module
   reaches the file itself with `module_call_own`, which asks with its own rights.
+- **Time**: the core counts ticks. The clock driver reads the battery-backed clock
+  once and tells the core the date and time; from then on the core's TIME operation
+  gives both how long the system has run and the date and time, as seconds since
+  1970. A dictionary name of type TIME is kept as that number and shown as a date and
+  a time of day. A module asks the core's TIMER operation to be sent the request
+  TIMER after a delay, or at a steady interval.
+- **A device with I/O ports** has them in its record's memory as `PORTS`, the first
+  port and how many. Its driver reads and writes them through the core
+  (`module_port`), which refuses any other port.
 - **A dictionary** of a file `X` is the file `DICT.X`, looked for in the file's own
   account and then in the system account. The QUERY module reads names through it.
 - **The disk** has a GPT partition table with two partitions: the boot partition the
@@ -138,6 +147,10 @@ password if the account has one (kept only scrambled, typed as stars, never kept
 among earlier sentences), and the manager has the core move the terminal. The
 system account makes accounts and any account can set its own password, by writes to
 the ACCOUNTS file. The input line shows the account.
+
+The date and time work: the device finder reports the PC's battery-backed clock, the
+clock driver reads it, and CLOCK (a stored sentence, LIST TIME) shows the time. Events,
+changes and tasks carry real dates. The clock cannot be set from the system yet.
 
 A module that fails is contained: the core stops it, whoever was waiting on it gets
 an error reply, and the manager starts it again fresh, with the devices it drove. One

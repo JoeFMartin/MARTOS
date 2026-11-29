@@ -47,7 +47,12 @@ struct copy {
     struct copy *next_caller; // the next in the line this copy is waiting in
     uint64_t inbox_bytes;     // how much of each message region is filled
     uint64_t reply_bytes;
-    uint64_t granted_end;     // where the next device memory it is granted will go
+    uint64_t granted_end; // where the next device memory it is granted will go
+    uint64_t ports;       // the first I/O port of its device, and how many
+    uint64_t port_count;
+    uint64_t timer_at;        // the tick at which it is to get the request TIMER; 0 if none
+    uint64_t timer_every;     // and how many ticks later again; 0 if only once
+    bool timed;               // its timer has run out and it has not yet been told
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
@@ -75,6 +80,7 @@ static struct copy copies[most_copies];
 static struct copy *current; // the copy whose registers are live; null when none is
 static struct copy the_core; // stands for the core where a copy serves a request of its own
 static uint64_t ticks;       // since the core started
+static uint64_t started_at;  // when that was, in seconds since 1970, once a clock driver says
 static uint64_t turn_left;   // ticks before the current copy's turn ends
 static bool started_up;      // the manager has answered the core's START
 static struct copy *manager; // the one module the core knows by name
@@ -227,7 +233,8 @@ static void stop(struct copy *copy) {
 // reports where it went. Each value of memory is one stretch: its physical address,
 // then its length. Device registers can be written; the firmware's tables can only be
 // read; nothing else that is the machine's memory can be handed out this way (spec
-// section 4, "Hardware access for driver modules").
+// section 4, "Hardware access for driver modules"). A value that begins PORTS is
+// instead the device's I/O ports: the first, then how many.
 static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
     if (first != nullptr) {
         *first = copy->granted_end;
@@ -235,6 +242,11 @@ static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
     for (uint64_t value = 1; record_part(memory, 0, value, 0).length > 0; value++) {
         uint64_t physical = text_number(record_part(memory, 0, value, 1));
         uint64_t length = text_number(record_part(memory, 0, value, 2));
+        if (text_same(record_part(memory, 0, value, 1), TEXT("PORTS"))) {
+            copy->ports = length;
+            copy->port_count = text_number(record_part(memory, 0, value, 3));
+            continue;
+        }
         enum memory_kind kind = memory_kind(physical, length);
         unsigned access =
             access_borrowed | (kind == memory_none ? access_write | access_uncached : 0);
@@ -356,10 +368,28 @@ static void core_operation(struct copy *caller, struct span request) {
     build_record(&reply, TEXT("OK"));
     if (text_same(operation, TEXT("TIME"))) {
         // TIME: the reply's record TIME says in field 1 how long the core has been
-        // running, in hundredths of a second.
+        // running, in hundredths of a second, and in field 2 the date and time, in
+        // seconds since the start of 1970.
         why = (struct text){};
         build_record(&reply, TEXT("TIME"));
         build_number(&reply, field_mark, ticks * 100 / ticks_per_second);
+        build_number(&reply, field_mark, started_at + ticks / ticks_per_second);
+    } else if (text_same(operation, TEXT("TIMER"))) {
+        // TIMER: the caller is sent the request TIMER after as many hundredths of a
+        // second as field 1 says, and if field 2 is EVERY, again and again that far
+        // apart. A copy has one timer: asking again replaces it, and 0 ends it.
+        uint64_t wait = text_number(record_part(record, 1, 0, 0)) * ticks_per_second / 100;
+        why = (struct text){};
+        caller->timer_at = wait == 0 ? 0 : ticks + wait;
+        caller->timer_every = text_same(record_part(record, 2, 0, 0), TEXT("EVERY")) ? wait : 0;
+    } else if (text_same(operation, TEXT("CLOCK"))) {
+        // CLOCK: a module that drives a device with I/O ports, which the clock driver
+        // is, says in field 1 what the date and time are, in seconds since 1970.
+        why = caller->port_count == 0 ? TEXT("Only a clock's driver may tell the time.")
+                                      : (struct text){};
+        if (why.length == 0) {
+            started_at = text_number(record_part(record, 1, 0, 0)) - ticks / ticks_per_second;
+        }
     } else if (text_same(operation, TEXT("MEMORY"))) {
         // MEMORY: gives the caller fresh memory, as many bytes as field 1 says. The
         // reply's record AT says in field 1 where it is. A module that drives a device
@@ -409,7 +439,7 @@ static void core_operation(struct copy *caller, struct span request) {
         }
     } else if (text_same(operation, TEXT("TASKS"))) {
         // TASKS: replies with a record for each running copy: its number, then its
-        // module, its account, when it started in hundredths of a second, what it is
+        // module, its account, when it started in seconds since 1970, what it is
         // doing and how many pages of memory it holds.
         static const struct text doing[] = {
             [ready] = {(const uint8_t *)"READY", 5},
@@ -425,7 +455,7 @@ static void core_operation(struct copy *caller, struct span request) {
                 build_number(&reply, 0, (uint64_t)(copy - copies) + 1);
                 build_field(&reply, name_text(&copy->module));
                 build_field(&reply, name_text(&copy->account));
-                build_number(&reply, field_mark, copy->started * 100 / ticks_per_second);
+                build_number(&reply, field_mark, started_at + copy->started / ticks_per_second);
                 build_field(&reply, doing[copy->state]);
                 build_number(&reply, field_mark, space_pages(copy->space));
             }
@@ -692,8 +722,8 @@ static void post(struct copy *sender) {
 }
 
 // Gives a receiving copy the next thing waiting for it: a request from the core
-// itself, its device's signal (the request SIGNAL), a posted message, or the request
-// of the first copy in line.
+// itself, its device's signal (the request SIGNAL), its timer running out (the
+// request TIMER), a posted message, or the request of the first copy in line.
 static void offer(struct copy *copy) {
     static uint8_t signal_bytes[16];
     struct builder signal = {.bytes = signal_bytes, .capacity = sizeof signal_bytes};
@@ -710,13 +740,13 @@ static void offer(struct copy *copy) {
     if (copy == manager) {
         want();
     }
-    if (copy->state == receiving && copy->signalled) {
+    if (copy->state == receiving && (copy->signalled || copy->timed)) {
         struct name account = {};
         name_set(&account, system_account);
-        build_record(&signal, TEXT("SIGNAL"));
+        build_record(&signal, copy->signalled ? TEXT("SIGNAL") : TEXT("TIMER"));
         struct span request = {0, (uint64_t)signal_bytes, signal.length};
         hand_over(copy, nullptr, &account, TEXT("CORE"), &request, 1);
-        copy->signalled = false;
+        *(copy->signalled ? &copy->signalled : &copy->timed) = false;
     }
     if (copy->state == receiving && copy->posts != 0) {
         uint64_t page = copy->posts;
@@ -811,8 +841,23 @@ static void run(struct context *live) {
     }
 }
 
+// Tells each copy whose timer has run out (spec section 6, "Scheduling and time").
+static void timers(void) {
+    for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+        if (copy->state != unused && copy->timer_at != 0 && ticks >= copy->timer_at) {
+            copy->timer_at = copy->timer_every == 0 ? 0 : ticks + copy->timer_every;
+            copy->timed = true;
+            if (copy->state == receiving) {
+                offer(copy);
+            }
+        }
+    }
+}
+
 void copy_tick(struct context *live) {
-    if (++ticks % ticks_per_second == 0) {
+    ticks++;
+    timers();
+    if (ticks % ticks_per_second == 0) {
         if (current != nullptr) {
             current->context = *live;
         }
@@ -851,6 +896,15 @@ void copy_trap(struct context *live) {
     case trap_wait:
         current->state = current->signalled ? ready : waiting;
         current->signalled = false;
+        break;
+    case trap_port:
+        if (trap_argument(live, 1) - current->ports >= current->port_count) {
+            fail(current); // not a port of its device
+            break;
+        }
+        trap_result(&current->context,
+                    arch_port(trap_argument(live, 1), (uint8_t)trap_argument(live, 2),
+                              trap_argument(live, 3) != 0));
         break;
     default:
         fail(current);

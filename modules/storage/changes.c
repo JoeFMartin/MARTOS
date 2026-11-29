@@ -118,7 +118,7 @@ enum outcome change_end(const struct request *request, uint64_t *number) {
     reply_failed(&answer, &why);
     build_record(&listed, (struct text){});
     build_number(&listed, 0, change);
-    build_field(&listed, record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+    build_field(&listed, record_part(set_find(answer, TEXT("TIME")), 2, 0, 0));
     build_field(&listed, request->account);
     build_field(&listed, record_part(request->record, 1, 1, 0));
     build_number(&listed, field_mark, noted);

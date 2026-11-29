@@ -125,7 +125,7 @@ void do_record(const struct request *request, struct builder *reply) {
     }
     // The fields are written as a record with no identifier, and kept without its length.
     build_record(&fields, (struct text){});
-    build_field(&fields, record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+    build_field(&fields, record_part(set_find(answer, TEXT("TIME")), 2, 0, 0));
     build_field(&fields, request->module);
     build_field(&fields, request->account);
     build_field(&fields, record_part(request->record, 2, 0, 0));

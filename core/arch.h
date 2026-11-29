@@ -22,6 +22,9 @@ void arch_clock_start(uint64_t ticks_per_second);
 // raises a line: copy_signal is then called with that line.
 void arch_signal(uint64_t line, uint64_t *address, uint64_t *data);
 
+// Reads a byte from, or writes one to, an I/O port, where devices have such ports.
+uint8_t arch_port(uint64_t port, uint8_t value, bool writing);
+
 // Lets the core itself reach one page of a device, and returns where.
 void *arch_device(uint64_t physical);
 

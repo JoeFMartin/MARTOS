@@ -53,12 +53,30 @@ static bool read_tables(struct text device, uint64_t granted_at, struct builder 
         if (table == nullptr) {
             return false;
         }
-        if (!text_same((struct text){table, 4}, TEXT("MCFG"))) {
-            continue;
+        if (text_same((struct text){table, 4}, TEXT("FACP"))) {
+            // FACP describes the machine's fixed parts. A PC has a battery-backed clock
+            // at two I/O ports unless a flag here says not; the table also says which
+            // of the clock's registers holds the century. Older tables stop short of both.
+            constexpr uint64_t century_at = 108;
+            constexpr uint64_t flags_at = 109;
+            constexpr uint64_t no_clock = 1 << 5;
+            bool told = number(table + 4, 4) >= flags_at + 2;
+            if (!told || (number(table + flags_at, 2) & no_clock) == 0) {
+                build_record(reply, TEXT("CLOCK"));
+                build_field(reply, TEXT("CLOCK"));
+                build_field(reply, (struct text){});
+                build_field(reply, TEXT("PORTS"));
+                build_number(reply, subvalue_mark, 0x70);
+                build_number(reply, subvalue_mark, 2);
+                build_field(reply, (struct text){});
+                build_number(reply, field_mark, told ? table[century_at] : 0);
+            }
         }
         // MCFG lists each PCI bus group: where its devices' registers are in memory,
         // its group number and its first and last bus.
-        for (uint64_t group = heading + 8; group < number(table + 4, 4); group += 16) {
+        bool buses_listed = text_same((struct text){table, 4}, TEXT("MCFG"));
+        for (uint64_t group = heading + 8; buses_listed && group < number(table + 4, 4);
+             group += 16) {
             uint64_t first_bus = table[group + 10];
             uint64_t buses = table[group + 11] - first_bus + 1;
             build_record(reply, TEXT("PCIBUS."));

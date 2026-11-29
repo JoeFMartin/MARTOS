@@ -1,7 +1,7 @@
 #! STRUCTURED ALL
 # What has been changed, and can be undone. The storage engine fills the file CHANGES.
 CHANGE^0^NUMBER^Change^6
-TIME^1^NUMBER^Time^8
+TIME^1^TIME^Time^19
 ACCOUNT^2^TEXT^Account^8
 FILE^3^TEXT^File^16
 RECORDS^4^NUMBER^Records^7

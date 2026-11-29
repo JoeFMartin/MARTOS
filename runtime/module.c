@@ -53,6 +53,10 @@ bool module_post(struct text module, struct text request) {
 
 void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
 
+uint8_t module_port(uint64_t port, uint8_t value, bool writing) {
+    return (uint8_t)core_trap(trap_port, port, value, writing ? 1 : 0, 0);
+}
+
 // Where every module starts: it handles one request at a time, for good.
 [[noreturn]] void module_entry(void) {
     constexpr uint64_t reply_capacity = 65536;

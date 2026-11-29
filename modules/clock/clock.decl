@@ -1,0 +1,8 @@
+name: CLOCK
+job: Reads the date and time from the battery-backed clock, and serves the file TIME.
+startup: bundle
+drives: CLOCK
+uses: CORE TIME CLOCK
+operation: DRIVE
+operation: READ
+operation: SCAN

@@ -106,10 +106,12 @@ static void names_load(struct file file) {
     }
 }
 
-// What a name stands for: its field in a record, and whether it is a number.
+// What a name stands for: its field in a record, whether it is a number, and whether
+// that number is a time.
 struct meaning {
     uint64_t field;
     bool number;
+    bool time;
     struct text heading;
     uint64_t width;
 };
@@ -122,7 +124,9 @@ static bool meaning_of(struct text name, struct meaning *meaning) {
     struct text heading = record_part(record, 3, 0, 0);
     *meaning = (struct meaning){
         .field = text_number(record_part(record, 1, 0, 0)),
-        .number = text_same(record_part(record, 2, 0, 0), TEXT("NUMBER")),
+        .time = text_same(record_part(record, 2, 0, 0), TEXT("TIME")),
+        .number = text_same(record_part(record, 2, 0, 0), TEXT("NUMBER")) ||
+                  text_same(record_part(record, 2, 0, 0), TEXT("TIME")),
         .heading = heading.length > 0 ? heading : name,
         .width = text_number(record_part(record, 4, 0, 0)),
     };
@@ -145,6 +149,36 @@ static void build_amount(struct builder *builder, int64_t amount) {
     build_number(builder, 0, whole / unit);
     build_text(builder, length > 0 ? TEXT(".") : (struct text){});
     build_text(builder, (struct text){digits, length});
+}
+
+// A time is kept as the seconds since the start of 1970, and shown as a date and a
+// time of day, like 2024-03-05 14:07:09.
+static struct text time_shown(struct text kept) {
+    static uint8_t bytes[32];
+    struct builder shown = {.bytes = bytes, .capacity = sizeof bytes};
+    uint64_t seconds = text_number(kept);
+    // The date: days counted in the calendar's cycles of 400 years, and each year
+    // from March, so that a leap day comes last.
+    uint64_t days = seconds / 86400 + 719468;
+    uint64_t in_cycle = days % 146097;
+    uint64_t year = (in_cycle - in_cycle / 1460 + in_cycle / 36524 - in_cycle / 146096) / 365;
+    uint64_t in_year = in_cycle - (365 * year + year / 4 - year / 100);
+    uint64_t month = (5 * in_year + 2) / 153;
+    const uint64_t parts[] = {
+        days / 146097 * 400 + year + (month >= 10 ? 1 : 0),
+        month < 10 ? month + 3 : month - 9,
+        in_year - (153 * month + 2) / 5 + 1,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    };
+    build_record(&shown, (struct text){});
+    for (uint64_t part = 0; part < 6 && kept.length > 0; part++) {
+        build_text(&shown, (struct text){(const uint8_t *)&" -- ::"[part], part > 0 ? 1 : 0});
+        build_text(&shown, parts[part] < 10 ? TEXT("0") : (struct text){});
+        build_number(&shown, 0, parts[part]);
+    }
+    return (struct text){bytes + 4, shown.length - 4};
 }
 
 // Compares two pieces of text as the name's type says: below 0, 0 or above 0.
@@ -451,6 +485,7 @@ void do_list(const struct request *request, struct builder *reply) {
             const struct meaning *meaning = &columns[column];
             struct text cell =
                 row == 0 ? meaning->heading : record_part(chosen[row - 1], meaning->field, 0, 0);
+            cell = meaning->time && row > 0 ? time_shown(cell) : cell;
             uint64_t length = cell.length < meaning->width ? cell.length : meaning->width;
             bool right = meaning->number && row > 0;
             build_text(reply, column > 0 ? TEXT("  ") : (struct text){});

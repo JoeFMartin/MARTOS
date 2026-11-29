@@ -55,6 +55,10 @@ bool module_post(struct text module, struct text request);
 // Waits until the device this module drives signals.
 void module_wait(void);
 
+// Reads a byte from, or writes one to, an I/O port of the device this module drives,
+// on machines whose devices have such ports.
+uint8_t module_port(uint64_t port, uint8_t value, bool writing);
+
 // Every module's build generates these from its declaration file.
 struct operation_entry {
     struct text name;

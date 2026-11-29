@@ -12,15 +12,16 @@
 //     > record           a record of a request; the first is the request itself
 //     < record           a record of the reply expected
 //     repeat N           the next request is made N times; {#} in its lines is the count
+//     timer              the module's timer runs out: the core's request TIMER
 // In a record ^ is the field mark, ] the value mark and \ the subvalue mark, %XX is
 // the byte with that hexadecimal code, and {N*text} is text repeated N times. In a
 // reply expected, * stands for any run of bytes, for what differs from run to run.
 //
-// The module's calls to other modules are answered here: CORE gives memory, and NVME
-// is the disk image, in blocks of 512 bytes. Any other module is started as a process
-// of its own from the program beside this one that bears its name, and stays until
-// the test ends. A module that drives the display gets a screen of 1280 by 800 pixels
-// at device_base; when the environment names a file in MARTINOS_SCREEN, the display
+// The module's calls to other modules are answered here: CORE gives memory and the
+// time, an I/O port always reads as 1, and NVME is the disk image, in blocks of 512 bytes. Any
+// other module is started as a process of its own from the program beside this one that bears its
+// name, and stays until the test ends. A module that drives the display gets a screen of 1280 by
+// 800 pixels at device_base; when the environment names a file in MARTINOS_SCREEN, the display
 // module's screen is written there at the end, as a PPM picture.
 #include <ctype.h>
 #include <stdio.h>
@@ -195,6 +196,11 @@ static uint64_t next_request(void) {
             sscanf(line + 1, "%63s", account);
         } else if (strncmp(line, "from ", 5) == 0) {
             sscanf(line + 5, "%63s", from);
+        } else if (strncmp(line, "timer", 5) == 0) {
+            strcpy(acting, "SYSTEM");
+            length = add_record(inbox, stamp(inbox, TEXT("CORE")), "TIMER");
+            unchecked = true;
+            return length;
         } else if (strncmp(line, "repeat ", 7) == 0) {
             remaining = strtoull(line + 7, NULL, 10);
             iteration = 1;
@@ -481,7 +487,8 @@ static uint64_t answer_acting(struct text caller, struct text module, struct tex
     set_next(&rest, &record);
     build_record(&reply, TEXT("OK"));
     struct text core_asks = record_part(record, 0, 0, 0);
-    bool local = text_same(core_asks, TEXT("MEMORY")) || text_same(core_asks, TEXT("TIME"));
+    bool local = text_same(core_asks, TEXT("MEMORY")) || text_same(core_asks, TEXT("TIME")) ||
+                 text_same(core_asks, TEXT("TIMER")) || text_same(core_asks, TEXT("CLOCK"));
     if (text_same(module, TEXT("CORE")) && (local || !serving)) {
         if (text_same(core_asks, TEXT("ACCOUNT"))) {
             // The module moved is taken to be the one the test's requests come from.
@@ -490,10 +497,17 @@ static uint64_t answer_acting(struct text caller, struct text module, struct tex
             memcpy(account, name.bytes, name.length < 63 ? name.length : 63);
         }
         static uint64_t clock;
-        if (text_same(record_part(record, 0, 0, 0), TEXT("TIME"))) {
-            // The time is how often it has been asked, so that tests always go the same way.
+        static uint64_t clock_set;
+        if (text_same(core_asks, TEXT("CLOCK"))) {
+            clock_set = text_number(record_part(record, 1, 0, 0));
+        }
+        if (text_same(core_asks, TEXT("TIME"))) {
+            // The time is how often it has been asked, so that tests always go the same
+            // way: that many hundredths of a second, and that many seconds after the
+            // time the module set as a clock's driver, if it did.
             build_record(&reply, TEXT("TIME"));
             build_number(&reply, field_mark, ++clock);
+            build_number(&reply, field_mark, clock_set + clock);
         }
         if (text_same(record_part(record, 0, 0, 0), TEXT("MEMORY"))) {
             void *memory = VirtualAlloc(NULL, text_number(record_part(record, 1, 0, 0)),
@@ -622,6 +636,8 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
         return 1;
     case trap_wait:
         return 0;
+    case trap_port:
+        return 1;
     }
     return 0;
 }
