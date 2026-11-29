@@ -10,14 +10,16 @@ void *memory_at(uint64_t physical) { return (void *)(direct_map + physical); }
 
 uint64_t memory_where(const void *pointer) { return (uint64_t)pointer - direct_map; }
 
-bool memory_holds(uint64_t physical, uint64_t length) {
+enum memory_kind memory_kind(uint64_t physical, uint64_t length) {
+    enum memory_kind kind = memory_none;
     for (uint64_t region = 0; region < handed->memory_count; region++) {
         const struct memory_region *memory = &handed->memory[region];
-        if (physical < memory->base + memory->length && memory->base < physical + length) {
-            return true;
+        if (physical < memory->base + memory->length && memory->base < physical + length &&
+            kind != memory_used) {
+            kind = memory->kind == memory_firmware ? memory_firmware : memory_used;
         }
     }
-    return false;
+    return kind;
 }
 
 void page_give(uint64_t physical) {
@@ -41,7 +43,7 @@ void memory_start(const struct handover *handover) {
     handed = handover;
     direct_map = handover->direct_map;
     for (uint64_t region = 0; region < handover->memory_count; region++) {
-        if (!handover->memory[region].free) {
+        if (handover->memory[region].kind != memory_free) {
             continue;
         }
         uint64_t base = handover->memory[region].base;

@@ -54,9 +54,11 @@ struct builder {
     bool full;
 };
 
-// Starts a new record with this identifier.
+// Starts a new record with this identifier. Given a whole record, it copies it.
 void build_record(struct builder *builder, struct text identifier);
-// Adds to the record being written: a mark, then bytes.
+// Adds bytes to the record being written.
+void build_text(struct builder *builder, struct text bytes);
+// Adds a mark, then bytes.
 void build_part(struct builder *builder, uint8_t mark, struct text part);
 static inline void build_field(struct builder *builder, struct text field) {
     build_part(builder, field_mark, field);

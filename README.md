@@ -52,7 +52,18 @@ brings its own UEFI firmware. The boot loader is in the repository.
 The core starts in QEMU through UEFI, sets up memory and the processor, starts the
 manager module in its own confined space and hands it the start-up bundle as a
 message. The manager asks the core what the boot loader handed over and starts every
-other module in the bundle. The text-only display module is granted the display area,
-clears it, and can show lines of plain text; the manager uses it to say why start-up
-failed. On success the screen stays blank and the core writes "MartinOS started" to
-the serial port.
+module in the bundle that drives no device. It then gives each device to the module
+that drives its kind, granting that module the device's memory:
+
+- the text-only display module gets the display area, clears it, and can show lines
+  of plain text; the manager uses it to say why start-up failed;
+- the device finder gets the firmware's tables, finds the PCI bus in them, is granted
+  the bus and reports every device on it as a record.
+
+The core's clock ticks 100 times a second and shares the processor by priority level.
+On success the screen stays blank and the core writes "MartinOS started" to the
+serial port.
+
+Not there yet, in the order planned: the disk driver, the storage engine, parameters
+and events, the command language, the terminal and display, USB input, moving memory
+to disk, replacing and restarting modules, device confinement, more than one processor.

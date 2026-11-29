@@ -17,8 +17,9 @@ uint64_t page_take(void);
 // Gives back a page that page_take returned.
 void page_give(uint64_t physical);
 
-// Says whether any of a stretch of physical addresses is memory, not a device.
-bool memory_holds(uint64_t physical, uint64_t length);
+// Says what a stretch of physical addresses is. A stretch that is partly memory is
+// reported as memory, and memory_used wins over the firmware's.
+enum memory_kind memory_kind(uint64_t physical, uint64_t length);
 
 // The physical address behind a pointer memory_at returned.
 uint64_t memory_where(const void *pointer);

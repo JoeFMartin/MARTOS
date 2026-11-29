@@ -93,8 +93,8 @@ struct text set_find(struct text set, struct text identifier) {
     return record;
 }
 
-// Adds bytes to the record being written and brings its leading length up to date.
-static void add(struct builder *builder, struct text bytes) {
+// Besides adding the bytes, this brings the record's leading length up to date.
+void build_text(struct builder *builder, struct text bytes) {
     if (builder->full || bytes.length > builder->capacity - builder->length) {
         builder->full = true;
         return;
@@ -114,12 +114,12 @@ void build_record(struct builder *builder, struct text identifier) {
     }
     builder->record = builder->length;
     builder->length += length_bytes;
-    add(builder, identifier);
+    build_text(builder, identifier);
 }
 
 void build_part(struct builder *builder, uint8_t mark, struct text part) {
-    add(builder, (struct text){&mark, 1});
-    add(builder, part);
+    build_text(builder, (struct text){&mark, 1});
+    build_text(builder, part);
 }
 
 void build_number(struct builder *builder, uint8_t mark, uint64_t number) {

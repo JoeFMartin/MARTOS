@@ -1,0 +1,4 @@
+name: FINDER
+job: Finds the machine's devices in the firmware's tables and on the device bus.
+drives: FIRMWARE PCIBUS
+operation: DRIVE

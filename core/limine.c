@@ -21,6 +21,7 @@ static volatile uint64_t base_revision[3] = {0xf9562b2d5c95a6c8, 0x6a7b384944536
 static volatile struct request framebuffers = REQUEST(0x9d5827dcd881dd75, 0xa3148604f6fab11b);
 static volatile struct request memory_map = REQUEST(0x67cf3d9d378a806f, 0xe304acdfc50c3c62);
 static volatile struct request direct_map = REQUEST(0x48dcf1cb8ad2b852, 0x63984e959a98244b);
+static volatile struct request tables = REQUEST(0xc5e77b6b397e7b43, 0x27637845accdcf3c);
 static volatile struct request files = REQUEST(0x3e7e279702be32af, 0xca1c4f3bd1280cee);
 
 // Limine's answers. Only the leading fields the core reads are listed.
@@ -44,13 +45,25 @@ struct limine_memory {
     uint64_t length;
     uint64_t type;
 };
-// The types that are memory: usable, firmware tables, the loader's own, the core and bundle.
-static const uint64_t memory_types[] = {0, 2, 3, 5, 6};
+// What each of Limine's types of region is to the core.
+static const enum memory_kind kinds[] = {
+    [0] = memory_free,     // usable
+    [2] = memory_firmware, // firmware tables that could be reclaimed
+    [3] = memory_firmware, // firmware tables that must stay
+    [5] = memory_used,     // the boot loader's own
+    [6] = memory_used,     // the core and the bundle
+    [8] = memory_firmware, // reserved, but mapped because firmware tables are in it
+};
 
 struct limine_file {
     uint64_t revision;
     const uint8_t *address;
     uint64_t size;
+};
+
+struct limine_tables {
+    uint64_t revision;
+    uint64_t address; // in the direct map
 };
 
 struct limine_direct_map {
@@ -76,9 +89,11 @@ static struct memory_region regions[most_regions];
         arch_halt();
     }
     const struct limine_file *bundle = loaded->items[0];
+    const struct limine_tables *firmware = tables.response;
     struct handover handover = {
         .memory = regions,
         .direct_map = map->offset,
+        .firmware_tables = firmware == nullptr ? 0 : firmware->address - map->offset,
         .bundle = bundle->address,
         .bundle_bytes = bundle->size,
     };
@@ -94,11 +109,11 @@ static struct memory_region regions[most_regions];
     }
     for (uint64_t item = 0; item < memory->count; item++) {
         const struct limine_memory *entry = memory->items[item];
-        for (uint64_t type = 0; type < sizeof memory_types / sizeof *memory_types; type++) {
-            if (entry->type == memory_types[type] && handover.memory_count < most_regions) {
-                regions[handover.memory_count++] = (struct memory_region){
-                    .base = entry->base, .length = entry->length, .free = entry->type == 0};
-            }
+        enum memory_kind kind =
+            entry->type < sizeof kinds / sizeof *kinds ? kinds[entry->type] : memory_none;
+        if (kind != memory_none && handover.memory_count < most_regions) {
+            regions[handover.memory_count++] =
+                (struct memory_region){.base = entry->base, .length = entry->length, .kind = kind};
         }
     }
     core_start(&handover);

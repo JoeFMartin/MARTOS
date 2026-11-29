@@ -44,6 +44,7 @@ static uint32_t next_character(struct text *text) {
 
 // DRIVE: takes charge of the display. The record sent with it is the device's, and
 // its field 5 holds width, height, row bytes and pixel bytes. Clears the display.
+// The display's memory is the first this module is granted, so it is at device_base.
 void do_drive(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text device = {};

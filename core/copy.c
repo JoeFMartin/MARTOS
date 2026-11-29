@@ -46,6 +46,7 @@ struct copy {
     struct copy *next_caller; // the next in the line this copy is waiting in
     uint64_t inbox_bytes;     // how much of each message region is filled
     uint64_t reply_bytes;
+    uint64_t granted_end;     // where the next device memory it is granted will go
     struct text from_core[2]; // a request from the core itself that it has yet to receive
 };
 
@@ -186,19 +187,27 @@ static void stop(struct copy *copy) {
     }
 }
 
-// Puts a device's memory in a space, at device_base. Each value of memory is one stretch:
-// its physical address, then its length. Nothing that is the machine's own memory can
-// be handed out this way (spec section 4, "Hardware access for driver modules").
-static bool grant(uint64_t space, struct text memory) {
-    uint64_t at = device_base;
+// Puts a device's memory in a copy's space, after whatever it was granted before, and
+// reports where it went. Each value of memory is one stretch: its physical address,
+// then its length. Device registers can be written; the firmware's tables can only be
+// read; nothing else that is the machine's memory can be handed out this way (spec
+// section 4, "Hardware access for driver modules").
+static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
+    if (first != nullptr) {
+        *first = copy->granted_end;
+    }
     for (uint64_t value = 1; record_part(memory, 0, value, 0).length > 0; value++) {
         uint64_t physical = text_number(record_part(memory, 0, value, 1));
         uint64_t length = text_number(record_part(memory, 0, value, 2));
-        if (physical % page_size != 0 || memory_holds(physical, length)) {
+        enum memory_kind kind = memory_kind(physical, length);
+        unsigned access =
+            access_borrowed | (kind == memory_none ? access_write | access_uncached : 0);
+        if (physical % page_size != 0 || kind == memory_used || kind == memory_free) {
             return false;
         }
-        for (uint64_t end = at + length; at < end; at += page_size, physical += page_size) {
-            if (!space_map(space, at, physical, access_write | access_device)) {
+        for (uint64_t end = copy->granted_end + length; copy->granted_end < end;
+             copy->granted_end += page_size, physical += page_size) {
+            if (!space_map(copy->space, copy->granted_end, physical, access)) {
                 return false;
             }
         }
@@ -222,15 +231,17 @@ static struct text start(struct text module, struct text account, struct span im
     }
     uint64_t space = space_create();
     uint64_t entry = 0;
+    *copy = (struct copy){.space = space, .level = usual_level, .granted_end = device_base};
     if (space == 0 || !image_load(space, image, &entry) ||
         !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write) ||
-        !grant(space, device_memory)) {
+        !grant(copy, device_memory, nullptr)) {
+        *copy = (struct copy){};
         if (space != 0) {
             space_destroy(space);
         }
         return TEXT("The module could not be given its code, memory and device.");
     }
-    *copy = (struct copy){.state = ready, .space = space, .level = usual_level};
+    copy->state = ready;
     for (uint64_t index = 0; index < level_count; index++) {
         if (text_same(level, levels[index])) {
             copy->level = index;
@@ -274,7 +285,7 @@ static void core_operation(struct copy *caller, struct span request) {
     uint8_t code_bytes[name_bytes + 1];
     struct span record_at = {};
     struct span code_at = {};
-    uint8_t reply_bytes[256];
+    uint8_t reply_bytes[2048];
     struct builder reply = {.bytes = reply_bytes, .capacity = sizeof reply_bytes};
     span_next(&request, &record_at);
     struct text record = bring(record_at, record_bytes, sizeof record_bytes);
@@ -295,6 +306,16 @@ static void core_operation(struct copy *caller, struct span request) {
                   ? TEXT("The request holds no code.")
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0));
+    } else if (text_same(operation, TEXT("GRANT"))) {
+        // GRANT: lets the running module named in field 1 reach the device memory in
+        // field 2 as well. The reply's record AT says in field 1 where that memory went.
+        struct copy *copy = find(record_part(record, 1, 0, 0));
+        uint64_t at = 0;
+        why = copy != nullptr && grant(copy, record_part(record, 2, 0, 0), &at)
+                  ? (struct text){}
+                  : TEXT("The module could not be given that memory.");
+        build_record(&reply, TEXT("AT"));
+        build_number(&reply, field_mark, at);
     } else if (text_same(operation, TEXT("HANDOVER"))) {
         // HANDOVER: replies with a record for each device the boot loader handed over,
         // laid out as records of the DEVICES file are: field 1 its kind, field 2 its
@@ -313,6 +334,23 @@ static void core_operation(struct copy *caller, struct span request) {
             build_number(&reply, value_mark, display->height);
             build_number(&reply, value_mark, display->row_bytes);
             build_number(&reply, value_mark, display->pixel_bytes);
+        }
+        // The firmware's tables: their memory is every stretch that holds them, and
+        // what else their driver needs is where the table of tables is.
+        if (handed->firmware_tables != 0) {
+            build_record(&reply, TEXT("FIRMWARE"));
+            build_field(&reply, TEXT("FIRMWARE"));
+            build_field(&reply, (struct text){});
+            uint8_t mark = field_mark;
+            for (uint64_t region = 0; region < handed->memory_count; region++) {
+                if (handed->memory[region].kind == memory_firmware) {
+                    build_number(&reply, mark, handed->memory[region].base);
+                    build_number(&reply, subvalue_mark, handed->memory[region].length);
+                    mark = value_mark;
+                }
+            }
+            build_field(&reply, (struct text){});
+            build_number(&reply, field_mark, handed->firmware_tables);
         }
     }
     if (why.length > 0) {

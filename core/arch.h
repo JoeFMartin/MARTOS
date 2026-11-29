@@ -27,7 +27,8 @@ void *arch_device(uint64_t physical);
 enum access {
     access_write = 1,
     access_execute = 2,
-    access_device = 4, // the page is a device's: never cached, never handed out as memory
+    access_borrowed = 4, // the page is not the space's own, so it is never given back
+    access_uncached = 8, // the page is a device's registers
 };
 uint64_t space_create(void); // returns 0 when memory has run out
 void space_destroy(uint64_t space);

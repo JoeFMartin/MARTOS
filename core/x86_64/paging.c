@@ -8,7 +8,7 @@ constexpr uint64_t present = 1;
 constexpr uint64_t writable = 1 << 1;
 constexpr uint64_t for_modules = 1 << 2;
 constexpr uint64_t uncached = 3 << 3;
-constexpr uint64_t device = 1 << 9; // a bit the processor leaves to the core
+constexpr uint64_t borrowed = 1 << 9; // a bit the processor leaves to the core
 constexpr uint64_t no_execute = 1ull << 63;
 constexpr uint64_t where = 0x000ffffffffff000; // the physical address an entry points at
 constexpr uint64_t entries = 512;
@@ -78,7 +78,7 @@ static void destroy(uint64_t table, int level, uint64_t count) {
         }
         if (level > 0) {
             destroy(entry[index] & where, level - 1, entries);
-        } else if ((entry[index] & device) == 0) {
+        } else if ((entry[index] & borrowed) == 0) {
             page_give(entry[index] & where);
         }
     }
@@ -109,7 +109,7 @@ bool space_map(uint64_t space, uint64_t address, uint64_t physical, unsigned acc
     }
     *entry = physical | present | for_modules | (access & access_write ? writable : 0) |
              (access & access_execute ? 0 : no_execute) |
-             (access & access_device ? device | uncached : 0);
+             (access & access_borrowed ? borrowed : 0) | (access & access_uncached ? uncached : 0);
     return true;
 }
 
