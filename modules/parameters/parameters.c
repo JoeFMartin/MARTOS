@@ -48,6 +48,30 @@ void do_write(const struct request *request, struct builder *reply) {
         reply_error(reply, TEXT("Only the system account can change a setting."));
         return;
     }
+    // Only settings that exist can be changed: a module's declaration makes them.
+    uint64_t wanted = 0;
+    uint64_t found = 0;
+    ask.length = 0;
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("PARAMETERS"));
+    build_part(&ask, value_mark, TEXT("SYSTEM"));
+    build_field(&ask, (struct text){});
+    for (struct text rest = records; set_next(&rest, &record); wanted++) {
+        if (wanted > 0) {
+            build_text(&ask, (struct text){&value_mark, 1});
+        }
+        build_text(&ask, record_part(record, 0, 0, 0));
+    }
+    struct text existing = module_call(TEXT("STORAGE"), built(&ask));
+    struct text why = {};
+    reply_failed(&existing, &why);
+    while (set_next(&existing, &record)) {
+        found++;
+    }
+    if (found != wanted) {
+        reply_error(reply, TEXT("There is no such setting."));
+        return;
+    }
     if (!pass_on(request, reply)) {
         return;
     }

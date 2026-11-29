@@ -336,11 +336,22 @@ static bool create(struct text name, struct text kind) {
 }
 
 // NAMES: for the shared reader. Replies with the dictionary's record for each value
-// of field 2 that is a name in the dictionary of the file in field 1.
+// of field 2 that is a name in the dictionary of the file in field 1. If the
+// dictionary says the file's identifiers are words (the name of field 0 has the type
+// WORD), field 1 of the reply's first record says WORDS: such identifiers are kept in
+// capitals, so that they match however they are typed.
 void do_names(const struct request *request, struct builder *reply) {
     struct text wanted = record_part(request->record, 2, 0, 0);
+    struct text entry = {};
     names_load(file_from(record_part(request->record, 1, 0, 0)));
     reply_begin(reply);
+    for (struct text rest = names; set_next(&rest, &entry);) {
+        if (text_number(record_part(entry, 1, 0, 0)) == 0 &&
+            text_same(record_part(entry, 2, 0, 0), TEXT("WORD"))) {
+            build_text(reply, TEXT("WORDS"));
+            break;
+        }
+    }
     for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
         struct text record = set_find(names, record_part(wanted, 0, index, 0));
         if (record.length > 0) {

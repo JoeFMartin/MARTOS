@@ -262,7 +262,10 @@ static const struct {
     [clause_text] = {{(const uint8_t *)"TEXT", 4}, {(const uint8_t *)"quoted text", 11}, {}},
 };
 
-// Asks the query module which of a sentence's words are names in the file's dictionary.
+// Asks the query module which of a sentence's words are names in the file's
+// dictionary, and whether the file's identifiers are words, to be kept in capitals.
+static bool of_words;
+
 static struct text names_among(struct text file, uint64_t first, uint64_t end) {
     static uint8_t kept[1 << 16];
     static uint8_t list_bytes[line_room + 4];
@@ -273,7 +276,8 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
             add_value(&list, words[index].capitals);
         }
     }
-    if (file.length == 0 || list.length == 0) {
+    of_words = false;
+    if (file.length == 0) {
         return (struct text){};
     }
     ask.length = 0;
@@ -281,9 +285,13 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
     build_field(&ask, file);
     build_field(&ask, gathered(&list));
     struct text answer = module_call(TEXT("QUERY"), built(&ask));
+    struct text all = answer;
+    struct text status = {};
+    set_next(&all, &status);
     if (reply_failed(&answer, &why) || answer.length > sizeof kept) {
         return (struct text){};
     }
+    of_words = text_same(record_part(status, 1, 0, 0), TEXT("WORDS"));
     memcpy(kept, answer.bytes, answer.length);
     return (struct text){kept, answer.length};
 }
@@ -324,12 +332,6 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         build_record(&clauses[clause_file], *file);
     }
     struct text names = names_among(*file, at, end);
-    // The records of a vocabulary or a dictionary are words, and words are kept in
-    // capitals, so that they match however they are typed.
-    struct text file_name = record_part(*file, 0, 1, 0);
-    bool of_words =
-        text_same(file_name, TEXT("VOCABULARY")) ||
-        (file_name.length > 5 && text_same((struct text){file_name.bytes, 5}, TEXT("DICT.")));
     for (; at < end; at++) {
         const struct word *word = &words[at];
         struct text role = role_of(word);

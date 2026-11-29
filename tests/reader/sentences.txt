@@ -87,8 +87,10 @@
 # How many records may be destroyed unasked is a setting, changed like any record,
 # from the system account, and it takes effect at once.
 = SYSTEM
-> SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO 50
+> SENTENCE^set parameters reader.confirmover value to 50
 < OK^1 record set
+> SENTENCE^SET PARAMETERS READER.NOSUCH VALUE TO 50
+< ERROR^There is no such setting.
 > SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO lots
 < ERROR^VALUE must be a number from 0 up to 1000000.
 > SENTENCE^LIST PARAMETERS READER.CONFIRMOVER
