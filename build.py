@@ -6,10 +6,13 @@ import shutil
 import struct
 import subprocess
 import sys
+import uuid
+import zlib
 
 ROOT = pathlib.Path(__file__).parent
 BUILD = ROOT / "build"
 IMAGE = BUILD / "martinos.img"
+BLANK = BUILD / "blank.img"  # the same disk with nothing in its partitions, for tests
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
 
 # Programs are looked for on PATH, then where their Windows installers put them.
@@ -159,22 +162,60 @@ def declare(source, folder):
     return name, records, folder / "declared.c"
 
 
-def build_bundle():
-    """Builds every module and returns the start-up bundle: a set of records, each the
-    name of a system file and then a record of that file. A record of MODULES is the
-    module's name, then a set: its declaration's lines and its built code, CODE."""
+def build_modules():
+    """Builds every module. Returns, for each, its declaration's pairs and its built
+    form: a set of records, the declaration's lines and then its built code, CODE."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
-    bundle = []
+    modules = {}
     for source in sorted((ROOT / "modules").iterdir()):
         folder = BUILD / "modules" / source.name
         name, declaration, table = declare(source / f"{source.name}.decl", folder)
         objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
         built = folder / f"{source.name}.elf"
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
-        module = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
-        bundle.append(FIELD.join([b"MODULES", name.encode(), module]))
-    return record_set(bundle)
+        modules[name] = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
+    return modules
+
+
+def build_standin(name):
+    """Builds a module to run on this computer with the stand-in for the core, for
+    testing it alone (spec section 9), and returns the program."""
+    source = ROOT / "modules" / name
+    folder = BUILD / "modules" / name
+    program = BUILD / "host" / f"{name}.exe"
+    program.parent.mkdir(exist_ok=True)
+    sources = [*source.glob("*.c"), folder / "declared.c", *(ROOT / "runtime").glob("*.c")]
+    run(
+        tool("clang"), "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        # This computer's own C library has these two, so the runtime library's get other names here.
+        "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset",
+        f"-I{ROOT / 'runtime'}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
+    )  # fmt: skip
+    return program
+
+
+def test_line(prefix, record):
+    """Writes a record as a line of a stand-in test file (see tools/standin.c)."""
+    marks = {0xFE: "^", 0xFD: "]", 0xFC: "\\"}
+    plain = set(range(0x20, 0x7F)) - set(b"^]\\%{}")
+    return prefix + " " + "".join(
+        marks.get(byte) or (chr(byte) if byte in plain else f"%{byte:02X}") for byte in record
+    )
+
+
+def fill_storage(image, modules):
+    """Prepares the storage area of a disk image and writes the system account's files
+    into it, by running the storage engine itself on this computer."""
+    files = {"FONTS": ("RAW", {path.stem: system_record("FONTS", path.stem) for path in (ROOT / "system" / "FONTS").iterdir()})}
+    lines = ["> PREPARE^256", "< OK"]
+    for file, (kind, records) in files.items():
+        lines += [f"> CREATE^{file}^{kind}", "< OK", f"> WRITE^{file}"]
+        lines += [test_line(">", name.encode() + FIELD + content) for name, content in records.items()]
+        lines += ["< OK"]
+    script = BUILD / "fill.txt"
+    script.write_text("\n".join(lines) + "\n")
+    run(build_standin("storage"), script, image)
 
 
 SECTOR = 512
@@ -185,8 +226,9 @@ ROOT_ENTRIES = 512
 FOLDER, FILE = 0x10, 0x20  # directory entry attributes
 
 
-def fat16_volume(files):
-    """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content)."""
+def fat16_volume(files, hidden):
+    """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content).
+    hidden is how many sectors of the disk come before the volume."""
     fat = [0xFFF8, 0xFFFF]  # entries 0 and 1 are reserved; clusters count from 2
     data = bytearray()
 
@@ -270,7 +312,7 @@ def fat16_volume(files):
         FAT_SECTORS,
         63,
         255,
-        0,
+        hidden,
         0,
         0x80,
         0,
@@ -285,23 +327,79 @@ def fat16_volume(files):
     return volume.ljust(VOLUME_SECTORS * SECTOR, b"\0")
 
 
+DISK_SECTORS = 262144  # 128 MiB
+BOOT_AT = 2048  # the sector the boot partition starts at
+AREA_TYPE = b"MARTINOSSTORAGE1"  # the storage area's partition type; modules/storage/blocks.c has it too
+
+
+def disk_image(boot):
+    """Returns a whole disk: a GPT partition table, the boot partition UEFI firmware
+    starts from, and after it the storage area, empty."""
+    last = DISK_SECTORS - 1
+    area_at = BOOT_AT + len(boot) // SECTOR
+
+    def entry(kind, unique, first, final, name):
+        return struct.pack("<16s16sQQQ72s", kind, unique, first, final, 0, name.encode("utf-16-le"))
+
+    boot_type = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le  # EFI system partition
+    entries = entry(boot_type, b"MartinOS boot   ", BOOT_AT, area_at - 1, "boot")
+    entries += entry(AREA_TYPE, b"MartinOS storage", area_at, last - 33, "storage")
+    entries = entries.ljust(128 * 128, b"\0")
+
+    def header(here, other, entries_at):
+        def fields(check):
+            return struct.pack(
+                "<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, check, 0, here, other, 34,
+                last - 33, b"MartinOS disk   ", entries_at, 128, 128, zlib.crc32(entries),
+            )  # fmt: skip
+
+        return fields(zlib.crc32(fields(0))).ljust(SECTOR, b"\0")
+
+    # Sector 0 tells software that predates GPT that the whole disk is taken.
+    guard = struct.pack("<446xB3sB3sII48x2s", 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, last, b"\x55\xaa")
+    disk = bytearray(DISK_SECTORS * SECTOR)
+    for sector, content in [
+        (0, guard),
+        (1, header(1, last, 2)),
+        (2, entries),
+        (BOOT_AT, boot),
+        (last - 32, entries),
+        (last, header(last, 1, last - 32)),
+    ]:
+        disk[sector * SECTOR : sector * SECTOR + len(content)] = content
+    return bytes(disk)
+
+
 def main():
     shutil.rmtree(BUILD, ignore_errors=True)
     # One tool formats all source the same way (spec section 9).
-    sources = [path for folder in ("core", "runtime", "modules") for path in (ROOT / folder).rglob("*.[ch]")]
+    sources = [
+        path
+        for folder in ("core", "runtime", "modules", "tools")
+        for path in (ROOT / folder).rglob("*.[ch]")
+    ]
     run(tool("clang-format"), "-i", *sources)
     core = build_core()
+    modules = build_modules()
+    # The start-up bundle is a set of records, each the name of a system file and then
+    # a record of that file. So far it is every module, as records of MODULES.
+    bundle = record_set(FIELD.join([b"MODULES", name.encode(), built]) for name, built in modules.items())
     limine = ROOT / "boot" / "limine"
-    IMAGE.write_bytes(
-        fat16_volume(
-            {
-                "EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
-                "EFI/BOOT/limine.conf": (limine / "limine.conf").read_bytes(),
-                "core.elf": core.read_bytes(),
-                "bundle": build_bundle(),
-            }
-        )
+    boot = fat16_volume(
+        {
+            "EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
+            "EFI/BOOT/limine.conf": (limine / "limine.conf").read_bytes(),
+            "core.elf": core.read_bytes(),
+            "bundle": bundle,
+        },
+        BOOT_AT,
     )
+    BLANK.write_bytes(disk_image(bytes(len(boot))))
+    IMAGE.write_bytes(disk_image(boot))
+    fill_storage(IMAGE, modules)
+    for tests in sorted((ROOT / "tests").iterdir()):
+        if tests.is_dir() and tests.name != "storage":
+            build_standin(tests.name)
     print(f"Built {IMAGE.relative_to(ROOT)}")
 
 

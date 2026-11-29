@@ -129,7 +129,10 @@ void build_number(struct builder *builder, uint8_t mark, uint64_t number) {
         digits[--first] = (uint8_t)('0' + number % 10);
         number /= 10;
     } while (number > 0);
-    build_part(builder, mark, (struct text){digits + first, sizeof digits - first});
+    if (mark != 0) {
+        build_text(builder, (struct text){&mark, 1});
+    }
+    build_text(builder, (struct text){digits + first, sizeof digits - first});
 }
 
 void reply_error(struct builder *reply, struct text why) {

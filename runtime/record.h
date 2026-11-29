@@ -63,6 +63,7 @@ void build_part(struct builder *builder, uint8_t mark, struct text part);
 static inline void build_field(struct builder *builder, struct text field) {
     build_part(builder, field_mark, field);
 }
+// Adds a mark, unless it is 0, then a number as text.
 void build_number(struct builder *builder, uint8_t mark, uint64_t number);
 static inline struct text built(const struct builder *builder) {
     return (struct text){builder->bytes, builder->length};

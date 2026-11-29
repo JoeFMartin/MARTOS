@@ -1,0 +1,105 @@
+# The storage engine: files, records, versions.
+
+> READ^ORDERS^1001
+< ERROR^The disk's storage area has not been prepared.
+
+> PREPARE^64
+< OK
+
+> READ^ORDERS^1001
+< ERROR^There is no file of that name.
+
+> CREATE^ORDERS^STRUCTURED
+< OK
+> CREATE^ORDERS^STRUCTURED
+< ERROR^There is a file of that name already.
+
+# Writing a set, and reading it back in the order asked for.
+> WRITE^ORDERS
+> 1001^C204^2024-03-05^P17]P40^3]12
+> 1002^C117^2024-03-06^P17^1
+< OK
+> READ^ORDERS^1002]1001]1003
+< OK^1]1
+< 1002^C117^2024-03-06^P17^1
+< 1001^C204^2024-03-05^P17]P40^3]12
+
+# A write replaces the record and moves its version on.
+> WRITE^ORDERS
+> 1002^C117^2024-03-06^P17^5
+< OK
+> READ^ORDERS^1002
+< OK^2
+< 1002^C117^2024-03-06^P17^5
+
+# A write based on an old version is refused, and the whole set with it.
+> WRITE^ORDERS^1]1
+> 1001^changed
+> 1002^changed
+< ERROR^A record has changed since it was read.
+> READ^ORDERS^1001]1002
+< OK^1]2
+< 1001^C204^2024-03-05^P17]P40^3]12
+< 1002^C117^2024-03-06^P17^5
+
+# A write based on the current version goes through.
+> WRITE^ORDERS^1]2
+> 1001^changed
+> 1002^changed too
+< OK
+> READ^ORDERS^1001]1002
+< OK^2]3
+< 1001^changed
+< 1002^changed too
+
+# Deleting.
+> DELETE^ORDERS^1001^1
+< ERROR^A record has changed since it was read.
+> DELETE^ORDERS^1001]9999
+< ERROR^There is no such record.
+> DELETE^ORDERS^1001
+< OK
+> READ^ORDERS^1001]1002
+< OK^3
+< 1002^changed too
+
+# Another account does not see the file, and can have its own of the same name.
+= JOE
+> READ^ORDERS^1002
+< ERROR^There is no file of that name.
+> CREATE^ORDERS^STRUCTURED
+< OK
+> WRITE^ORDERS
+> 1^mine
+< OK
+> SCAN^ORDERS
+< OK^1
+< 1^mine
+= SYSTEM
+> SCAN^ORDERS
+< OK^3
+< 1002^changed too
+
+# A record too long for a slot goes to blocks of its own.
+> CREATE^PICTURES^RAW
+< OK
+> WRITE^PICTURES
+> BIG^{9000*x}%FE%FD%00{100*y}
+> SMALL^s
+< OK
+> READ^PICTURES^BIG]SMALL
+< OK^1]1
+< BIG^{9000*x}%FE%FD%00{100*y}
+< SMALL^s
+> WRITE^PICTURES
+> BIG^now short
+< OK
+> READ^PICTURES^BIG
+< OK^2
+< BIG^now short
+
+# Dropping a file.
+> DROP^PICTURES
+< OK
+> READ^PICTURES^BIG
+< ERROR^There is no file of that name.

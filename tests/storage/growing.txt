@@ -1,0 +1,50 @@
+# The storage engine: a file grows a slot at a time as it fills, and shrinks again.
+
+> PREPARE^64
+< OK
+> CREATE^PARTS^STRUCTURED
+< OK
+
+repeat 3000
+> WRITE^PARTS
+> P{#}^part number {#}^{40*.}
+< OK
+
+repeat 3000
+> READ^PARTS^P{#}
+< OK^1
+< P{#}^part number {#}^{40*.}
+
+# Every second request rewrites a record that is already there.
+repeat 1500
+> WRITE^PARTS
+> P{#}^rewritten {#}
+< OK
+
+repeat 1500
+> READ^PARTS^P{#}
+< OK^2
+< P{#}^rewritten {#}
+
+repeat 2990
+> DELETE^PARTS^P{#}
+< OK
+
+> READ^PARTS^P2990]P2991]P3000
+< OK^1]1
+< P2991^part number 2991^{40*.}
+< P3000^part number 3000^{40*.}
+
+# What is left can still be read through.
+> READ^PARTS^P2991]P2992]P2993]P2994]P2995]P2996]P2997]P2998]P2999]P3000
+< OK^1]1]1]1]1]1]1]1]1]1
+< P2991^part number 2991^{40*.}
+< P2992^part number 2992^{40*.}
+< P2993^part number 2993^{40*.}
+< P2994^part number 2994^{40*.}
+< P2995^part number 2995^{40*.}
+< P2996^part number 2996^{40*.}
+< P2997^part number 2997^{40*.}
+< P2998^part number 2998^{40*.}
+< P2999^part number 2999^{40*.}
+< P3000^part number 3000^{40*.}

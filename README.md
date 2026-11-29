@@ -9,14 +9,18 @@ this repository follows it.
 
     py build.py     builds everything into build/martinos.img, a disk image
     py run.py       starts that image in QEMU
-    py test.py      starts it without a window and checks what it says
+    py test.py      tests each module alone, then the whole system in QEMU
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
 after `py run.py` is passed on to QEMU, for example `py run.py -display none`.
-`tests/system.txt` lists the lines the whole-system test waits for.
+`tests/system.txt` lists the lines the whole-system test waits for. Every other test
+is a file in `tests/<module>/`: requests for that one module and the replies expected,
+run on this computer with a stand-in for the core (`tools/standin.c` explains the
+format).
 
-Needed on the development computer: Python 3, LLVM (Clang and LLD) and QEMU, which
-brings its own UEFI firmware. The boot loader is in the repository.
+Needed on the development computer: Python 3, LLVM (Clang and LLD), QEMU, which
+brings its own UEFI firmware, and the Windows SDK, which the module tests are built
+against. The boot loader is in the repository.
 
 ## Layout
 
@@ -30,9 +34,10 @@ brings its own UEFI firmware. The boot loader is in the repository.
     system/          what the system account's files hold at first, one folder per file
     boot/limine/     Limine 12.11.3, the existing boot loader, with its config and licences
     tests/           tests, written as data
+    tools/standin.c  the stand-in for the core that module tests run on
     build.py         the build
     run.py           starts QEMU
-    test.py          the whole-system test
+    test.py          runs the tests
 
 ## How the pieces meet
 
@@ -46,6 +51,9 @@ brings its own UEFI firmware. The boot loader is in the repository.
   named `CORE`.
 - **A declaration file** holds `key: value` lines. The build turns it into the table
   that ties each operation to the module's function `do_<operation>`.
+- **The disk** has a GPT partition table with two partitions: the boot partition the
+  firmware starts from, and the storage area. The build fills the storage area by
+  running the storage engine itself on this computer.
 
 ## Where it stands
 
@@ -62,10 +70,17 @@ that drives its kind, granting that module the device's memory:
 - the NVMe driver gets the disk controller, has it signal by message, and reads and
   writes runs of blocks.
 
+The storage engine keeps files of records in the disk's storage area: blocks with
+check values, a journal so that a request happens completely or not at all, a map of
+free blocks, files that grow and shrink by growing hashing, long records in runs of
+blocks of their own, and a version on every record so that a write based on a stale
+read is refused. Each account has its own files.
+
 The core's clock ticks 100 times a second and shares the processor by priority level.
 On success the screen stays blank and the core writes "MartinOS started" to the
 serial port.
 
-Not there yet, in the order planned: the storage engine, parameters
-and events, the command language, the terminal and display, USB input, moving memory
-to disk, replacing and restarting modules, device confinement, more than one processor.
+Not there yet, in the order planned: events and parameters, the command language,
+the terminal and display, USB input, the rest of the storage engine (undo, indexes,
+dictionary rules, delayed writing), moving memory to disk, replacing and restarting
+modules, device confinement, more than one processor.

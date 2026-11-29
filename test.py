@@ -1,14 +1,30 @@
-"""Tests the whole system: starts the built image in QEMU without a window and checks
-that the serial port says each line of tests/system.txt, in order:  py test.py"""
+"""Tests MartinOS:  py test.py
 
+First each module alone: every file in tests/<module>/ is run through that module on
+this computer, with a stand-in for the core (tools/standin.c) and a blank disk.
+Then the whole system: the built image is started in QEMU without a window, and the
+serial port must say each line of tests/system.txt, in order."""
+
+import shutil
 import subprocess
 import sys
 import time
 
-from build import ROOT
+from build import BLANK, BUILD, ROOT
 from run import SERIAL_LOG, command
 
 SECONDS = 60  # how long the system gets to say everything
+
+failed = False
+for test in sorted((ROOT / "tests").glob("*/*.txt")):
+    disk = BUILD / "test.img"
+    shutil.copyfile(BLANK, disk)
+    program = BUILD / "host" / f"{test.parent.name}.exe"
+    result = subprocess.run([program, test, disk], capture_output=True, text=True)
+    print(f"{test.relative_to(ROOT)}: {result.stdout.strip() or 'stopped early'}")
+    if result.returncode != 0:
+        print(result.stderr)
+        failed = True
 
 expected = (ROOT / "tests" / "system.txt").read_text().splitlines()
 SERIAL_LOG.unlink(missing_ok=True)
@@ -27,4 +43,5 @@ while missing and time.time() < deadline and qemu.poll() is None:
 qemu.kill()
 if missing:
     sys.exit(f"FAILED: the system never said: {missing[0]}\nSee {SERIAL_LOG}")
-print(f"Passed: the system said all {len(expected)} expected lines")
+print(f"tests/system.txt: the system said all {len(expected)} expected lines")
+sys.exit(1 if failed else 0)

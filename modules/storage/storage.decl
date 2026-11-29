@@ -1,0 +1,11 @@
+name: STORAGE
+job: Keeps files of records on disk.
+startup: bundle
+uses: NVME SIZE READ WRITE
+operation: PREPARE
+operation: CREATE
+operation: DROP
+operation: WRITE
+operation: READ
+operation: SCAN
+operation: DELETE
