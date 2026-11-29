@@ -1,0 +1,9 @@
+#! STRUCTURED ALL
+# The value's rule is read from the record itself: its type, and its least and most.
+PARAMETER^0^TEXT^Parameter^24
+VALUE^1^TEXT^Value^12^@3^@4^@5
+DEFAULT^2^TEXT^Default^12
+TYPE^3^TEXT^Type^6
+LEAST^4^TEXT^Least^8
+MOST^5^TEXT^Most^8
+APPLIES^6^TEXT^Applies^7

@@ -80,6 +80,43 @@
 > SENTENCE^DELETE BIGORDERS^CONFIRMED
 < OK^BIGORDERS deleted
 
+# A dictionary has rules of its own: the field a name stands for must be a number.
+> SENTENCE^SET DICT.ORDERS WHEN FIELD TO soon
+< ERROR^FIELD must be a number from 0.
+
+# How many records may be destroyed unasked is a setting, changed like any record,
+# from the system account, and it takes effect at once.
+= SYSTEM
+> SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO 50
+< OK^1 record set
+> SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO lots
+< ERROR^VALUE must be a number from 0 up to 1000000.
+> SENTENCE^LIST PARAMETERS READER.CONFIRMOVER
+< OK^
+< Parameter                 Value         Default       Type    Least     Most      Applies
+< READER.CONFIRMOVER        50            1             NUMBER  0         1000000   LIVE
+= HOME
+> SENTENCE^SELECT ORDERS TO SPARE
+< OK^3 records selected
+> SENTENCE^DELETE SPARE WITH QUANTITY > 100
+< OK^2 records deleted
+> SENTENCE^DELETE SPARE
+< ASK^Delete the whole file SPARE?^DELETE SPARE^CONFIRM
+> SENTENCE^DELETE SPARE^CONFIRMED
+< OK^SPARE deleted
+> SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO 1
+< ERROR^Only the system account can change a setting.
+= SYSTEM
+> SENTENCE^SET PARAMETERS READER.CONFIRMOVER VALUE TO 1
+< OK^1 record set
+= HOME
+
+# A setting can also be given for one run only.
+> SENTENCE^CREATE SNAPS USING KIND RAW
+< OK^1 file created
+> SENTENCE^COUNT ORDERS USING KIND RAW
+< ERROR^COUNT does not take settings.
+
 # Words the user adds: a synonym, and a stored sentence that takes the rest of the line.
 # Once a word stands for something it is named in quotes to change it.
 > SENTENCE^SET VOCABULARY BIG KIND TO SYNONYM
@@ -98,6 +135,7 @@
 < OK^
 < Word          Kind          Means                         Detail        Server
 < ORDERS        FILE                                        ORDERS
+< SNAPS         FILE                                        SNAPS
 > SENTENCE^LIST OVERRIDES
 < OK^
 < Word          Kind          Means                         Detail        Server

@@ -159,9 +159,126 @@ void do_drop(const struct request *request, struct builder *reply) {
     }
 }
 
+// Dictionary rules (spec section 2, "Dictionary"). A dictionary record may say, in
+// field 5, that its field holds a NUMBER or a DATE, and in fields 6 and 7 the least
+// and most a number may be. Each of the three may instead be @ and a field number:
+// the rule is then read from that field of the record being written.
+static uint8_t rules_bytes[1 << 16];
+
+// Loads the dictionary of a request's file: DICT. and the file's name, in the file's
+// own account or else the system's. Every dictionary's dictionary is the system's
+// DICT.DICT. Returns its records as a set, which is empty if there is none.
+static struct text rules_of(const struct request *request) {
+    static uint8_t bytes[2400];
+    static uint8_t found_bytes[2400];
+    struct builder rules = {.bytes = rules_bytes, .capacity = sizeof rules_bytes};
+    struct text name = record_part(request->record, 1, 1, 0);
+    bool of_dictionary = name.length > 5 && text_same((struct text){name.bytes, 5}, TEXT("DICT."));
+    for (int layer = of_dictionary ? 1 : 0; layer < 2 && rules.length == 0; layer++) {
+        struct builder listed = {.bytes = bytes, .capacity = sizeof bytes};
+        struct builder found = {.bytes = found_bytes, .capacity = sizeof found_bytes};
+        struct builder versions = {.bytes = bytes + 1200, .capacity = 1200};
+        struct text set = {};
+        struct text record = {};
+        uint64_t version = 0;
+        uint64_t slot = 0;
+        listed.capacity = 1200;
+        build_record(&listed, layer == 0 ? owner(request) : system_account);
+        build_text(&listed, TEXT(" DICT."));
+        build_text(&listed, of_dictionary ? TEXT("DICT") : name);
+        set = built(&listed);
+        set_next(&set, &record);
+        if (file_get(area.files_at, record, &found, &version) != fine) {
+            continue;
+        }
+        set = built(&found);
+        set_next(&set, &record);
+        do {
+            versions.length = 0;
+            build_record(&versions, (struct text){});
+            if (file_scan(text_number(record_part(record, 1, 0, 0)), &slot, &rules, &versions) !=
+                fine) {
+                break;
+            }
+        } while (slot != 0);
+    }
+    return built(&rules);
+}
+
+static bool is_number(struct text text) {
+    uint64_t digits = 0;
+    uint64_t points = 0;
+    for (uint64_t at = text.length > 0 && text.bytes[0] == '-' ? 1 : 0; at < text.length; at++) {
+        if (text.bytes[at] == '.') {
+            points++;
+        } else if (text.bytes[at] >= '0' && text.bytes[at] <= '9') {
+            digits++;
+        } else {
+            return false;
+        }
+    }
+    return digits > 0 && points <= 1;
+}
+
+static bool is_date(struct text text) {
+    for (uint64_t at = 0; at < text.length; at++) {
+        bool dash = at == 4 || at == 7;
+        if (dash ? text.bytes[at] != '-' : text.bytes[at] < '0' || text.bytes[at] > '9') {
+            return false;
+        }
+    }
+    return text.length == 10;
+}
+
+// Says whether a record keeps every rule. If not, the reply says which it breaks and
+// what would be accepted.
+static bool rules_kept(struct text rules, struct text record, struct builder *reply) {
+    struct text entry = {};
+    while (set_next(&rules, &entry)) {
+        struct text parts[3];
+        for (uint64_t part = 0; part < 3; part++) {
+            parts[part] = record_part(entry, 5 + part, 0, 0);
+            if (parts[part].length > 1 && parts[part].bytes[0] == '@') {
+                struct text field = {parts[part].bytes + 1, parts[part].length - 1};
+                parts[part] = record_part(record, text_number(field), 0, 0);
+            }
+        }
+        bool number = text_same(parts[0], TEXT("NUMBER"));
+        bool date = text_same(parts[0], TEXT("DATE"));
+        struct text field = record_part(record, text_number(record_part(entry, 1, 0, 0)), 0, 0);
+        for (uint64_t index = 1; (number || date) && record_part(field, 0, index, 0).length > 0;
+             index++) {
+            struct text value = record_part(field, 0, index, 0);
+            bool kept =
+                date ? is_date(value)
+                     : is_number(value) &&
+                           (parts[1].length == 0 || text_amount(value) >= text_amount(parts[1])) &&
+                           (parts[2].length == 0 || text_amount(value) <= text_amount(parts[2]));
+            if (kept) {
+                continue;
+            }
+            reply_error(reply, record_part(entry, 0, 0, 0));
+            build_text(reply,
+                       date ? TEXT(" must be a date, like 2024-03-05") : TEXT(" must be a number"));
+            if (number && parts[1].length > 0) {
+                build_text(reply, TEXT(" from "));
+                build_text(reply, parts[1]);
+            }
+            if (number && parts[2].length > 0) {
+                build_text(reply, TEXT(" up to "));
+                build_text(reply, parts[2]);
+            }
+            build_text(reply, TEXT("."));
+            return false;
+        }
+    }
+    return true;
+}
+
 // WRITE: writes the records sent with the request, replacing any with the same
 // identifiers. Field 2 may hold, as values, the version each change was based on; a
-// record that has moved on since then stops the whole request.
+// record that has moved on since then stops the whole request, and so does a record
+// that breaks a rule of the file's dictionary.
 void do_write(const struct request *request, struct builder *reply) {
     uint64_t file = file_of(request, reply, true);
     struct text rest = request->records;
@@ -169,6 +286,12 @@ void do_write(const struct request *request, struct builder *reply) {
     enum outcome outcome = fine;
     if (file == 0) {
         return;
+    }
+    struct text rules = rules_of(request);
+    for (struct text checked = rest; rules.length > 0 && set_next(&checked, &record);) {
+        if (!rules_kept(rules, record, reply)) {
+            return;
+        }
     }
     for (uint64_t index = 1; outcome == fine && set_next(&rest, &record); index++) {
         outcome = file_put(file, record, text_number(record_part(request->record, 2, index, 0)));

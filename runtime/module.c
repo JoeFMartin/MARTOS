@@ -40,11 +40,32 @@ void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
                !text_same(module_operations[entry].name, wanted)) {
             entry++;
         }
-        if (entry < module_operation_count) {
+        // SETTINGS is every module's: the records sent along are its parameters' new
+        // values, each a name and a value. A module can have an operation of that name
+        // too, to act on the change.
+        bool settings = text_same(wanted, TEXT("SETTINGS"));
+        struct text given = {};
+        for (struct text rest = request.records; settings && set_next(&rest, &given);) {
+            module_setting(record_part(given, 0, 0, 0), record_part(given, 1, 0, 0), true);
+        }
+        // A request may set parameters for this run only (spec section 3, "Clauses").
+        given = entry < module_operation_count && module_operations[entry].settings
+                    ? record_part(request.record, clause_settings, 0, 0)
+                    : (struct text){};
+        bool allowed = true;
+        for (uint64_t value = 1; record_part(given, 0, value, 0).length > 0; value++) {
+            allowed = allowed && module_setting(record_part(given, 0, value, 1),
+                                                record_part(given, 0, value, 2), false);
+        }
+        if (!allowed) {
+            reply_error(&reply,
+                        TEXT("One of those settings is unknown, or its value is not allowed."));
+        } else if (entry < module_operation_count) {
             module_operations[entry].run(&request, &reply);
-        } else {
+        } else if (!settings) {
             reply_error(&reply, TEXT("The module has no such operation."));
         }
+        module_settings_restore();
         if (reply.length == 0) {
             build_record(&reply, TEXT("OK"));
         }

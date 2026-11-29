@@ -112,6 +112,17 @@ static void show(const char *label, struct text set) {
     }
 }
 
+// Requests posted and not yet delivered, because the module they are for was busy.
+struct posted {
+    char caller[64];
+    char target[64];
+    uint8_t *request;
+    uint64_t length;
+};
+static struct posted posts[256];
+static int post_count;
+static bool unchecked; // the module under test is handling a post, whose reply nobody sees
+
 // Writes the record that leads every request: the account, and the module that asks.
 static uint64_t stamp(uint8_t *to, struct text module) {
     struct builder builder = {.bytes = to, .capacity = 200};
@@ -127,6 +138,21 @@ static uint64_t next_request(void) {
     uint8_t *inbox = (uint8_t *)inbox_base;
     uint64_t length = 0;
     enum { before, in_request, in_reply } phase = before;
+    for (int index = 0; index < post_count; index++) {
+        // A post for the module under test comes before the test file's next request.
+        struct posted post = posts[index];
+        if (text_same((struct text){(const uint8_t *)post.target, strlen(post.target)},
+                      module_name)) {
+            memmove(&posts[index], &posts[index + 1],
+                    (size_t)(post_count - index - 1) * sizeof *posts);
+            post_count--;
+            length = stamp(inbox, (struct text){(const uint8_t *)post.caller, strlen(post.caller)});
+            memcpy(inbox + length, post.request, post.length);
+            free(post.request);
+            unchecked = true;
+            return length + post.length;
+        }
+    }
     if (remaining > 0) {
         fseek(test, repeat_at, SEEK_SET);
         have_pending = false;
@@ -176,6 +202,10 @@ static uint64_t next_request(void) {
 
 static void check_reply(struct text reply) {
     struct text wanted = {expected, expected_length};
+    if (unchecked) {
+        unchecked = false;
+        return;
+    }
     if (!text_same(reply, wanted)) {
         failures++;
         fprintf(stderr, "request %llu: the reply is not the one expected\n",
@@ -193,12 +223,14 @@ static void check_reply(struct text reply) {
 //     R  the module's reply
 //     C  a call the module makes: the called module's name, a zero byte, the request
 //     A  the answer to that call
+//     P  a request the module posts, in the same two frames as a call; it gets no answer
 // The program started by hand is the hub. Every call comes to it, so there is one of
 // each module and one disk, as in the real system.
 struct other {
     char name[64];
     HANDLE to;
     HANDLE from;
+    bool busy; // it is in the middle of a request
 };
 static struct other others[32];
 static int other_count;
@@ -237,6 +269,18 @@ static bool frame_read(HANDLE from, char *kind, uint8_t **bytes, uint64_t *lengt
 enum { screen_wide = 1280, screen_high = 800 };
 
 static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to);
+
+static void post_add(struct text caller, struct text target, struct text request) {
+    struct posted *post = &posts[post_count < 256 ? post_count++ : 255];
+    memset(post, 0, sizeof *post);
+    memcpy(post->caller, caller.bytes, caller.length < 63 ? caller.length : 63);
+    memcpy(post->target, target.bytes, target.length < 63 ? target.length : 63);
+    post->request = malloc(request.length + 1);
+    post->length = request.length;
+    memcpy(post->request, request.bytes, request.length);
+}
+
+static void posts_deliver(void);
 
 // Returns the process of another module, starting it if it is not running yet.
 static struct other *other_for(struct text module) {
@@ -291,6 +335,27 @@ static struct other *other_for(struct text module) {
         answer(TEXT("MANAGER"), module, built(&request), dropped);
     }
     return other;
+}
+
+// Delivers each waiting post whose module is free. One for the module under test
+// waits until that module next asks for a request.
+static void posts_deliver(void) {
+    for (int index = 0; index < post_count; index++) {
+        struct posted post = posts[index];
+        struct text target = {(const uint8_t *)post.target, strlen(post.target)};
+        struct other *other = text_same(target, module_name) || serving ? NULL : other_for(target);
+        if (other == NULL || other->busy) {
+            continue;
+        }
+        memmove(&posts[index], &posts[index + 1], (size_t)(post_count - index - 1) * sizeof *posts);
+        post_count--;
+        index = -1; // delivering may add posts and deliver others: start again
+        uint8_t *dropped = malloc(region_bytes);
+        answer((struct text){(const uint8_t *)post.caller, strlen(post.caller)}, target,
+               (struct text){post.request, post.length}, dropped);
+        free(dropped);
+        free(post.request);
+    }
 }
 
 // The disk driver, as far as the storage engine can tell.
@@ -370,6 +435,7 @@ static uint64_t answer(struct text caller, struct text module, struct text reque
         return reply.length;
     }
     uint8_t stamped[200];
+    other->busy = true;
     frame_write(other->to, 'Q', (struct text){stamped, stamp(stamped, caller)}, request);
     for (;;) {
         char kind;
@@ -384,17 +450,28 @@ static uint64_t answer(struct text caller, struct text module, struct text reque
         if (kind == 'R') {
             memcpy(to, bytes, length);
             free(bytes);
+            other->busy = false;
+            posts_deliver();
             return length;
         }
-        // It called another module: the name came in this frame, the request in the next.
+        // It called another module, or posted to one: the name came in this frame, the
+        // request comes in the next.
+        char first_kind = kind;
         if (!frame_read(other->from, &kind, &called, &called_length)) {
             stop("a module's process has gone");
         }
-        uint8_t *answered = malloc(region_bytes);
         char name[64] = "";
         for (uint64_t at = 0; other->name[at] != 0; at++) {
             name[at] = (char)toupper(other->name[at]);
         }
+        if (first_kind == 'P') {
+            post_add((struct text){(const uint8_t *)name, strlen(name)},
+                     (struct text){bytes, length - 1}, (struct text){called, called_length});
+            free(called);
+            free(bytes);
+            continue;
+        }
+        uint8_t *answered = malloc(region_bytes);
         uint64_t answered_length = answer((struct text){(const uint8_t *)name, strlen(name)},
                                           (struct text){bytes, length - 1},
                                           (struct text){called, called_length}, answered);
@@ -432,13 +509,18 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
     case trap_call:
         return answer(module_name, (struct text){(const uint8_t *)first, second},
                       (struct text){(const uint8_t *)third, fourth}, (uint8_t *)reply_base);
-    case trap_post: {
-        uint8_t *dropped = malloc(region_bytes);
-        answer(module_name, (struct text){(const uint8_t *)first, second},
-               (struct text){(const uint8_t *)third, fourth}, dropped);
-        free(dropped);
+    case trap_post:
+        if (serving) {
+            frame_write(hub_out, 'P', (struct text){(const uint8_t *)first, second},
+                        (struct text){(const uint8_t *)"", 1});
+            frame_write(hub_out, 'c', (struct text){(const uint8_t *)third, fourth},
+                        (struct text){});
+        } else {
+            post_add(module_name, (struct text){(const uint8_t *)first, second},
+                     (struct text){(const uint8_t *)third, fourth});
+            posts_deliver();
+        }
         return 1;
-    }
     case trap_wait:
         return 0;
     }

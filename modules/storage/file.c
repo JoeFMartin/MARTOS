@@ -1,5 +1,6 @@
 #include "file.h"
 #include "blocks.h"
+#include "declared.h"
 
 // Numbers in blocks are stored lowest byte first.
 static uint64_t get(const uint8_t *block, uint64_t at, uint64_t bytes) {
@@ -29,9 +30,9 @@ constexpr uint32_t is_long = 1u << 31;
 constexpr uint64_t long_tail = 16;       // the run's first block and the record's length
 constexpr uint64_t longest_short = 1024; // a record over this gets a run of its own
 
-// A file grows by a slot when its entries fill this much of its slots' first blocks,
-// and shrinks by one when they fill less than a third of that.
-constexpr uint64_t fill_percent = 70;
+// A file grows by a slot when its entries fill more of its slots' first blocks than
+// the parameter FILL says, in hundredths, and shrinks by one when they fill less than
+// a third of that.
 
 // Where the entries of a slot are held while the slot is split or merged.
 static uint8_t moving[64 * block_bytes];
@@ -199,8 +200,8 @@ static enum outcome resize(uint64_t file) {
     }
     uint64_t slots = get(heading, heading_slots, 8);
     uint64_t filled = get(heading, heading_bytes, 8) * 100 / (slots * chain_room);
-    bool grow = filled > fill_percent && slots / table_slots < most_tables;
-    bool shrink = !grow && slots > 1 && filled < fill_percent / 3;
+    bool grow = filled > parameter_fill && slots / table_slots < most_tables;
+    bool shrink = !grow && slots > 1 && filled < parameter_fill / 3;
     if (!grow && !shrink) {
         return fine;
     }

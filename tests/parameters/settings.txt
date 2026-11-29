@@ -1,0 +1,26 @@
+# Settings are records: read by anyone, changed only from the system account, and
+# checked by the file's dictionary against each setting's own type and limits.
+= HOME
+> READ^PARAMETERS^READER.CONFIRMOVER
+< OK^1
+< READER.CONFIRMOVER^1^1^NUMBER^0^1000000^LIVE
+> WRITE^PARAMETERS
+> READER.CONFIRMOVER^5^1^NUMBER^0^1000000^LIVE
+< ERROR^Only the system account can change a setting.
+
+= SYSTEM
+> WRITE^PARAMETERS
+> READER.CONFIRMOVER^5^1^NUMBER^0^1000000^LIVE
+< OK
+> WRITE^PARAMETERS
+> READER.CONFIRMOVER^many^1^NUMBER^0^1000000^LIVE
+< ERROR^VALUE must be a number from 0 up to 1000000.
+> WRITE^PARAMETERS
+> STORAGE.FILL^99^70^NUMBER^10^95^LIVE
+< ERROR^VALUE must be a number from 10 up to 95.
+> READ^PARAMETERS^READER.CONFIRMOVER]STORAGE.FILL
+< OK^2]1
+< READER.CONFIRMOVER^5^1^NUMBER^0^1000000^LIVE
+< STORAGE.FILL^70^70^NUMBER^10^95^LIVE
+> DELETE^PARAMETERS^STORAGE.FILL
+< ERROR^A setting cannot be deleted, only changed.

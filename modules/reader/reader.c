@@ -412,8 +412,8 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         build_text(reply, TEXT(" produces nothing for THEN to pass on."));
         return false;
     }
-    // A verb that destroys is first asked what it would do. More than one record, or
-    // a whole file, needs the user's agreement.
+    // A verb that destroys is first asked what it would do. More records than the
+    // parameter CONFIRMOVER says, or a whole file, needs the user's agreement.
     bool checking = accepts(TEXT("DESTROYS"), false) && !confirmed;
     for (int pass = checking ? 0 : 1; pass < 2; pass++) {
         struct text why = {};
@@ -433,7 +433,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             reply_error(reply, ask.full ? TEXT("That is more than one request can hold.") : why);
             return false;
         }
-        if (pass == 0 && text_number(record_part(*status, 2, 0, 0)) > 1) {
+        if (pass == 0 && text_number(record_part(*status, 2, 0, 0)) > parameter_confirmover) {
             reply->length = 0;
             build_record(reply, TEXT("ASK"));
             build_field(reply, record_part(*status, 1, 0, 0));

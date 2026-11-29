@@ -24,7 +24,7 @@
 < OK^1 record set
 > LIST^DICT.ORDERS^^^FIELD
 < OK^
-< Name              Field  Type      Heading           Width
+< Name              Field  Type      Heading           Width  Rule      Least     Most
 < CUSTOMER              1
 < DATE                  2
 < QUANTITY              4  NUMBER

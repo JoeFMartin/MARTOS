@@ -62,6 +62,24 @@ uint64_t text_number(struct text text) {
     return number;
 }
 
+int64_t text_amount(struct text text) {
+    int64_t value = 0;
+    int64_t scale = 0;
+    bool negative = text.length > 0 && text.bytes[0] == '-';
+    for (uint64_t at = negative ? 1 : 0; at < text.length; at++) {
+        if (text.bytes[at] == '.' && scale == 0) {
+            scale = 1;
+        } else if (text.bytes[at] >= '0' && text.bytes[at] <= '9' && scale < amount_unit) {
+            value = value * 10 + text.bytes[at] - '0';
+            scale *= 10;
+        } else {
+            break;
+        }
+    }
+    value *= scale == 0 ? amount_unit : amount_unit / scale;
+    return negative ? -value : value;
+}
+
 struct text record_raw(struct text record) {
     uint64_t start = piece(record, field_mark, 0).length + 1;
     return start > record.length ? (struct text){}

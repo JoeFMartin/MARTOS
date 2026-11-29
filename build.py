@@ -125,11 +125,17 @@ def declare(source, folder):
     The header declares one function per operation, named do_ and the operation's name
     in small letters; a module that leaves one out does not link. It also declares each
     system record the module embeds, named after the file and record in small letters.
+
+    A parameter line is a name, NUMBER or TEXT, the least and most it may be (- for
+    none), its default, and live or load. Each becomes a variable, parameter_ and the
+    name in small letters, which module_setting changes after checking the value.
     Also returns the declaration's lines as (key, value) pairs."""
     pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
     name = next(value for key, value in pairs if key == "name")
     operations = [value.split()[0] for key, value in pairs if key == "operation"]
     embedded = [value.split() for key, value in pairs if key == "embed"]
+    parameters = [value.split() for key, value in pairs if key == "parameter"]
+    takes_settings = ["SETTINGS" in value.split()[1:] for key, value in pairs if key == "operation"]
 
     def text(value):
         return f'{{(const uint8_t *)"{value}", {len(value)}}}'
@@ -141,10 +147,56 @@ def declare(source, folder):
         '#include "declared.h"',
         f"const struct text module_name = {text(name)};",
         "const struct operation_entry module_operations[] = {",
-        *[f"    {{{text(o)}, {f}}}," for o, f in zip(operations, functions)],
+        *[
+            f"    {{{text(o)}, {f}, {str(s).lower()}}},"
+            for o, f, s in zip(operations, functions, takes_settings)
+        ],
         "};",
         f"const uint64_t module_operation_count = {len(operations)};",
     ]
+    setter = ["bool module_setting(struct text name, struct text value, bool keep) {"]
+    restore = ["void module_settings_restore(void) {"]
+    for parameter, kind, least, most, default, when in parameters:
+        variable = parameter.lower()
+        setter.append(f"    if (text_same(name, (struct text){text(parameter)})) {{")
+        if kind == "NUMBER":
+            header.append(f"extern uint64_t parameter_{variable};")
+            code.append(f"uint64_t parameter_{variable} = {default};")
+            code.append(f"static uint64_t kept_{variable} = {default};")
+            limits = [f"number < {least}" if least not in "-0" else "", f"number > {most}" if most != "-" else ""]
+            refuse = " || ".join(["value.length == 0", "value.bytes[0] < '0'", "value.bytes[0] > '9'", *filter(None, limits)])
+            setter += [
+                "        uint64_t number = text_number(value);",
+                f"        if ({refuse}) {{",
+                "            return false;",
+                "        }",
+                f"        parameter_{variable} = number;",
+                f"        kept_{variable} = keep ? number : kept_{variable};",
+            ]
+            restore.append(f"    parameter_{variable} = kept_{variable};")
+        else:
+            header.append(f"extern struct text parameter_{variable};")
+            code.append(f'static uint8_t bytes_{variable}[2][64] = {{"{default}", "{default}"}};')
+            code.append(f"struct text parameter_{variable} = {{bytes_{variable}[0], {len(default)}}};")
+            code.append(f"static uint64_t kept_{variable} = {len(default)};")
+            setter += [
+                "        if (value.length > 64) {",
+                "            return false;",
+                "        }",
+                f"        memcpy(bytes_{variable}[0], value.bytes, value.length);",
+                f"        parameter_{variable}.length = value.length;",
+                "        if (keep) {",
+                f"            memcpy(bytes_{variable}[1], value.bytes, value.length);",
+                f"            kept_{variable} = value.length;",
+                "        }",
+            ]
+            restore += [
+                f"    memcpy(bytes_{variable}[0], bytes_{variable}[1], kept_{variable});",
+                f"    parameter_{variable}.length = kept_{variable};",
+            ]
+        setter += ["        return true;", "    }"]
+    setter += ["    (void)name;", "    (void)value;", "    (void)keep;", "    return false;", "}"]
+    code += [*setter, *restore, "}"]
     for file, record in embedded:
         content = system_record(file, record)
         variable = f"{file}_{record}".lower()
@@ -187,7 +239,12 @@ def build_modules():
              said("drives"), str(built.stat().st_size)]
         )  # fmt: skip
         code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
-        modules[name] = (code, index)
+        # A parameter's record: its value, its default, its type, its limits, and LIVE or LOAD.
+        settings = [
+            "^".join([f"{name}.{setting}", default, default, kind, least.strip("-"), most.strip("-"), when.upper()])
+            for setting, kind, least, most, default, when in (v.split() for k, v in pairs if k == "parameter")
+        ]
+        modules[name] = (code, index, settings)
     return modules
 
 
@@ -246,9 +303,16 @@ def fill_storage(image, modules):
                 records = [f"> {line}" for line in text if line and not line.startswith("#")]
                 add_file(source.stem, text[0][2:].split(), records)
     lines.append("= SYSTEM")
-    add_file("MODULES", ["STRUCTURED", "ALL"], [f"> {index}" for code, index in modules.values()])
+    add_file("MODULES", ["STRUCTURED", "ALL"], [f"> {index}" for code, index, settings in modules.values()])
     add_file(
-        "CODE", ["RAW"], [test_line(">", name.encode() + FIELD + code) for name, (code, index) in modules.items()]
+        "CODE",
+        ["RAW"],
+        [test_line(">", name.encode() + FIELD + code) for name, (code, index, settings) in modules.items()],
+    )
+    add_file(
+        "PARAMETERS",
+        ["STRUCTURED", "ALL"],
+        [f"> {setting}" for code, index, settings in modules.values() for setting in settings],
     )
     script = BUILD / "fill.txt"
     script.write_text("\n".join(lines) + "\n")
@@ -422,7 +486,7 @@ def main():
     # a record of that file: the modules whose declarations say "startup: bundle".
     bundle = record_set(
         FIELD.join([b"MODULES", name.encode(), code])
-        for name, (code, index) in modules.items()
+        for name, (code, index, settings) in modules.items()
         if "^bundle^" in index
     )
     limine = ROOT / "boot" / "limine"

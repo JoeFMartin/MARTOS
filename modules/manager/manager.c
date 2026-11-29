@@ -155,6 +155,33 @@ static bool has_word(struct text list, struct text word) {
     return false;
 }
 
+// Gives a running module the values of its settings, from the system account's
+// PARAMETERS file, by the request SETTINGS every module understands. It is posted,
+// not called: the module may be busy with a request that needs the manager.
+static void settle(struct text name) {
+    static uint8_t settings_bytes[1 << 14];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct builder settings = {.bytes = settings_bytes, .capacity = sizeof settings_bytes};
+    struct text all = {};
+    struct text record = {};
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("PARAMETERS"));
+    if (send(TEXT("STORAGE"), &ask, &all).length > 0) {
+        return;
+    }
+    build_record(&settings, TEXT("SETTINGS"));
+    while (set_next(&all, &record)) {
+        struct text setting = record_part(record, 0, 0, 0);
+        if (setting.length > name.length + 1 && setting.bytes[name.length] == '.' &&
+            text_same((struct text){setting.bytes, name.length}, name)) {
+            build_record(&settings, (struct text){setting.bytes + name.length + 1,
+                                                  setting.length - name.length - 1});
+            build_field(&settings, record_part(record, 1, 0, 0));
+        }
+    }
+    module_post(name, built(&settings));
+}
+
 // Returns the module index's record of a module that is needed at start-up and
 // drives this kind of device, or nothing.
 static struct text disk_driver_of(struct text index, struct text kind) {
@@ -223,10 +250,20 @@ static struct text start_from_disk(void) {
         }
         why = load(name, &module);
         why = why.length > 0 ? why : start_module(name, module, (struct text){}, &answer);
+        if (why.length == 0) {
+            settle(name);
+        }
         if (why.length == 0 && begins) {
             ask.length = 0;
             build_record(&ask, TEXT("BEGIN"));
             why = send(name, &ask, &answer);
+        }
+    }
+    // Every module started before this one could read its settings gets them now.
+    for (uint64_t place = 0; why.length == 0 && place < running_count; place++) {
+        if (running[place][0] != 0 && !text_same(running_name(place), module_name) &&
+            !text_same(running_name(place), TEXT("TERMINAL"))) {
+            settle(running_name(place));
         }
     }
     return why;
@@ -292,5 +329,7 @@ void do_want(const struct request *request, struct builder *reply) {
     }
     if (why.length > 0) {
         reply_error(reply, why);
+        return;
     }
+    settle(name);
 }

@@ -35,6 +35,9 @@ struct text record_part(struct text record, uint64_t field, uint64_t value, uint
 
 // Records hold only text, so a number is its decimal digits.
 uint64_t text_number(struct text text);
+// A number that may have a sign and a fraction, in whole ten-thousandths.
+constexpr int64_t amount_unit = 10000;
+int64_t text_amount(struct text text);
 
 // Returns everything after a raw record's identifier.
 struct text record_raw(struct text record);

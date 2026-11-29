@@ -3,7 +3,12 @@
 # like any file: the field a name stands for (0 is the identifier), how its text is
 # read, and how it is shown.
 NAME^0^TEXT^Name^16
-FIELD^1^NUMBER^Field^5
+FIELD^1^NUMBER^Field^5^NUMBER^0
 TYPE^2^TEXT^Type^8
 HEADING^3^TEXT^Heading^16
-WIDTH^4^NUMBER^Width^5
+WIDTH^4^NUMBER^Width^5^NUMBER^0^200
+# A rule the storage engine holds every write to: NUMBER or DATE, and for a number the
+# least and most it may be. Each may be @ and a field number, to read it from the record.
+RULE^5^TEXT^Rule^8
+LEAST^6^TEXT^Least^8
+MOST^7^TEXT^Most^8

@@ -4,8 +4,15 @@ startup: yes
 priority: interactive
 drives: DISPLAY
 uses: STORAGE READ
+parameter: BACKGROUND TEXT - - 0C0F14 live
+parameter: TEXT TEXT - - D8DEE9 live
+parameter: HIGHLIGHT TEXT - - 5E81AC live
+parameter: ALERT TEXT - - BF616A live
+parameter: DIM TEXT - - 3B4252 live
+parameter: RESERVEDKEY TEXT - - ESCAPE live
 operation: DRIVE
 operation: OPEN
 operation: FRAME
 operation: CLOSE
 operation: KEY
+operation: SETTINGS

@@ -117,25 +117,7 @@ static bool meaning_of(struct text name, struct meaning *meaning) {
 }
 
 // Numbers are text. They are compared and added as whole ten-thousandths.
-constexpr int64_t unit = 10000;
-
-static int64_t number_of(struct text text) {
-    int64_t value = 0;
-    int64_t scale = 0;
-    bool negative = text.length > 0 && text.bytes[0] == '-';
-    for (uint64_t at = negative ? 1 : 0; at < text.length; at++) {
-        if (text.bytes[at] == '.' && scale == 0) {
-            scale = 1;
-        } else if (text.bytes[at] >= '0' && text.bytes[at] <= '9' && scale < unit) {
-            value = value * 10 + text.bytes[at] - '0';
-            scale *= 10;
-        } else {
-            break;
-        }
-    }
-    value *= scale == 0 ? unit : unit / scale;
-    return negative ? -value : value;
-}
+constexpr int64_t unit = amount_unit;
 
 static void build_amount(struct builder *builder, int64_t amount) {
     uint64_t whole = (uint64_t)(amount < 0 ? -amount : amount);
@@ -155,7 +137,7 @@ static void build_amount(struct builder *builder, int64_t amount) {
 // Compares two pieces of text as the name's type says: below 0, 0 or above 0.
 static int64_t compare(struct text one, struct text other, bool number) {
     if (number) {
-        return number_of(one) - number_of(other);
+        return text_amount(one) - text_amount(other);
     }
     for (uint64_t at = 0; at < one.length && at < other.length; at++) {
         if (one.bytes[at] != other.bytes[at]) {
@@ -528,7 +510,7 @@ void do_sum(const struct request *request, struct builder *reply) {
         for (uint64_t record = 0; record < chosen_count; record++) {
             struct text field = record_part(chosen[record], meaning.field, 0, 0);
             for (uint64_t value = 1; record_part(field, 0, value, 0).length > 0; value++) {
-                total += number_of(record_part(field, 0, value, 0));
+                total += text_amount(record_part(field, 0, value, 0));
             }
         }
         build_text(reply, index > 1 ? TEXT("  ") : (struct text){});
@@ -536,18 +518,12 @@ void do_sum(const struct request *request, struct builder *reply) {
     }
 }
 
-// CREATE: makes a file for each identifier of the records clause. The setting KIND
-// says what kind, STRUCTURED unless it is RAW.
+// CREATE: makes a file for each identifier of the records clause, of the kind the
+// parameter KIND says: STRUCTURED unless it is RAW.
 void do_create(const struct request *request, struct builder *reply) {
     struct text wanted = record_part(request->record, clause_records, 0, 0);
-    struct text settings = record_part(request->record, clause_settings, 0, 0);
-    struct text kind = {};
+    struct text kind = parameter_kind;
     uint64_t count = 0;
-    for (uint64_t index = 1; record_part(settings, 0, index, 0).length > 0; index++) {
-        if (text_same(record_part(settings, 0, index, 1), TEXT("KIND"))) {
-            kind = record_part(settings, 0, index, 2);
-        }
-    }
     for (; record_part(wanted, 0, count + 1, 0).length > 0; count++) {
         // A file's name is a word, and words are in capitals.
         static uint8_t capitals[64];

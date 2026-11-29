@@ -49,7 +49,12 @@ void module_wait(void);
 struct operation_entry {
     struct text name;
     operation *run;
+    bool settings; // it takes the settings clause: parameter values for one run
 };
+// Sets one of the module's parameters, if it has that parameter and the value is
+// allowed; for good, or until module_settings_restore puts the kept values back.
+bool module_setting(struct text name, struct text value, bool keep);
+void module_settings_restore(void);
 extern const struct text module_name;
 extern const struct operation_entry module_operations[];
 extern const uint64_t module_operation_count;

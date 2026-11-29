@@ -58,6 +58,12 @@ against. The boot loader is in the repository.
   names. What an operation accepts is the words after its name in the declaration:
   the clauses it takes, with `!` on those it needs, and `TAKES`, `GIVES`, `SHOWS`,
   `DESTROYS` and `TYPED`.
+- **A parameter** is a line of a module's declaration: its name, NUMBER or TEXT, its
+  least and most, its default, and `live` or `load`. The build makes it a variable in
+  the module (`parameter_<name>`) and a record in the system account's PARAMETERS
+  file. Changing the record's value is the change: the storage engine checks it
+  against the dictionary's rule, and the PARAMETERS module tells the running module.
+  A sentence can also set one for a single run with USING.
 - **A dictionary** of a file `X` is the file `DICT.X`, looked for in the file's own
   account and then in the system account. The QUERY module reads names through it.
 - **The disk** has a GPT partition table with two partitions: the boot partition the
@@ -83,7 +89,8 @@ The storage engine keeps files of records in the disk's storage area: blocks wit
 check values, a journal so that a request happens completely or not at all, a map of
 free blocks, files that grow and shrink by growing hashing, long records in runs of
 blocks of their own, and a version on every record so that a write based on a stale
-read is refused. Each account has its own files.
+read is refused. Each account has its own files, and can let others read one. A write
+that breaks a rule of the file's dictionary (a number, a date, a range) is refused.
 
 The core's clock ticks 100 times a second and shares the processor by priority level.
 On success the screen stays blank and the core writes "MartinOS started" to the
@@ -107,7 +114,8 @@ asks for a missing part; and has destroying more than one record confirmed. The 
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
-Not there yet, in the order planned: the pointer and moving and resizing windows,
-events and parameters, accounts and ENTER, the rest of the
-storage engine (undo, indexes, dictionary rules, delayed writing), moving memory to
+Not there yet, in the order planned: events and critical alerts, the system files
+the manager serves (tasks, devices), accounts and ENTER, the pointer and moving and
+resizing windows, the rest of the storage engine (undo, indexes, delayed writing),
+parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

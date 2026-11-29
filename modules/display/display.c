@@ -12,15 +12,28 @@ static uint32_t *const screen = (uint32_t *)device_base;
 static uint32_t *picture;
 static int64_t width, height, row_pixels;
 
-// How things look. These will be parameters (spec section 7, "Appearance").
-constexpr uint32_t background = 0x0c0f14;
-constexpr uint32_t text_colour = 0xd8dee9;
-constexpr uint32_t highlight = 0x5e81ac;
-constexpr uint32_t alert = 0xbf616a;
-constexpr uint32_t dimmed = 0x3b4252;
+// How things look (spec section 7, "Appearance"). The colours are parameters, each
+// six hexadecimal digits: red, green, blue. They are read into these when they change.
+static uint32_t background, text_colour, highlight, alert, dimmed;
 constexpr int64_t scale = 2;  // screen pixels to one pixel of the font
 constexpr int64_t strip = 22; // the height of a window's strip
-static const struct text reserved_key = {(const uint8_t *)"ESCAPE", 6};
+
+static uint32_t shade(struct text digits) {
+    uint32_t colour = 0;
+    for (uint64_t at = 0; at < digits.length; at++) {
+        uint8_t digit = digits.bytes[at];
+        colour = colour << 4 | (digit <= '9' ? digit - '0' : (digit | 0x20) - 'a' + 10) % 16;
+    }
+    return colour;
+}
+
+static void take_colours(void) {
+    background = shade(parameter_background);
+    text_colour = shade(parameter_text);
+    highlight = shade(parameter_highlight);
+    alert = shade(parameter_alert);
+    dimmed = shade(parameter_dim);
+}
 
 // The font: glyph width and height, then for each character its code point as four
 // bytes and its rows, a byte each (see system/SYSTEM/FONTS).
@@ -129,7 +142,6 @@ static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
 // A colour in an instruction is one of the appearance's names, or six hexadecimal
 // digits: red, green, blue.
 static uint32_t colour_of(struct text text) {
-    uint32_t colour = 0;
     if (text_same(text, TEXT("BACKGROUND"))) {
         return background;
     }
@@ -142,14 +154,7 @@ static uint32_t colour_of(struct text text) {
     if (text_same(text, TEXT("DIM"))) {
         return dimmed;
     }
-    if (text.length != 6) {
-        return text_colour;
-    }
-    for (uint64_t at = 0; at < 6; at++) {
-        uint8_t digit = text.bytes[at];
-        colour = colour << 4 | (digit <= '9' ? digit - '0' : (digit | 0x20) - 'a' + 10) % 16;
-    }
-    return colour;
+    return text.length == 6 ? shade(text) : text_colour;
 }
 
 static int64_t number(struct text record, uint64_t field) {
@@ -267,6 +272,7 @@ void do_drive(const struct request *request, struct builder *reply) {
     }
     uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
     picture = (uint32_t *)at;
+    take_colours();
     show();
 }
 
@@ -379,7 +385,7 @@ void do_key(const struct request *request, struct builder *reply) {
     uint8_t bytes[128];
     struct builder key = {.bytes = bytes, .capacity = sizeof bytes};
     (void)reply;
-    if (text_same(record_part(request->record, 2, 0, 0), reserved_key)) {
+    if (text_same(record_part(request->record, 2, 0, 0), parameter_reservedkey)) {
         focus = terminal;
         show();
     } else if (focus != nullptr) {
@@ -390,4 +396,12 @@ void do_key(const struct request *request, struct builder *reply) {
         build_number(&key, field_mark, focus->number);
         module_post((struct text){focus->owner, focus->owner_length}, built(&key));
     }
+}
+
+// SETTINGS: a parameter has changed, so the screen is put together again.
+void do_settings(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    take_colours();
+    show();
 }

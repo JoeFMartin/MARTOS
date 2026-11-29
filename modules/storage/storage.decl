@@ -2,6 +2,7 @@ name: STORAGE
 job: Keeps files of records on disk.
 startup: bundle
 uses: NVME SIZE READ WRITE
+parameter: FILL NUMBER 10 95 70 live
 operation: PREPARE
 operation: CREATE
 operation: DROP

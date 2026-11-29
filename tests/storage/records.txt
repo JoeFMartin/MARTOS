@@ -100,6 +100,39 @@
 < OK^1
 < 1^mine
 
+# A dictionary's rules are held to on every write.
+> CREATE^STOCK^STRUCTURED
+< OK
+> CREATE^DICT.STOCK^STRUCTURED
+< OK
+> WRITE^DICT.STOCK
+> COUNT^1^NUMBER^Count^6^NUMBER^0^500
+> ARRIVED^2^DATE^Arrived^10^DATE
+> LIMIT^3^NUMBER^Limit^6^NUMBER
+> AMOUNT^4^NUMBER^Amount^6^NUMBER^0^@3
+< OK
+> WRITE^STOCK
+> BOLT^120^2024-03-05^50^49.5
+< OK
+> WRITE^STOCK
+> NUT^501
+< ERROR^COUNT must be a number from 0 up to 500.
+> WRITE^STOCK
+> NUT^12 or so
+< ERROR^COUNT must be a number from 0 up to 500.
+> WRITE^STOCK
+> NUT^12^5 March
+< ERROR^ARRIVED must be a date, like 2024-03-05.
+> WRITE^STOCK
+> NUT^12^2024-03-05^50^50.5
+< ERROR^AMOUNT must be a number from 0 up to 50.
+> WRITE^STOCK
+> WASHER^7
+> NUT^-1
+< ERROR^COUNT must be a number from 0 up to 500.
+> READ^STOCK^WASHER]NUT]BOLT
+< OK^1
+< BOLT^120^2024-03-05^50^49.5
 # A record too long for a slot goes to blocks of its own.
 > CREATE^PICTURES^RAW
 < OK
