@@ -1,1 +1,10 @@
 MartinOS started
+type create notes
+type set dict.notes text field to 1
+type set notes 1 text to Hello
+type SET NOTES 2 TEXT TO "typed in QEMU"
+= HOME
+> READ^NOTES^1]2
+< OK^1]1
+< 1^Hello
+< 2^typed in QEMU

@@ -1,0 +1,9 @@
+name: USB
+job: Finds the devices on a USB bus and says what each one is.
+startup: yes
+priority: interactive
+drives: USBBUS
+uses: XHCI PORTS ATTACH CONTROL ENDPOINT LISTEN
+operation: DRIVE
+operation: CONTROL
+operation: LISTEN

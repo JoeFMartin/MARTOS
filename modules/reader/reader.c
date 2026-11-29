@@ -322,6 +322,12 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         build_record(&clauses[clause_file], *file);
     }
     struct text names = names_among(*file, at, end);
+    // The records of a vocabulary or a dictionary are words, and words are kept in
+    // capitals, so that they match however they are typed.
+    struct text file_name = record_part(*file, 0, 1, 0);
+    bool of_words =
+        text_same(file_name, TEXT("VOCABULARY")) ||
+        (file_name.length > 5 && text_same((struct text){file_name.bytes, 5}, TEXT("DICT.")));
     for (; at < end; at++) {
         const struct word *word = &words[at];
         struct text role = role_of(word);
@@ -370,7 +376,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         } else if (set_find(names, word->capitals).length > 0) {
             add_value(&clauses[clause_names], word->capitals);
         } else {
-            add_value(&clauses[clause_records], word->typed);
+            add_value(&clauses[clause_records], of_words ? word->capitals : word->typed);
         }
     }
     // Every clause given must be one the verb takes, and every one it needs must be given.

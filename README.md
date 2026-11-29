@@ -13,10 +13,11 @@ this repository follows it.
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
 after `py run.py` is passed on to QEMU, for example `py run.py -display none`.
-`tests/system.txt` lists the lines the whole-system test waits for. Every other test
-is a file in `tests/<module>/`: requests for that one module and the replies expected,
-run on this computer with a stand-in for the core (`tools/standin.c` explains the
-format).
+Every test but one is a file in `tests/<module>/`: requests for that one module and
+the replies expected, run on this computer with a stand-in for the core
+(`tools/standin.c` explains the format). `tests/system.txt` is the whole-system test:
+the lines the serial port must say, sentences to type at the terminal through QEMU's
+USB keyboard, and then what the storage engine must find on the disk afterwards.
 
 Needed on the development computer: Python 3, LLVM (Clang and LLD), QEMU, which
 brings its own UEFI firmware, and the Windows SDK, which the module tests are built
@@ -91,9 +92,13 @@ serial port.
 With storage running, the manager starts the modules the module index marks as
 needed at start-up, reading their built code from the disk: the display module, which
 takes the screen over from the text-only one, and the terminal, which opens its
-window. So the system now boots to its one input line. Any other module is started
-the first time something calls it. Keys reach the terminal as posted messages by way
-of the display module, but no keyboard driver exists yet to send them.
+window. So the system boots to its one input line. Any other module is started the
+first time something calls it.
+
+Typing works: the xHCI driver runs the USB controller, the USB layer finds and
+describes the devices on it, and the keyboard driver turns a keyboard's reports into
+key records, which reach the terminal as posted messages by way of the display module.
+A device's signal reaches its driver as a message when the driver is idle.
 
 The command language works (`tests/reader/sentences.txt` shows it, and
 `tests/terminal/typing.txt` types at the terminal): the reader understands sentences with
@@ -102,7 +107,7 @@ asks for a missing part; and has destroying more than one record confirmed. The 
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
-Not there yet, in the order planned: USB input (keyboard and pointer), moving and
-resizing windows, events and parameters, accounts and ENTER, the rest of the
+Not there yet, in the order planned: the pointer and moving and resizing windows,
+events and parameters, accounts and ENTER, the rest of the
 storage engine (undo, indexes, dictionary rules, delayed writing), moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

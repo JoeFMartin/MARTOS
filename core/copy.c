@@ -443,7 +443,7 @@ static void core_operation(struct copy *caller, struct span request) {
     answer(caller, (struct span){0, (uint64_t)reply_bytes, reply.length});
 }
 
-static void receive(struct copy *copy);
+static void offer(struct copy *copy);
 
 // Lines a calling copy up at the copy it called.
 static void line_up(struct copy *caller, struct copy *target) {
@@ -539,18 +539,16 @@ static void post(struct copy *sender) {
     target->post_count++;
     trap_result(&sender->context, 1);
     if (target->state == receiving) {
-        receive(target);
+        offer(target);
     }
 }
 
 // Gives a receiving copy the next thing waiting for it: a request from the core
-// itself, a posted message, or the request of the first copy in line.
-static void receive(struct copy *copy) {
-    if (copy->serving != nullptr && copy->serving != &the_core) {
-        answer_error(copy->serving, TEXT("The module gave no reply."));
-    }
-    copy->serving = nullptr;
-    copy->state = receiving;
+// itself, its device's signal (the request SIGNAL), a posted message, or the request
+// of the first copy in line.
+static void offer(struct copy *copy) {
+    static uint8_t signal_bytes[16];
+    struct builder signal = {.bytes = signal_bytes, .capacity = sizeof signal_bytes};
     if (copy->from_core[0].length > 0) {
         const struct span request[2] = {
             {0, (uint64_t)copy->from_core[0].bytes, copy->from_core[0].length},
@@ -564,6 +562,14 @@ static void receive(struct copy *copy) {
     if (copy == manager) {
         want();
     }
+    if (copy->state == receiving && copy->signalled) {
+        struct name account = {};
+        name_set(&account, system_account);
+        build_record(&signal, TEXT("SIGNAL"));
+        struct span request = {0, (uint64_t)signal_bytes, signal.length};
+        hand_over(copy, nullptr, &account, TEXT("CORE"), &request, 1);
+        copy->signalled = false;
+    }
     if (copy->state == receiving && copy->posts != 0) {
         uint64_t page = copy->posts;
         const struct post *post = memory_at(page);
@@ -574,6 +580,15 @@ static void receive(struct copy *copy) {
         page_give(page);
     }
     take(copy);
+}
+
+static void receive(struct copy *copy) {
+    if (copy->serving != nullptr && copy->serving != &the_core) {
+        answer_error(copy->serving, TEXT("The module gave no reply."));
+    }
+    copy->serving = nullptr;
+    copy->state = receiving;
+    offer(copy);
 }
 
 static void reply(struct copy *copy) {
@@ -692,9 +707,13 @@ void copy_signal(struct context *live, uint64_t line) {
     }
     copy->signalled = true;
     if (copy->state == waiting) {
-        // Its device is waiting on it, so it runs at once.
         copy->signalled = false;
         copy->state = ready;
+    } else if (copy->state == receiving) {
+        offer(copy);
+    }
+    if (copy->state == ready && current != copy) {
+        // Its device is waiting on it, so it runs at once.
         if (current != nullptr) {
             current->context = *live;
         }

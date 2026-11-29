@@ -155,10 +155,24 @@ static bool has_word(struct text list, struct text word) {
     return false;
 }
 
+// Returns the module index's record of a module that is needed at start-up and
+// drives this kind of device, or nothing.
+static struct text disk_driver_of(struct text index, struct text kind) {
+    struct text entry = {};
+    while (set_next(&index, &entry)) {
+        if (text_same(record_part(entry, 3, 0, 0), TEXT("yes")) &&
+            has_word(record_part(entry, 6, 0, 0), kind)) {
+            return entry;
+        }
+    }
+    return (struct text){};
+}
+
 // With storage running, starts the modules the module index marks as needed at
-// start-up (spec section 8, "Startup order"): first those that drive a device, which
-// take it over from the bundle's driver, then the rest, each of which is told to BEGIN
-// if it has such an operation.
+// start-up (spec section 8, "Startup order"). First those that drive devices: each
+// device one of them drives is given to it, taken from the bundle's driver if it had
+// one, and the devices found through it get the same treatment in their turn. Then
+// the rest, each of which is told to BEGIN if it has such an operation.
 static struct text start_from_disk(void) {
     static uint8_t index_bytes[1 << 16];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -174,51 +188,45 @@ static struct text start_from_disk(void) {
     }
     memcpy(index_bytes, index.bytes, index.length);
     index.bytes = index_bytes;
-    for (int pass = 0; pass < 2; pass++) {
-        for (struct text rest = index; why.length == 0 && set_next(&rest, &entry);) {
-            struct text name = record_part(entry, 0, 0, 0);
-            struct text drives = record_part(entry, 6, 0, 0);
-            if (!text_same(record_part(entry, 3, 0, 0), TEXT("yes")) || is_running(name) ||
-                (drives.length > 0) != (pass == 0)) {
-                continue;
+    for (uint64_t at = 0; why.length == 0 && at < devices.length;) {
+        struct text left = {devices.bytes + at, devices.length - at};
+        struct text device = {};
+        struct text old_name = {};
+        set_next(&left, &device);
+        at = devices.length - left.length;
+        entry = disk_driver_of(index, record_part(device, 1, 0, 0));
+        if (entry.length == 0) {
+            continue;
+        }
+        driver_of(record_part(device, 1, 0, 0), &old_name);
+        for (uint64_t place = 0; place < running_count; place++) {
+            if (old_name.length > 0 && text_same(running_name(place), old_name)) {
+                ask.length = 0;
+                build_record(&ask, TEXT("STOP"));
+                build_field(&ask, old_name);
+                send(TEXT("CORE"), &ask, &answer);
+                running[place][0] = 0;
             }
-            if (pass == 1) {
-                why = load(name, &module);
-                why = why.length > 0 ? why : start_module(name, module, (struct text){}, &answer);
-                bool begins = false;
-                for (uint64_t value = 1; record_part(entry, 2, value, 0).length > 0; value++) {
-                    begins = begins || text_same(record_part(entry, 2, value, 1), TEXT("BEGIN"));
-                }
-                if (why.length == 0 && begins) {
-                    ask.length = 0;
-                    build_record(&ask, TEXT("BEGIN"));
-                    why = send(name, &ask, &answer);
-                }
-                continue;
-            }
-            // Each device of a kind this module drives changes hands.
-            for (uint64_t at = 0; why.length == 0 && at < devices.length;) {
-                struct text left = {devices.bytes + at, devices.length - at};
-                struct text device = {};
-                struct text old_name = {};
-                set_next(&left, &device);
-                at = devices.length - left.length;
-                if (!has_word(drives, record_part(device, 1, 0, 0))) {
-                    continue;
-                }
-                driver_of(record_part(device, 1, 0, 0), &old_name);
-                for (uint64_t running_index = 0; running_index < running_count; running_index++) {
-                    if (old_name.length > 0 && text_same(running_name(running_index), old_name)) {
-                        ask.length = 0;
-                        build_record(&ask, TEXT("STOP"));
-                        build_field(&ask, old_name);
-                        send(TEXT("CORE"), &ask, &answer);
-                        running[running_index][0] = 0;
-                    }
-                }
-                why = load(name, &module);
-                why = why.length > 0 ? why : give(device, name, module);
-            }
+        }
+        why = load(record_part(entry, 0, 0, 0), &module);
+        why = why.length > 0 ? why : give(device, record_part(entry, 0, 0, 0), module);
+    }
+    for (struct text rest = index; why.length == 0 && set_next(&rest, &entry);) {
+        struct text name = record_part(entry, 0, 0, 0);
+        bool begins = false;
+        if (!text_same(record_part(entry, 3, 0, 0), TEXT("yes")) || is_running(name) ||
+            record_part(entry, 6, 0, 0).length > 0) {
+            continue;
+        }
+        for (uint64_t value = 1; record_part(entry, 2, value, 0).length > 0; value++) {
+            begins = begins || text_same(record_part(entry, 2, value, 1), TEXT("BEGIN"));
+        }
+        why = load(name, &module);
+        why = why.length > 0 ? why : start_module(name, module, (struct text){}, &answer);
+        if (why.length == 0 && begins) {
+            ask.length = 0;
+            build_record(&ask, TEXT("BEGIN"));
+            why = send(name, &ask, &answer);
         }
     }
     return why;

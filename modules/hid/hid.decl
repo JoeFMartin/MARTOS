@@ -1,0 +1,9 @@
+name: HID
+job: Turns what a USB keyboard sends into key records for the display module.
+startup: yes
+priority: interactive
+drives: USB.030101
+uses: USB CONTROL LISTEN
+uses: DISPLAY KEY
+operation: DRIVE
+operation: INPUT

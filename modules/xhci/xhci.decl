@@ -1,0 +1,13 @@
+name: XHCI
+job: Drives a USB controller of the xHCI kind: carries transfers to and from the devices on it.
+startup: yes
+priority: interactive
+drives: PCI.0C0330
+uses: CORE MEMORY
+operation: DRIVE
+operation: PORTS
+operation: ATTACH
+operation: CONTROL
+operation: ENDPOINT
+operation: LISTEN
+operation: SIGNAL

@@ -5,7 +5,7 @@
 < OK^1 file created
 > SENTENCE^SET DICT.ORDERS CUSTOMER FIELD TO 1
 < OK^1 record set
-> SENTENCE^SET DICT.ORDERS DATE FIELD TO 2
+> SENTENCE^set dict.orders date field to 2
 < OK^1 record set
 > SENTENCE^SET DICT.ORDERS QUANTITY FIELD TO 4
 < OK^1 record set
