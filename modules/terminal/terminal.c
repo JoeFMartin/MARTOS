@@ -1,0 +1,212 @@
+// The terminal (spec section 7, "The terminal"): one input line, with the replies
+// above it. It draws through the display module like any program, and gives each
+// sentence typed to the shared reader.
+#include "declared.h"
+
+// The lines shown above the input line, oldest first, in a ring.
+constexpr uint64_t most_lines = 512;
+constexpr uint64_t line_room = 256;
+enum tone { plain, typed, wrong };
+static struct {
+    uint8_t bytes[line_room];
+    uint64_t length;
+    enum tone tone;
+} lines[most_lines];
+static uint64_t line_count; // how many lines have ever been added
+
+static uint8_t input[1024];
+static uint64_t input_length;
+
+// A question the reader asked. The next line typed answers it: it is put after what
+// is held here and the whole read again; or, if the question was whether to go ahead,
+// a yes sends what is held here again as confirmed.
+static uint8_t held[2048];
+static uint64_t held_length;
+static bool asked;
+static bool confirming;
+
+// Earlier sentences, to bring back with the up and down keys.
+constexpr uint64_t most_earlier = 64;
+static uint8_t earlier[most_earlier][sizeof input];
+static uint64_t earlier_lengths[most_earlier];
+static uint64_t earlier_count;
+static uint64_t recalled; // how far back the line now shown is; 0 is the line being typed
+
+// The window, as the display module made it.
+static uint64_t window, wide, high, cell_wide, cell_high;
+constexpr uint64_t margin = 8;
+constexpr uint64_t kept_lines = 2; // the input line and the line above it, for alerts
+
+static uint8_t request_bytes[1 << 18];
+
+// Adds a line above the input line, wrapped to the window's width.
+static void say(struct text text, enum tone tone) {
+    uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * margin) / cell_wide;
+    columns = columns < line_room ? columns : line_room;
+    do {
+        uint64_t part = text.length < columns ? text.length : columns;
+        uint64_t place = line_count++ % most_lines;
+        memcpy(lines[place].bytes, text.bytes, part);
+        lines[place].length = part;
+        lines[place].tone = tone;
+        text.bytes += part;
+        text.length -= part;
+    } while (text.length > 0);
+}
+
+static void build_text_at(struct builder *frame, uint64_t column, uint64_t row, struct text colour,
+                          struct text text) {
+    build_record(frame, TEXT("TEXT"));
+    build_number(frame, field_mark, margin + column * cell_wide);
+    build_number(frame, field_mark, margin + row * cell_high);
+    build_field(frame, colour);
+    build_field(frame, text);
+}
+
+// Sends the display module everything the terminal shows.
+static void draw(void) {
+    static const struct text colours[] = {
+        [plain] = {(const uint8_t *)"TEXT", 4},
+        [typed] = {(const uint8_t *)"HIGHLIGHT", 9},
+        [wrong] = {(const uint8_t *)"ALERT", 5},
+    };
+    struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    uint64_t rows = cell_high == 0 ? 0 : (high - 2 * margin) / cell_high;
+    if (rows <= kept_lines) {
+        return;
+    }
+    uint64_t shown = rows - kept_lines;
+    shown = shown < line_count ? shown : line_count;
+    shown = shown < most_lines ? shown : most_lines;
+    build_record(&frame, TEXT("FRAME"));
+    build_number(&frame, field_mark, window);
+    for (uint64_t row = 0; row < shown; row++) {
+        uint64_t place = (line_count - shown + row) % most_lines;
+        // Lines sit just above the kept lines, so a short history starts low on the screen.
+        build_text_at(&frame, 0, rows - kept_lines - shown + row, colours[lines[place].tone],
+                      (struct text){lines[place].bytes, lines[place].length});
+    }
+    build_text_at(&frame, 0, rows - 1, colours[typed], asked ? TEXT("?") : TEXT(">"));
+    build_text_at(&frame, 2, rows - 1, colours[plain], (struct text){input, input_length});
+    build_record(&frame, TEXT("RECT"));
+    build_number(&frame, field_mark, margin + (2 + input_length) * cell_wide);
+    build_number(&frame, field_mark, margin + (rows - 1) * cell_high);
+    build_number(&frame, field_mark, cell_wide);
+    build_number(&frame, field_mark, cell_high);
+    build_field(&frame, colours[plain]);
+    module_call(TEXT("DISPLAY"), built(&frame));
+}
+
+// Gives a line to the shared reader and shows what comes back.
+static void read(struct text line, bool confirmed) {
+    static uint8_t bytes[sizeof held + sizeof input + 64];
+    struct builder sentence = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text status = {};
+    struct text record = {};
+    build_record(&sentence, TEXT("SENTENCE"));
+    build_field(&sentence, line);
+    build_field(&sentence, confirmed ? TEXT("CONFIRMED") : (struct text){});
+    struct text reply = module_call(TEXT("READER"), built(&sentence));
+    set_next(&reply, &status);
+    struct text kind = record_part(status, 0, 0, 0);
+    struct text message = record_part(status, 1, 0, 0);
+    asked = text_same(kind, TEXT("ASK"));
+    if (asked) {
+        struct text to_hold = record_part(status, 2, 0, 0);
+        held_length = to_hold.length < sizeof held ? to_hold.length : 0;
+        memcpy(held, to_hold.bytes, held_length);
+        confirming = text_same(record_part(status, 3, 0, 0), TEXT("CONFIRM"));
+    }
+    if (message.length > 0) {
+        say(message, text_same(kind, TEXT("ERROR")) ? wrong : plain);
+    }
+    while (set_next(&reply, &record)) {
+        say(record, plain);
+    }
+}
+
+// The line typed is complete: show it, and act on it.
+static void enter(void) {
+    static uint8_t bytes[sizeof held + sizeof input];
+    struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text typed_line = {input, input_length};
+    bool was_asked = asked;
+    build_record(&line, asked ? TEXT("? ") : TEXT("> "));
+    build_text(&line, typed_line);
+    say((struct text){line.bytes + 4, line.length - 4}, typed);
+    asked = false;
+    if (was_asked && confirming) {
+        bool yes = input_length > 0 && (input[0] == 'y' || input[0] == 'Y');
+        if (yes) {
+            read((struct text){held, held_length}, true);
+        } else {
+            say(TEXT("Nothing was done."), plain);
+        }
+    } else if (was_asked) {
+        line.length = 0;
+        build_record(&line, (struct text){held, held_length});
+        build_text(&line, typed_line);
+        read((struct text){line.bytes + 4, line.length - 4}, false);
+    } else if (input_length > 0) {
+        memcpy(earlier[earlier_count % most_earlier], input, input_length);
+        earlier_lengths[earlier_count++ % most_earlier] = input_length;
+        read(typed_line, false);
+    }
+    input_length = 0;
+    recalled = 0;
+}
+
+// BEGIN: the manager's request once the terminal is running. Opens its window, which
+// the display module makes the whole screen.
+void do_begin(const struct request *request, struct builder *reply) {
+    struct builder open = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text why = {};
+    (void)request;
+    build_record(&open, TEXT("OPEN"));
+    build_field(&open, TEXT("Terminal"));
+    build_field(&open, (struct text){});
+    build_field(&open, (struct text){});
+    build_number(&open, field_mark, kept_lines);
+    struct text answer = module_call(TEXT("DISPLAY"), built(&open));
+    if (reply_failed(&answer, &why)) {
+        reply_error(reply, why);
+        return;
+    }
+    struct text made = set_find(answer, TEXT("WINDOW"));
+    window = text_number(record_part(made, 1, 0, 0));
+    wide = text_number(record_part(made, 2, 0, 0));
+    high = text_number(record_part(made, 3, 0, 0));
+    cell_wide = text_number(record_part(made, 4, 0, 0));
+    cell_high = text_number(record_part(made, 5, 0, 0));
+    draw();
+}
+
+// KEY: a key, passed on by the display module. Field 1 is DOWN or UP, field 2 the
+// key's name and field 3 the character it makes, if any.
+void do_key(const struct request *request, struct builder *reply) {
+    struct text key = record_part(request->record, 2, 0, 0);
+    struct text character = record_part(request->record, 3, 0, 0);
+    (void)reply;
+    if (!text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"))) {
+        return;
+    }
+    if (text_same(key, TEXT("ENTER"))) {
+        enter();
+    } else if (text_same(key, TEXT("BACKSPACE"))) {
+        // Take off one whole character: its last byte and any that continue it.
+        while (input_length > 0 && (input[--input_length] & 0xc0) == 0x80) {
+        }
+    } else if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {
+        bool up = text_same(key, TEXT("UP"));
+        uint64_t most = earlier_count < most_earlier ? earlier_count : most_earlier;
+        recalled =
+            up ? (recalled < most ? recalled + 1 : recalled) : (recalled > 0 ? recalled - 1 : 0);
+        input_length =
+            recalled == 0 ? 0 : earlier_lengths[(earlier_count - recalled) % most_earlier];
+        memcpy(input, earlier[(earlier_count - recalled) % most_earlier], input_length);
+    } else if (character.length > 0 && input_length + character.length <= sizeof input) {
+        memcpy(input + input_length, character.bytes, character.length);
+        input_length += character.length;
+    }
+    draw();
+}

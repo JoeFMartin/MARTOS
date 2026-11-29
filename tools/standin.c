@@ -17,7 +17,9 @@
 // The module's calls to other modules are answered here: CORE gives memory, and NVME
 // is the disk image, in blocks of 512 bytes. Any other module is started as a process
 // of its own from the program beside this one that bears its name, and stays until
-// the test ends.
+// the test ends. A module that drives the display gets a screen of 1280 by 800 pixels
+// at device_base; when the environment names a file in MARTINOS_SCREEN, the display
+// module's screen is written there at the end, as a PPM picture.
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,7 +28,7 @@
 #undef TEXT // Windows has a TEXT of its own; the one meant here is the runtime library's
 
 #include "abi.h"
-#include "record.h"
+#include "module.h"
 
 uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_t third,
                    uint64_t fourth);
@@ -110,6 +112,14 @@ static void show(const char *label, struct text set) {
     }
 }
 
+// Writes the record that leads every request: the account, and the module that asks.
+static uint64_t stamp(uint8_t *to, struct text module) {
+    struct builder builder = {.bytes = to, .capacity = 200};
+    build_record(&builder, (struct text){(const uint8_t *)account, strlen(account)});
+    build_field(&builder, module);
+    return builder.length;
+}
+
 // Reads the next request into the inbox and the reply expected into expected. A
 // request is its lines starting with >, then the lines starting with <.
 static uint64_t next_request(void) {
@@ -133,8 +143,10 @@ static uint64_t next_request(void) {
             break;
         }
         if (line[0] == '>' && phase != in_reply) {
-            length = add_record(inbox, phase == before ? add_record(inbox, 0, account) : length,
-                                line + 2);
+            if (phase == before) {
+                length = stamp(inbox, TEXT("TEST"));
+            }
+            length = add_record(inbox, length, line + 2);
             phase = in_request;
         } else if (line[0] == '<' && phase != before) {
             expected_length = add_record(expected, expected_length, line + 2);
@@ -222,6 +234,10 @@ static bool frame_read(HANDLE from, char *kind, uint8_t **bytes, uint64_t *lengt
     return *bytes != NULL && read_all(from, *bytes, *length);
 }
 
+enum { screen_wide = 1280, screen_high = 800 };
+
+static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to);
+
 // Returns the process of another module, starting it if it is not running yet.
 static struct other *other_for(struct text module) {
     char name[64] = "";
@@ -258,6 +274,22 @@ static struct other *other_for(struct text module) {
     CloseHandle(its_out);
     strcpy(other->name, name);
     other_count++;
+    if (strcmp(name, "display") == 0) {
+        // Play the manager's part: tell it to drive the screen.
+        static uint8_t drive[300];
+        static uint8_t dropped[300];
+        struct builder request = {.bytes = drive, .capacity = sizeof drive};
+        build_record(&request, TEXT("DRIVE"));
+        build_number(&request, field_mark, device_base);
+        build_record(&request, TEXT("DISPLAY"));
+        build_field(&request, TEXT("DISPLAY"));
+        build_text(&request, TEXT("\xfe\xfe\xfe\xfe"));
+        build_number(&request, 0, screen_wide);
+        build_number(&request, value_mark, screen_high);
+        build_number(&request, value_mark, screen_wide * 4);
+        build_number(&request, value_mark, 4);
+        answer(TEXT("MANAGER"), module, built(&request), dropped);
+    }
     return other;
 }
 
@@ -297,8 +329,9 @@ static void answer_disk(struct text record, struct text request, struct builder 
     fflush(disk);
 }
 
-// Answers a call to another module, writing the reply where asked. Returns its length.
-static uint64_t answer(struct text module, struct text request, uint8_t *to) {
+// Answers a call one module makes to another, writing the reply where asked. Returns
+// its length.
+static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to) {
     struct builder reply = {.bytes = to, .capacity = region_bytes};
     struct text rest = request;
     struct text record = {};
@@ -336,8 +369,8 @@ static uint64_t answer(struct text module, struct text request, uint8_t *to) {
         reply_error(&reply, TEXT("No module of that name is running."));
         return reply.length;
     }
-    uint8_t stamp[80];
-    frame_write(other->to, 'Q', (struct text){stamp, add_record(stamp, 0, account)}, request);
+    uint8_t stamped[200];
+    frame_write(other->to, 'Q', (struct text){stamped, stamp(stamped, caller)}, request);
     for (;;) {
         char kind;
         uint8_t *bytes;
@@ -358,7 +391,12 @@ static uint64_t answer(struct text module, struct text request, uint8_t *to) {
             stop("a module's process has gone");
         }
         uint8_t *answered = malloc(region_bytes);
-        uint64_t answered_length = answer((struct text){bytes, length - 1},
+        char name[64] = "";
+        for (uint64_t at = 0; other->name[at] != 0; at++) {
+            name[at] = (char)toupper(other->name[at]);
+        }
+        uint64_t answered_length = answer((struct text){(const uint8_t *)name, strlen(name)},
+                                          (struct text){bytes, length - 1},
                                           (struct text){called, called_length}, answered);
         frame_write(other->to, 'A', (struct text){answered, answered_length}, (struct text){});
         free(answered);
@@ -392,12 +430,35 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
         }
         return 0;
     case trap_call:
-        return answer((struct text){(const uint8_t *)first, second},
+        return answer(module_name, (struct text){(const uint8_t *)first, second},
                       (struct text){(const uint8_t *)third, fourth}, (uint8_t *)reply_base);
+    case trap_post: {
+        uint8_t *dropped = malloc(region_bytes);
+        answer(module_name, (struct text){(const uint8_t *)first, second},
+               (struct text){(const uint8_t *)third, fourth}, dropped);
+        free(dropped);
+        return 1;
+    }
     case trap_wait:
         return 0;
     }
     return 0;
+}
+
+// Writes the display module's screen to the file the environment names, if any.
+static void save_screen(void) {
+    const char *path = getenv("MARTINOS_SCREEN");
+    FILE *file = path != NULL && text_same(module_name, TEXT("DISPLAY")) ? fopen(path, "wb") : NULL;
+    if (file != NULL) {
+        const uint8_t *pixel = (const uint8_t *)device_base;
+        fprintf(file, "P6 %d %d 255\n", screen_wide, screen_high);
+        for (int count = 0; count < screen_wide * screen_high; count++, pixel += 4) {
+            fputc(pixel[2], file);
+            fputc(pixel[1], file);
+            fputc(pixel[0], file);
+        }
+        fclose(file);
+    }
 }
 
 int main(int count, char **arguments) {
@@ -415,8 +476,11 @@ int main(int count, char **arguments) {
         VirtualAlloc((void *)inbox_base, region_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) ==
             NULL ||
         VirtualAlloc((void *)reply_base, region_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) ==
+            NULL ||
+        VirtualAlloc((void *)device_base, region_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) ==
             NULL) {
         stop("no memory");
     }
+    atexit(save_screen);
     module_entry();
 }

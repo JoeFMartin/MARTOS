@@ -88,14 +88,21 @@ The core's clock ticks 100 times a second and shares the processor by priority l
 On success the screen stays blank and the core writes "MartinOS started" to the
 serial port.
 
-The command language works, so far only in tests on the development computer
-(`tests/reader/sentences.txt` shows it): the reader understands sentences with
+With storage running, the manager starts the modules the module index marks as
+needed at start-up, reading their built code from the disk: the display module, which
+takes the screen over from the text-only one, and the terminal, which opens its
+window. So the system now boots to its one input line. Any other module is started
+the first time something calls it. Keys reach the terminal as posted messages by way
+of the display module, but no keyboard driver exists yet to send them.
+
+The command language works (`tests/reader/sentences.txt` shows it, and
+`tests/terminal/typing.txt` types at the terminal): the reader understands sentences with
 fillers, synonyms, stored sentences, selections, orders, targets, settings and THEN;
 asks for a missing part; and has destroying more than one record confirmed. The query
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
-Not there yet, in the order planned: starting modules from disk, the terminal and
-display, USB input, events and parameters, accounts and ENTER, the rest of the
+Not there yet, in the order planned: USB input (keyboard and pointer), moving and
+resizing windows, events and parameters, accounts and ENTER, the rest of the
 storage engine (undo, indexes, dictionary rules, delayed writing), moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

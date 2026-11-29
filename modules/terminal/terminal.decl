@@ -1,0 +1,9 @@
+name: TERMINAL
+job: Takes what the user types at the input line and shows the replies above it.
+startup: yes
+account: default
+priority: interactive
+uses: DISPLAY OPEN FRAME
+uses: READER SENTENCE
+operation: BEGIN
+operation: KEY

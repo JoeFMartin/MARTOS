@@ -10,8 +10,8 @@
 # The new file's word is in the account's vocabulary, and its dictionary is empty.
 > LIST^VOCABULARY^ORDERS
 < OK^
-< Word          Kind          Means                             Detail        Server
-< ORDERS        FILE                                            ORDERS
+< Word          Kind          Means                         Detail        Server
+< ORDERS        FILE                                        ORDERS
 
 # Naming its fields is writing to its dictionary.
 > SET^DICT.ORDERS^CUSTOMER^^^FIELD^1

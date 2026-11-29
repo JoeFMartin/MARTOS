@@ -1,0 +1,11 @@
+name: DISPLAY
+job: Owns the screen: draws what programs send, in windows, and passes them the keyboard.
+startup: yes
+priority: interactive
+drives: DISPLAY
+uses: STORAGE READ
+operation: DRIVE
+operation: OPEN
+operation: FRAME
+operation: CLOSE
+operation: KEY

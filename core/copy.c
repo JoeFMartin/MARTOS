@@ -51,6 +51,22 @@ struct copy {
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
+    struct name wanted;       // the module it called that is not running yet
+    bool asked;               // the manager has been asked to start that module
+    uint64_t posts;           // messages posted to it, oldest first: a chain of pages
+    uint64_t post_count;
+};
+
+// Posting: a request sent without waiting, whose reply nobody collects (spec section
+// 6, "Scheduling and time"). It must fit in one page with its heading, and a copy can
+// have only so many waiting, so that a fast sender cannot flood a slow receiver.
+constexpr uint64_t most_posts = 64;
+struct post {
+    uint64_t next; // the physical address of the next post's page
+    uint64_t length;
+    struct name account;
+    struct name module;
+    uint8_t bytes[];
 };
 
 static struct copy copies[most_copies];
@@ -121,13 +137,15 @@ static void answer_error(struct copy *caller, struct text why) {
     answer(caller, (struct span){0, (uint64_t)bytes, reply.length});
 }
 
-// Puts a request in a receiving copy's inbox, led by the account it is made for, which
-// only the core can write (spec section 4). On success the copy is ready to handle it.
+// Puts a request in a receiving copy's inbox, led by a record only the core can
+// write: the account the request is made for, and in field 1 the module that made it
+// (spec section 4). On success the copy is ready to handle it.
 static bool hand_over(struct copy *to, struct copy *from, const struct name *account,
-                      const struct span *request, uint64_t count) {
-    uint8_t stamp_bytes[name_bytes + 8];
+                      struct text module, const struct span *request, uint64_t count) {
+    uint8_t stamp_bytes[2 * name_bytes + 16];
     struct builder stamp = {.bytes = stamp_bytes, .capacity = sizeof stamp_bytes};
     build_record(&stamp, name_text(account));
+    build_field(&stamp, module);
     struct span pieces[3] = {{0, (uint64_t)stamp_bytes, stamp.length}};
     memcpy(pieces + 1, request, count * sizeof *request);
     if (!deliver(to, inbox_base, &to->inbox_bytes, pieces, count + 1)) {
@@ -150,7 +168,7 @@ static void take(struct copy *target) {
                                trap_argument(&caller->context, 4)};
         const struct name *account =
             caller->serving != nullptr ? &caller->acting : &caller->account;
-        if (hand_over(target, caller, account, &request, 1)) {
+        if (hand_over(target, caller, account, name_text(&caller->module), &request, 1)) {
             caller->state = awaiting;
             current = target;
         } else {
@@ -182,6 +200,11 @@ static void stop(struct copy *copy) {
                 break;
             }
         }
+    }
+    while (copy->posts != 0) {
+        uint64_t page = copy->posts;
+        copy->posts = ((const struct post *)memory_at(page))->next;
+        page_give(page);
     }
     space_destroy(copy->space);
     *copy = (struct copy){};
@@ -217,6 +240,8 @@ static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
     }
     return true;
 }
+
+static void line_up(struct copy *caller, struct copy *target);
 
 // Starts a running copy of a module from its built code, with the device memory it is
 // granted, if any. Returns why not, or nothing.
@@ -256,6 +281,11 @@ static struct text start(struct text module, struct text account, struct span im
     name_set(&copy->module, module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
+    for (struct copy *other = copies; other < copies + most_copies; other++) {
+        if (other->state == calling && text_same(name_text(&other->wanted), module)) {
+            line_up(other, copy);
+        }
+    }
     return (struct text){};
 }
 
@@ -351,6 +381,14 @@ static void core_operation(struct copy *caller, struct span request) {
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
+    } else if (text_same(operation, TEXT("STOP"))) {
+        // STOP: stops the running module named in field 1.
+        struct copy *copy = find(record_part(record, 1, 0, 0));
+        why = copy == nullptr || copy == manager ? TEXT("No such module is running.")
+                                                 : (struct text){};
+        if (why.length == 0) {
+            stop(copy);
+        }
     } else if (text_same(operation, TEXT("GRANT"))) {
         // GRANT: lets the running module named in field 1 reach the device memory in
         // field 2 as well. The reply holds the record AT (see build_at).
@@ -405,6 +443,49 @@ static void core_operation(struct copy *caller, struct span request) {
     answer(caller, (struct span){0, (uint64_t)reply_bytes, reply.length});
 }
 
+static void receive(struct copy *copy);
+
+// Lines a calling copy up at the copy it called.
+static void line_up(struct copy *caller, struct copy *target) {
+    caller->state = calling;
+    caller->wanted.length = 0;
+    caller->next_caller = nullptr;
+    struct copy **last = &target->callers;
+    while (*last != nullptr) {
+        last = &(*last)->next_caller;
+    }
+    *last = caller;
+}
+
+// A module that is not running is started when something first calls it (spec
+// section 8, "Startup order"). The caller waits while the manager, the next time it
+// is free, is asked to start the module: the request WANT, with the name in field 1.
+static struct name wanted_now; // the module the manager is starting; empty if none
+
+static void want(void) {
+    static uint8_t request_bytes[name_bytes + 16];
+    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct name account = {};
+    for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+        if (manager->state == receiving && copy->state == calling && copy->wanted.length > 0 &&
+            !copy->asked) {
+            build_record(&request, TEXT("WANT"));
+            build_field(&request, name_text(&copy->wanted));
+            name_set(&account, system_account);
+            struct span whole = {0, (uint64_t)request_bytes, request.length};
+            if (hand_over(manager, &the_core, &account, TEXT("CORE"), &whole, 1)) {
+                wanted_now = copy->wanted;
+                // Everyone waiting for this module has now been asked for.
+                for (struct copy *other = copies; other < copies + most_copies; other++) {
+                    other->asked = other->asked ||
+                                   (other->state == calling &&
+                                    text_same(name_text(&other->wanted), name_text(&wanted_now)));
+                }
+            }
+        }
+    }
+}
+
 static void call(struct copy *caller) {
     uint8_t name_buffer[name_bytes];
     struct span name_at = {caller->space, trap_argument(&caller->context, 1),
@@ -414,20 +495,56 @@ static void call(struct copy *caller) {
     if (text_same(name, TEXT("CORE"))) {
         core_operation(caller, (struct span){caller->space, trap_argument(&caller->context, 3),
                                              trap_argument(&caller->context, 4)});
-    } else if (target == nullptr) {
+    } else if (target != nullptr) {
+        line_up(caller, target);
+        take(target);
+    } else if (caller == manager || name.length == 0) {
         answer_error(caller, TEXT("No module of that name is running."));
     } else {
         caller->state = calling;
-        caller->next_caller = nullptr;
-        struct copy **last = &target->callers;
-        while (*last != nullptr) {
-            last = &(*last)->next_caller;
-        }
-        *last = caller;
-        take(target);
+        caller->asked = false;
+        name_set(&caller->wanted, name);
+        want();
     }
 }
 
+static void post(struct copy *sender) {
+    uint8_t name_buffer[name_bytes];
+    struct span name_at = {sender->space, trap_argument(&sender->context, 1),
+                           trap_argument(&sender->context, 2)};
+    struct span request = {sender->space, trap_argument(&sender->context, 3),
+                           trap_argument(&sender->context, 4)};
+    struct copy *target = find(bring(name_at, name_buffer, sizeof name_buffer));
+    uint64_t page = target != nullptr && target->post_count < most_posts &&
+                            request.length <= page_size - sizeof(struct post)
+                        ? page_take()
+                        : 0;
+    trap_result(&sender->context, 0);
+    if (page == 0) {
+        return;
+    }
+    struct post *post = memory_at(page);
+    if (!space_copy(0, (uint64_t)post->bytes, request)) {
+        page_give(page);
+        return;
+    }
+    post->length = request.length;
+    post->account = sender->serving != nullptr ? sender->acting : sender->account;
+    post->module = sender->module;
+    uint64_t *last = &target->posts;
+    while (*last != 0) {
+        last = &((struct post *)memory_at(*last))->next;
+    }
+    *last = page;
+    target->post_count++;
+    trap_result(&sender->context, 1);
+    if (target->state == receiving) {
+        receive(target);
+    }
+}
+
+// Gives a receiving copy the next thing waiting for it: a request from the core
+// itself, a posted message, or the request of the first copy in line.
 static void receive(struct copy *copy) {
     if (copy->serving != nullptr && copy->serving != &the_core) {
         answer_error(copy->serving, TEXT("The module gave no reply."));
@@ -441,22 +558,36 @@ static void receive(struct copy *copy) {
         };
         struct name account = {};
         name_set(&account, system_account);
-        hand_over(copy, &the_core, &account, request, 2);
+        hand_over(copy, &the_core, &account, TEXT("CORE"), request, 2);
         copy->from_core[0].length = 0;
+    }
+    if (copy == manager) {
+        want();
+    }
+    if (copy->state == receiving && copy->posts != 0) {
+        uint64_t page = copy->posts;
+        const struct post *post = memory_at(page);
+        struct span request = {0, (uint64_t)post->bytes, post->length};
+        copy->posts = post->next;
+        copy->post_count--;
+        hand_over(copy, nullptr, &post->account, name_text(&post->module), &request, 1);
+        page_give(page);
     }
     take(copy);
 }
 
 static void reply(struct copy *copy) {
+    static bool started;
     struct copy *caller = copy->serving;
     struct span bytes = {copy->space, trap_argument(&copy->context, 1),
                          trap_argument(&copy->context, 2)};
+    uint8_t reply_bytes[256];
+    struct text why = {};
     copy->serving = nullptr;
-    if (caller == &the_core) {
-        // The only request the core makes is the manager's START, so start-up is over.
-        uint8_t reply_bytes[256];
+    if (caller == &the_core && !started) {
+        // The manager has answered the core's START, so start-up is over.
         struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
-        struct text why = {};
+        started = true;
         if (reply_failed(&set, &why)) {
             arch_serial_write(TEXT("MartinOS: start-up failed: "));
             arch_serial_write(why);
@@ -464,6 +595,19 @@ static void reply(struct copy *copy) {
         } else {
             arch_serial_write(TEXT("MartinOS started\n"));
         }
+    } else if (caller == &the_core) {
+        // The manager has answered a WANT. Whoever still waits for that module gets
+        // the manager's reason for not starting it.
+        struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
+        reply_failed(&set, &why);
+        for (struct copy *other = copies; other < copies + most_copies; other++) {
+            if (other->state == calling &&
+                text_same(name_text(&other->wanted), name_text(&wanted_now))) {
+                other->wanted.length = 0;
+                answer_error(other, why.length > 0 ? why : TEXT("The module did not start."));
+            }
+        }
+        wanted_now.length = 0;
     } else if (caller != nullptr) {
         answer(caller, bytes);
         current = caller; // straight back to the caller
@@ -527,6 +671,9 @@ void copy_trap(struct context *live) {
         break;
     case trap_reply:
         reply(current);
+        break;
+    case trap_post:
+        post(current);
         break;
     case trap_wait:
         current->state = current->signalled ? ready : waiting;

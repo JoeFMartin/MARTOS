@@ -12,6 +12,9 @@ enum trap {
     trap_receive = 2, // (): waits for the next request; returns its length; it is at inbox_base
     trap_reply = 3,   // (reply, its length): answers the request received last
     trap_wait = 4,    // (): waits until the module's device signals
+    trap_post = 5,    // (module name, its length, request, its length): sends a request of
+                      // at most a page without waiting; nobody sees the reply. Returns 1,
+                      // or 0 if it could not be sent
 };
 
 // Where things are in every module's memory.

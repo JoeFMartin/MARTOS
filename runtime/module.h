@@ -8,6 +8,7 @@
 // A request as an operation receives it.
 struct request {
     struct text account; // who the caller is acting for; the core stamps this
+    struct text module;  // the module that made the request; the core stamps this too
     struct text record;  // the request itself; its identifier names the operation
     struct text records; // the set of records sent along with it
 };
@@ -36,6 +37,10 @@ typedef void operation(const struct request *request, struct builder *reply);
 // Calls an operation of another module: sends a set whose first record is the request,
 // waits, and returns the reply set. The reply stays readable until the next call.
 struct text module_call(struct text module, struct text request);
+
+// Sends a small request to another module without waiting for it. Returns false if
+// the module is not running or has too many such requests waiting.
+bool module_post(struct text module, struct text request);
 
 // Waits until the device this module drives signals.
 void module_wait(void);

@@ -12,6 +12,11 @@ struct text module_call(struct text module, struct text request) {
     return (struct text){(const uint8_t *)reply_base, length};
 }
 
+bool module_post(struct text module, struct text request) {
+    return core_trap(trap_post, (uint64_t)module.bytes, module.length, (uint64_t)request.bytes,
+                     request.length) != 0;
+}
+
 void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
 
 // Where every module starts: it handles one request at a time, for good.
@@ -26,6 +31,7 @@ void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
         set_next(&request.records, &stamp);
         set_next(&request.records, &request.record);
         request.account = record_part(stamp, 0, 0, 0);
+        request.module = record_part(stamp, 1, 0, 0);
 
         struct builder reply = {.bytes = reply_bytes, .capacity = reply_capacity};
         struct text wanted = record_part(request.record, 0, 0, 0);

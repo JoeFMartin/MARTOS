@@ -1,0 +1,40 @@
+# The terminal: keys arrive as the display module would pass them on, and sentences
+# go to the shared reader. What ends up on the screen is checked by eye for now: run
+# with MARTINOS_SCREEN naming a file to get the picture.
+= HOME
+
+> BEGIN
+< OK
+
+> KEY^DOWN^C^c
+< OK
+> KEY^UP^C^c
+< OK
+> KEY^DOWN^R^r
+< OK
+> KEY^DOWN^X^x
+< OK
+> KEY^DOWN^BACKSPACE
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^SPACE^%20
+< OK
+> KEY^DOWN^N^n
+< OK
+> KEY^DOWN^O^o
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^S^s
+< OK
+> KEY^DOWN^ENTER
+< OK

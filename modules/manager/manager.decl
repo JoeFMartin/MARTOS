@@ -2,3 +2,5 @@ name: MANAGER
 job: Starts the system's modules and keeps them running.
 startup: bundle
 operation: START
+operation: WANT
+uses: STORAGE READ
