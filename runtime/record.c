@@ -1,0 +1,119 @@
+#include "record.h"
+
+constexpr uint64_t length_bytes = 4; // the length that leads each record of a set
+
+bool text_same(struct text one, struct text other) {
+    if (one.length != other.length) {
+        return false;
+    }
+    for (uint64_t at = 0; at < one.length; at++) {
+        if (one.bytes[at] != other.bytes[at]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void *memcpy(void *restrict to, const void *restrict from, size_t count) {
+    for (size_t at = 0; at < count; at++) {
+        ((uint8_t *)to)[at] = ((const uint8_t *)from)[at];
+    }
+    return to;
+}
+
+void *memset(void *to, int byte, size_t count) {
+    for (size_t at = 0; at < count; at++) {
+        ((uint8_t *)to)[at] = (uint8_t)byte;
+    }
+    return to;
+}
+
+// Returns the piece of text at this position, counting from 0, where mark divides pieces.
+static struct text piece(struct text text, uint8_t mark, uint64_t position) {
+    uint64_t start = 0;
+    for (uint64_t at = 0; at <= text.length; at++) {
+        if (at == text.length || text.bytes[at] == mark) {
+            if (position-- == 0) {
+                return (struct text){text.bytes + start, at - start};
+            }
+            start = at + 1;
+        }
+    }
+    return (struct text){};
+}
+
+struct text record_part(struct text record, uint64_t field, uint64_t value, uint64_t subvalue) {
+    struct text part = piece(record, field_mark, field);
+    if (value > 0) {
+        part = piece(part, value_mark, value - 1);
+    }
+    if (subvalue > 0) {
+        part = piece(part, subvalue_mark, subvalue - 1);
+    }
+    return part;
+}
+
+struct text record_raw(struct text record) {
+    uint64_t start = piece(record, field_mark, 0).length + 1;
+    return start > record.length ? (struct text){}
+                                 : (struct text){record.bytes + start, record.length - start};
+}
+
+bool set_next(struct text *set, struct text *record) {
+    if (set->length < length_bytes) {
+        return false;
+    }
+    uint64_t length = 0;
+    for (uint64_t byte = 0; byte < length_bytes; byte++) {
+        length |= (uint64_t)set->bytes[byte] << (8 * byte);
+    }
+    if (length > set->length - length_bytes) {
+        return false;
+    }
+    *record = (struct text){set->bytes + length_bytes, length};
+    set->bytes += length_bytes + length;
+    set->length -= length_bytes + length;
+    return true;
+}
+
+// Adds bytes to the record being written and brings its leading length up to date.
+static void add(struct builder *builder, struct text bytes) {
+    if (builder->full || bytes.length > builder->capacity - builder->length) {
+        builder->full = true;
+        return;
+    }
+    memcpy(builder->bytes + builder->length, bytes.bytes, bytes.length);
+    builder->length += bytes.length;
+    uint64_t length = builder->length - builder->record - length_bytes;
+    for (uint64_t byte = 0; byte < length_bytes; byte++) {
+        builder->bytes[builder->record + byte] = (uint8_t)(length >> (8 * byte));
+    }
+}
+
+void build_record(struct builder *builder, struct text identifier) {
+    if (builder->capacity - builder->length < length_bytes) {
+        builder->full = true;
+        return;
+    }
+    builder->record = builder->length;
+    builder->length += length_bytes;
+    add(builder, identifier);
+}
+
+void build_part(struct builder *builder, uint8_t mark, struct text part) {
+    add(builder, (struct text){&mark, 1});
+    add(builder, part);
+}
+
+void reply_error(struct builder *reply, struct text why) {
+    reply->length = 0;
+    build_record(reply, TEXT("ERROR"));
+    build_field(reply, why);
+}
+
+bool reply_failed(struct text *reply, struct text *why) {
+    struct text status = {};
+    set_next(reply, &status);
+    *why = record_part(status, 1, 0, 0);
+    return !text_same(record_part(status, 0, 0, 0), TEXT("OK"));
+}

@@ -1,0 +1,392 @@
+#include "copy.h"
+#include "abi.h"
+#include "image.h"
+#include "memory.h"
+
+constexpr uint64_t most_copies = 64;
+constexpr uint64_t name_bytes = 32;
+constexpr uint64_t stack_bytes = 16 * page_size;
+
+struct name {
+    uint8_t bytes[name_bytes];
+    uint64_t length;
+};
+
+enum state {
+    unused,
+    ready,     // can run
+    receiving, // waiting for a request
+    calling,   // waiting for the copy it called to receive its request
+    awaiting,  // waiting for the reply
+};
+
+struct copy {
+    enum state state;
+    struct context context;
+    uint64_t space;
+    struct name module;       // the name requests reach it by
+    struct name account;      // the account it runs for
+    struct name acting;       // the account of the request it is handling
+    struct copy *serving;     // whose request it is handling
+    struct copy *callers;     // copies waiting for it to receive their requests, first come first
+    struct copy *next_caller; // the next in the line this copy is waiting in
+    uint64_t inbox_bytes;     // how much of each message region is filled
+    uint64_t reply_bytes;
+    struct text from_core[2]; // a request from the core itself that it has yet to receive
+};
+
+static struct copy copies[most_copies];
+static struct copy *current; // the copy whose registers are live; null when none is
+static struct copy the_core; // stands for the core where a copy serves a request of its own
+static struct copy *manager; // the one module the core knows by name
+
+static const struct text manager_name = TEXT("MANAGER");
+static const struct text system_account = TEXT("SYSTEM");
+
+static struct text name_text(const struct name *name) {
+    return (struct text){name->bytes, name->length};
+}
+
+static void name_set(struct name *name, struct text text) {
+    name->length = text.length < name_bytes ? text.length : name_bytes;
+    memcpy(name->bytes, text.bytes, name->length);
+}
+
+static struct copy *find(struct text module) {
+    for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+        if (copy->state != unused && text_same(name_text(&copy->module), module)) {
+            return copy;
+        }
+    }
+    return nullptr;
+}
+
+// Replaces what one of a copy's message regions holds with the pieces given, end to end.
+// Fails, leaving the region empty, if memory runs out or a piece cannot be read.
+static bool deliver(struct copy *to, uint64_t base, uint64_t *held, const struct span *pieces,
+                    uint64_t count) {
+    space_empty(to->space, base, *held);
+    *held = 0;
+    for (uint64_t piece = 0; piece < count; piece++) {
+        *held += pieces[piece].length;
+    }
+    bool fits = space_fill(to->space, base, *held, access_write);
+    for (uint64_t piece = 0, at = base; fits && piece < count; at += pieces[piece++].length) {
+        fits = space_copy(to->space, at, pieces[piece]);
+    }
+    if (!fits) {
+        space_empty(to->space, base, *held);
+        *held = 0;
+    }
+    return fits;
+}
+
+// Gives a waiting copy its reply and lets it run again.
+static void answer(struct copy *caller, struct span reply) {
+    static uint8_t lost_bytes[64];
+    struct builder lost = {.bytes = lost_bytes, .capacity = sizeof lost_bytes};
+    reply_error(&lost, TEXT("The reply could not be delivered."));
+    if (!deliver(caller, reply_base, &caller->reply_bytes, &reply, 1)) {
+        struct span instead = {0, (uint64_t)lost_bytes, lost.length};
+        deliver(caller, reply_base, &caller->reply_bytes, &instead, 1);
+    }
+    trap_result(&caller->context, caller->reply_bytes);
+    caller->state = ready;
+}
+
+static void answer_error(struct copy *caller, struct text why) {
+    uint8_t bytes[128];
+    struct builder reply = {.bytes = bytes, .capacity = sizeof bytes};
+    reply_error(&reply, why);
+    answer(caller, (struct span){0, (uint64_t)bytes, reply.length});
+}
+
+// Puts a request in a receiving copy's inbox, led by the account it is made for, which
+// only the core can write (spec section 4). On success the copy is ready to handle it.
+static bool hand_over(struct copy *to, struct copy *from, const struct name *account,
+                      const struct span *request, uint64_t count) {
+    uint8_t stamp_bytes[name_bytes + 8];
+    struct builder stamp = {.bytes = stamp_bytes, .capacity = sizeof stamp_bytes};
+    build_record(&stamp, name_text(account));
+    struct span pieces[3] = {{0, (uint64_t)stamp_bytes, stamp.length}};
+    memcpy(pieces + 1, request, count * sizeof *request);
+    if (!deliver(to, inbox_base, &to->inbox_bytes, pieces, count + 1)) {
+        return false;
+    }
+    to->serving = from;
+    to->acting = *account;
+    to->state = ready;
+    trap_result(&to->context, to->inbox_bytes);
+    return true;
+}
+
+// Moves the first waiting request into a receiving copy and runs that copy at once,
+// in its caller's place (the direct hand-off of spec section 4).
+static void take(struct copy *target) {
+    while (target->state == receiving && target->callers != nullptr) {
+        struct copy *caller = target->callers;
+        target->callers = caller->next_caller;
+        struct span request = {caller->space, trap_argument(&caller->context, 3),
+                               trap_argument(&caller->context, 4)};
+        const struct name *account =
+            caller->serving != nullptr ? &caller->acting : &caller->account;
+        if (hand_over(target, caller, account, &request, 1)) {
+            caller->state = awaiting;
+            current = target;
+        } else {
+            answer_error(caller, TEXT("The request could not be delivered."));
+        }
+    }
+}
+
+// Stops a copy for good. Everything waiting on it gets an answer (spec section 4).
+static void stop(struct copy *copy) {
+    const struct text why = TEXT("The module stopped.");
+    if (copy->serving == &the_core) {
+        arch_serial_write(TEXT("MartinOS: start-up failed, a module stopped\n"));
+    } else if (copy->serving != nullptr) {
+        answer_error(copy->serving, why);
+    }
+    while (copy->callers != nullptr) {
+        struct copy *caller = copy->callers;
+        copy->callers = caller->next_caller;
+        answer_error(caller, why);
+    }
+    for (struct copy *other = copies; other < copies + most_copies; other++) {
+        if (other->serving == copy) {
+            other->serving = nullptr;
+        }
+        for (struct copy **link = &other->callers; *link != nullptr; link = &(*link)->next_caller) {
+            if (*link == copy) {
+                *link = copy->next_caller;
+                break;
+            }
+        }
+    }
+    space_destroy(copy->space);
+    *copy = (struct copy){};
+    if (current == copy) {
+        current = nullptr;
+    }
+}
+
+// Starts a running copy of a module from its built code. Returns why not, or nothing.
+static struct text start(struct text module, struct text account, struct span image) {
+    struct copy *copy = copies;
+    while (copy < copies + most_copies && copy->state != unused) {
+        copy++;
+    }
+    if (copy == copies + most_copies) {
+        return TEXT("No more copies can run.");
+    }
+    if (find(module) != nullptr) {
+        return TEXT("A module of that name is running.");
+    }
+    uint64_t space = space_create();
+    uint64_t entry = 0;
+    if (space == 0 || !image_load(space, image, &entry) ||
+        !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write)) {
+        if (space != 0) {
+            space_destroy(space);
+        }
+        return TEXT("The module's code could not be loaded.");
+    }
+    *copy = (struct copy){.state = ready, .space = space};
+    name_set(&copy->module, module);
+    name_set(&copy->account, account);
+    context_start(&copy->context, entry, stack_top);
+    return (struct text){};
+}
+
+// Takes the next record off a set that is in a module's memory.
+static bool span_next(struct span *set, struct span *record) {
+    uint8_t length_bytes[4];
+    uint32_t length = 0;
+    if (set->length < sizeof length_bytes ||
+        !space_copy(0, (uint64_t)length_bytes,
+                    (struct span){set->space, set->address, sizeof length_bytes})) {
+        return false;
+    }
+    memcpy(&length, length_bytes, sizeof length);
+    if (length > set->length - sizeof length_bytes) {
+        return false;
+    }
+    *record = (struct span){set->space, set->address + sizeof length_bytes, length};
+    set->address += sizeof length_bytes + length;
+    set->length -= sizeof length_bytes + length;
+    return true;
+}
+
+// Copies as much of a module's bytes as fits into the core's memory.
+static struct text bring(struct span from, uint8_t *to, uint64_t capacity) {
+    from.length = from.length < capacity ? from.length : capacity;
+    return space_copy(0, (uint64_t)to, from) ? (struct text){to, from.length} : (struct text){};
+}
+
+// The core's own operations. A request to the module named CORE is carried out here.
+static void core_operation(struct copy *caller, struct span request) {
+    uint8_t record_bytes[256];
+    uint8_t code_bytes[name_bytes + 1];
+    struct span record_at = {};
+    struct span code_at = {};
+    uint8_t reply_bytes[128];
+    struct builder reply = {.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    span_next(&request, &record_at);
+    struct text record = bring(record_at, record_bytes, sizeof record_bytes);
+    struct text operation = record_part(record, 0, 0, 0);
+    struct text why = TEXT("The core has no such operation.");
+    // START: field 1 is the module's name, field 2 its account, and the record after
+    // it is raw: the module's built code.
+    if (text_same(operation, TEXT("START")) && caller == manager) {
+        span_next(&request, &code_at);
+        struct text code = bring(code_at, code_bytes, sizeof code_bytes);
+        uint64_t skip = record_part(code, 0, 0, 0).length + 1;
+        struct span image = {code_at.space, code_at.address + skip, code_at.length - skip};
+        why = skip > code_at.length
+                  ? TEXT("The request holds no code.")
+                  : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image);
+    }
+    if (why.length > 0) {
+        reply_error(&reply, why);
+    } else {
+        build_record(&reply, TEXT("OK"));
+    }
+    answer(caller, (struct span){0, (uint64_t)reply_bytes, reply.length});
+}
+
+static void call(struct copy *caller) {
+    uint8_t name_buffer[name_bytes];
+    struct span name_at = {caller->space, trap_argument(&caller->context, 1),
+                           trap_argument(&caller->context, 2)};
+    struct text name = bring(name_at, name_buffer, sizeof name_buffer);
+    struct copy *target = find(name);
+    if (text_same(name, TEXT("CORE"))) {
+        core_operation(caller, (struct span){caller->space, trap_argument(&caller->context, 3),
+                                             trap_argument(&caller->context, 4)});
+    } else if (target == nullptr) {
+        answer_error(caller, TEXT("No module of that name is running."));
+    } else {
+        caller->state = calling;
+        caller->next_caller = nullptr;
+        struct copy **last = &target->callers;
+        while (*last != nullptr) {
+            last = &(*last)->next_caller;
+        }
+        *last = caller;
+        take(target);
+    }
+}
+
+static void receive(struct copy *copy) {
+    if (copy->serving != nullptr && copy->serving != &the_core) {
+        answer_error(copy->serving, TEXT("The module gave no reply."));
+    }
+    copy->serving = nullptr;
+    copy->state = receiving;
+    if (copy->from_core[0].length > 0) {
+        const struct span request[2] = {
+            {0, (uint64_t)copy->from_core[0].bytes, copy->from_core[0].length},
+            {0, (uint64_t)copy->from_core[1].bytes, copy->from_core[1].length},
+        };
+        struct name account = {};
+        name_set(&account, system_account);
+        hand_over(copy, &the_core, &account, request, 2);
+        copy->from_core[0].length = 0;
+    }
+    take(copy);
+}
+
+static void reply(struct copy *copy) {
+    struct copy *caller = copy->serving;
+    struct span bytes = {copy->space, trap_argument(&copy->context, 1),
+                         trap_argument(&copy->context, 2)};
+    copy->serving = nullptr;
+    if (caller == &the_core) {
+        // The only request the core makes is the manager's START, so start-up is over.
+        uint8_t reply_bytes[256];
+        struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
+        struct text why = {};
+        if (reply_failed(&set, &why)) {
+            arch_serial_write(TEXT("MartinOS: start-up failed: "));
+            arch_serial_write(why);
+            arch_serial_write(TEXT("\n"));
+        } else {
+            arch_serial_write(TEXT("MartinOS started\n"));
+        }
+    } else if (caller != nullptr) {
+        answer(caller, bytes);
+        current = caller; // straight back to the caller
+    }
+}
+
+// Makes the live context that of the copy to run next, or of a resting processor.
+static void run(struct context *live) {
+    static uint64_t turn;
+    for (uint64_t tried = 0; tried < most_copies; tried++) {
+        if (current != nullptr && current->state == ready) {
+            break;
+        }
+        current = &copies[turn++ % most_copies];
+    }
+    if (current != nullptr && current->state == ready) {
+        *live = current->context;
+        space_enter(current->space);
+    } else {
+        current = nullptr;
+        context_idle(live);
+        space_enter(0);
+    }
+}
+
+void copy_trap(struct context *live) {
+    current->context = *live;
+    switch (trap_argument(live, 0)) {
+    case trap_call:
+        call(current);
+        break;
+    case trap_receive:
+        receive(current);
+        break;
+    case trap_reply:
+        reply(current);
+        break;
+    default:
+        stop(current);
+    }
+    run(live);
+}
+
+void copy_fault(struct context *live) {
+    stop(current);
+    run(live);
+}
+
+[[noreturn]] void copies_start(const struct handover *handover) {
+    static uint8_t request_bytes[16];
+    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(&request, TEXT("START"));
+
+    struct text bundle = {handover->bundle, handover->bundle_bytes};
+    struct text rest = bundle;
+    struct text record = {};
+    struct text why = TEXT("The bundle holds no manager.");
+    while (why.length > 0 && set_next(&rest, &record)) {
+        if (text_same(record_part(record, 0, 0, 0), manager_name)) {
+            struct text code = record_raw(record);
+            why = start(manager_name, system_account,
+                        (struct span){0, (uint64_t)code.bytes, code.length});
+        }
+    }
+    if (why.length > 0) {
+        arch_serial_write(TEXT("MartinOS: start-up failed: "));
+        arch_serial_write(why);
+        arch_serial_write(TEXT("\n"));
+        arch_halt();
+    }
+    manager = find(manager_name);
+    manager->from_core[0] = built(&request);
+    manager->from_core[1] = bundle;
+    struct context first;
+    run(&first);
+    arch_resume(&first);
+}

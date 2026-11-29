@@ -1,0 +1,18 @@
+// Running copies of modules and the messages between them (spec sections 4 and 6).
+#ifndef CORE_COPY_H
+#define CORE_COPY_H
+
+#include "arch.h"
+#include "handover.h"
+
+// Starts the manager from the bundle, hands it the bundle and runs modules from then on.
+[[noreturn]] void copies_start(const struct handover *handover);
+
+// A module trapped into the core. The context is the module's and is live: what it
+// holds on return is what runs next.
+void copy_trap(struct context *live);
+
+// A module broke its confinement. It is stopped.
+void copy_fault(struct context *live);
+
+#endif

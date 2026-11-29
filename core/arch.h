@@ -3,10 +3,36 @@
 #ifndef CORE_ARCH_H
 #define CORE_ARCH_H
 
+#include "processor.h"
+#include "record.h"
+
+// Readies this processor: its tables and its interrupt entry.
+void arch_start(void);
+
 // Stops this processor for good.
 [[noreturn]] void arch_halt(void);
 
 // Writes text to the machine's serial port, for start-up and fault text.
-void arch_serial_write(const char *text);
+void arch_serial_write(struct text text);
+
+// Confined memory spaces. A space is named by the physical address of its top table,
+// and 0 names the core's own space, which holds no module. Modules get addresses
+// below module_limit; every space maps the core above that, out of a module's reach.
+enum access { access_write = 1, access_execute = 2 };
+uint64_t space_create(void); // returns 0 when memory has run out
+void space_destroy(uint64_t space);
+void space_enter(uint64_t space);
+// Puts a page at an address. Fails if one is there already or memory has run out.
+bool space_map(uint64_t space, uint64_t address, uint64_t physical, unsigned access);
+// Takes the page at an address away and returns it, or 0 if there was none.
+uint64_t space_unmap(uint64_t space, uint64_t address);
+// Returns the page a module can reach at an address, or 0.
+uint64_t space_find(uint64_t space, uint64_t address);
+
+// Makes a context that starts a module at its entry, or one that rests the processor.
+void context_start(struct context *context, uint64_t entry, uint64_t stack);
+void context_idle(struct context *context);
+// Leaves the core for whatever a context describes.
+[[noreturn]] void arch_resume(const struct context *context);
 
 #endif

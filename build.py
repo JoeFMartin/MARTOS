@@ -10,7 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).parent
 BUILD = ROOT / "build"
 IMAGE = BUILD / "martinos.img"
-PROCESSOR = "x86_64"  # names the core's processor-specific folder and the compiler target
+PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
 
 # Programs are looked for on PATH, then where their Windows installers put them.
 TOOL_PATH = os.pathsep.join(
@@ -22,18 +22,26 @@ C_FLAGS = [
     "-ffreestanding",  # no standard C library (spec section 9)
     "-O2",
     "-fno-pic",
-    "-mcmodel=kernel",  # the core runs in the top 2 GiB of memory
-    "-mno-red-zone",  # interrupts arrive on the stack of whatever is running
-    "-mgeneral-regs-only",  # the loader leaves floating point switched off
-    f"-I{ROOT / 'core'}",
+    "-mgeneral-regs-only",  # nothing saves floating-point registers yet
+    f"-I{ROOT / 'runtime'}",
     "-Weverything",
     "-Werror",
     # Warnings switched off for the whole build, each because it contradicts the spec:
     "-Wno-pre-c23-compat",  # the spec's language is C23
     "-Wno-declaration-after-statement",  # the same: it guards editions before 1999
     "-Wno-c++98-compat",  # the spec's language is not C++
+    "-Wno-c++-compat",  # the same
     "-Wno-unsafe-buffer-usage",  # the same: it asks for C++ containers at every array index
+    # And one because it reports no fault, only how C lays out every struct:
+    "-Wno-padded",
 ]
+CORE_FLAGS = [
+    "-mcmodel=kernel",  # the core runs in the top 2 GiB of memory
+    "-mno-red-zone",  # interrupts arrive on the stack of whatever is running
+    f"-I{ROOT / 'core'}",
+    f"-I{ROOT / 'core' / PROCESSOR}",
+]
+LINK_FLAGS = ["--fatal-warnings", "-static", "-z", "separate-loadable-segments"]
 
 
 def tool(name):
@@ -50,28 +58,82 @@ def run(*command):
         sys.exit(1)
 
 
-def build_core():
-    """Compiles and links the core, and returns the path of the result."""
-    target = f"--target={PROCESSOR}-unknown-none-elf"
-    sources = [*(ROOT / "core").glob("*.c"), *(ROOT / "core" / PROCESSOR).glob("*.[cs]")]
+def compile_into(folder, sources, *flags):
+    """Compiles C and assembly sources into a folder and returns the object files."""
+    folder.mkdir(parents=True, exist_ok=True)
     objects = []
     for source in sources:
-        objects.append(BUILD / "core" / f"{source.stem}.o")
-        flags = C_FLAGS if source.suffix == ".c" else ["-Wa,--fatal-warnings"]
-        run(tool("clang"), target, *flags, "-c", source, "-o", objects[-1])
+        objects.append(folder / f"{source.stem}.o")
+        chosen = [*C_FLAGS, *flags] if source.suffix == ".c" else ["-Wa,--fatal-warnings"]
+        target = f"--target={PROCESSOR}-unknown-none-elf"
+        run(tool("clang"), target, *chosen, "-c", source, "-o", objects[-1])
+    return objects
+
+
+def build_core():
+    """Compiles and links the core, and returns the path of the result."""
+    sources = [
+        *(ROOT / "core").glob("*.c"),
+        *(ROOT / "core" / PROCESSOR).glob("*.[cs]"),
+        ROOT / "runtime" / "record.c",  # the core reads and writes records too
+    ]
     core = BUILD / "core.elf"
     run(
         tool("ld.lld"),
-        "--fatal-warnings",
-        "-static",
+        *LINK_FLAGS,
         "--image-base=0xffffffff80000000",  # the boot protocol wants the core in the top 2 GiB
         "--entry=loader_entry",
-        *("-z", "max-page-size=0x1000"),
-        *objects,
-        "-o",
-        core,
+        *compile_into(BUILD / "core", sources, *CORE_FLAGS),
+        *("-o", core),
     )
     return core
+
+
+def declare(source, folder):
+    """Turns a module's declaration file into the C that ties requests to its functions.
+
+    The header declares one function per operation, named do_ and the operation's name
+    in small letters. A module that leaves one out does not link."""
+    pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
+    name = next(value for key, value in pairs if key == "name")
+    operations = [value.split()[0] for key, value in pairs if key == "operation"]
+
+    def text(value):
+        return f'{{(const uint8_t *)"{value}", {len(value)}}}'
+
+    functions = [f"do_{operation.lower()}" for operation in operations]
+    header = [f"// Made from {source.name} by the build.", '#include "module.h"']
+    header += [f"operation {function};" for function in functions]
+    table = [f"    {{{text(o)}, {f}}}," for o, f in zip(operations, functions)]
+    code = [
+        '#include "declared.h"',
+        f"const struct text module_name = {text(name)};",
+        "const struct operation_entry module_operations[] = {",
+        *table,
+        "};",
+        f"const uint64_t module_operation_count = {len(operations)};",
+    ]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "declared.h").write_text("\n".join(header) + "\n")
+    (folder / "declared.c").write_text("\n".join(code) + "\n")
+    return name, folder / "declared.c"
+
+
+def build_bundle():
+    """Builds every module and returns the start-up bundle: a set of records, each a
+    module's name and then its built code."""
+    runtime = ROOT / "runtime"
+    shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
+    bundle = b""
+    for source in sorted((ROOT / "modules").iterdir()):
+        folder = BUILD / "modules" / source.name
+        name, table = declare(source / f"{source.name}.decl", folder)
+        objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
+        built = folder / f"{source.name}.elf"
+        run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
+        record = name.encode() + b"\xfe" + built.read_bytes()
+        bundle += struct.pack("<I", len(record)) + record
+    return bundle
 
 
 SECTOR = 512
@@ -184,7 +246,9 @@ def fat16_volume(files):
 
 def main():
     shutil.rmtree(BUILD, ignore_errors=True)
-    (BUILD / "core").mkdir(parents=True)
+    # One tool formats all source the same way (spec section 9).
+    sources = [path for folder in ("core", "runtime", "modules") for path in (ROOT / folder).rglob("*.[ch]")]
+    run(tool("clang-format"), "-i", *sources)
     core = build_core()
     limine = ROOT / "boot" / "limine"
     IMAGE.write_bytes(
@@ -193,6 +257,7 @@ def main():
                 "EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
                 "EFI/BOOT/limine.conf": (limine / "limine.conf").read_bytes(),
                 "core.elf": core.read_bytes(),
+                "bundle": build_bundle(),
             }
         )
     )

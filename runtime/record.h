@@ -1,0 +1,71 @@
+// Records: the system's one universal data unit (spec section 2), and sets of them,
+// which are what every message carries.
+//
+// A record is its identifier, then its fields, each field begun by a field mark. So the
+// identifier is field 0. A field may hold values and a value subvalues. In a raw record
+// everything after the first field mark is uninterpreted bytes.
+//
+// A set is records one after another, each led by its length as four bytes, lowest first.
+#ifndef RUNTIME_RECORD_H
+#define RUNTIME_RECORD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+constexpr uint8_t field_mark = 0xfe;
+constexpr uint8_t value_mark = 0xfd;
+constexpr uint8_t subvalue_mark = 0xfc;
+
+// A run of bytes held somewhere else. Nothing marks its end; the length does.
+struct text {
+    const uint8_t *bytes;
+    uint64_t length;
+};
+#define TEXT(literal) ((struct text){(const uint8_t *)(literal), sizeof(literal) - 1})
+
+bool text_same(struct text one, struct text other);
+
+// The two functions the compiler itself calls, to copy or clear a struct.
+void *memcpy(void *restrict to, const void *restrict from, size_t count);
+void *memset(void *to, int byte, size_t count);
+
+// Returns one part of a record. Fields count from 0, the identifier. Values and
+// subvalues count from 1, and 0 means the whole field or value. A missing part is empty.
+struct text record_part(struct text record, uint64_t field, uint64_t value, uint64_t subvalue);
+
+// Returns everything after a raw record's identifier.
+struct text record_raw(struct text record);
+
+// Takes the next record off the front of a set. Returns false when none is left.
+bool set_next(struct text *set, struct text *record);
+
+// A set being written into memory the caller owns. It never writes past the capacity;
+// full says something did not fit.
+struct builder {
+    uint8_t *bytes;
+    uint64_t capacity;
+    uint64_t length;
+    uint64_t record; // where the record being written starts
+    bool full;
+};
+
+// Starts a new record with this identifier.
+void build_record(struct builder *builder, struct text identifier);
+// Adds to the record being written: a mark, then bytes.
+void build_part(struct builder *builder, uint8_t mark, struct text part);
+static inline void build_field(struct builder *builder, struct text field) {
+    build_part(builder, field_mark, field);
+}
+static inline struct text built(const struct builder *builder) {
+    return (struct text){builder->bytes, builder->length};
+}
+
+// Replies. A reply is a set whose first record says how the request went: its identifier
+// is OK or ERROR, and an ERROR's first field is one line saying why.
+
+// Writes a whole ERROR reply, replacing anything written so far.
+void reply_error(struct builder *reply, struct text why);
+// Takes the first record off a reply and returns true if it is not OK; why is then its line.
+bool reply_failed(struct text *reply, struct text *why);
+
+#endif

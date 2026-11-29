@@ -1,7 +1,8 @@
-// The core's start. So far it only announces itself and stops.
+// The core's start, in the order of spec section 8.
 #include "arch.h"
+#include "copy.h"
 #include "handover.h"
-#include <stdint.h>
+#include "memory.h"
 
 // The eight letters of "MartinOS" as 8x8 pictures: top row first, leftmost pixel in
 // the highest bit. A stand-in until the text-only display module owns the screen.
@@ -44,7 +45,8 @@ static void show_banner(const struct display *display) {
 }
 
 [[noreturn]] void core_start(const struct handover *handover) {
-    arch_serial_write("MartinOS\n");
+    arch_start();
+    memory_start(handover);
     show_banner(&handover->display);
-    arch_halt();
+    copies_start(handover);
 }

@@ -1,0 +1,109 @@
+// Confined memory spaces, built from the processor's four levels of page tables.
+#include "arch.h"
+#include "memory.h"
+
+// Implemented in cpu.s.
+uint64_t cpu_space(void);
+void cpu_enter_space(uint64_t space);
+void cpu_forget(uint64_t address);
+
+// Bits of a table entry.
+constexpr uint64_t present = 1;
+constexpr uint64_t writable = 1 << 1;
+constexpr uint64_t for_modules = 1 << 2;
+constexpr uint64_t no_execute = 1ull << 63;
+constexpr uint64_t where = 0x000ffffffffff000; // the physical address an entry points at
+constexpr uint64_t entries = 512;
+constexpr int top_level = 3;
+
+static uint64_t core_space; // the boot loader's tables, which hold the core and no module
+static uint64_t entered;
+
+// Returns the lowest-level entry for an address, making the tables on the way if asked.
+static uint64_t *entry_for(uint64_t space, uint64_t address, bool create) {
+    uint64_t *table = memory_at(space);
+    for (int level = top_level; level > 0; level--) {
+        uint64_t *entry = &table[address >> (12 + 9 * level) & (entries - 1)];
+        if ((*entry & present) == 0) {
+            uint64_t fresh = create ? page_take() : 0;
+            if (fresh == 0) {
+                return nullptr;
+            }
+            *entry = fresh | present | writable | for_modules;
+        }
+        table = memory_at(*entry & where);
+    }
+    return &table[address >> 12 & (entries - 1)];
+}
+
+uint64_t space_create(void) {
+    if (core_space == 0) {
+        core_space = entered = cpu_space();
+    }
+    uint64_t space = page_take();
+    if (space != 0) {
+        // The upper half of every space is the core's.
+        memcpy((uint64_t *)memory_at(space) + entries / 2,
+               (uint64_t *)memory_at(core_space) + entries / 2, page_size / 2);
+    }
+    return space;
+}
+
+// Gives back a table and all it leads to. Level 0 tables lead to the pages themselves.
+static void destroy(uint64_t table, int level, uint64_t count) {
+    const uint64_t *entry = memory_at(table);
+    for (uint64_t index = 0; index < count; index++) {
+        if ((entry[index] & present) == 0) {
+            continue;
+        }
+        if (level > 0) {
+            destroy(entry[index] & where, level - 1, entries);
+        } else {
+            page_give(entry[index] & where);
+        }
+    }
+    page_give(table);
+}
+
+void space_destroy(uint64_t space) {
+    if (entered == space) {
+        space_enter(0);
+    }
+    destroy(space, top_level, entries / 2);
+}
+
+void space_enter(uint64_t space) {
+    if (space == 0) {
+        space = core_space;
+    }
+    if (space != entered) {
+        entered = space;
+        cpu_enter_space(space);
+    }
+}
+
+bool space_map(uint64_t space, uint64_t address, uint64_t physical, unsigned access) {
+    uint64_t *entry = address < module_limit ? entry_for(space, address, true) : nullptr;
+    if (entry == nullptr || (*entry & present) != 0) {
+        return false;
+    }
+    *entry = physical | present | for_modules | (access & access_write ? writable : 0) |
+             (access & access_execute ? 0 : no_execute);
+    return true;
+}
+
+uint64_t space_unmap(uint64_t space, uint64_t address) {
+    uint64_t physical = space_find(space, address);
+    if (physical != 0) {
+        *entry_for(space, address, false) = 0;
+        if (space == entered) {
+            cpu_forget(address);
+        }
+    }
+    return physical;
+}
+
+uint64_t space_find(uint64_t space, uint64_t address) {
+    const uint64_t *entry = address < module_limit ? entry_for(space, address, false) : nullptr;
+    return entry != nullptr && (*entry & present) != 0 ? *entry & where : 0;
+}

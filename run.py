@@ -6,21 +6,26 @@ import sys
 
 from build import BUILD, IMAGE, tool
 
-qemu = pathlib.Path(tool("qemu-system-x86_64"))
-firmware = qemu.parent / "share" / "edk2-x86_64-code.fd"  # UEFI, shipped with QEMU
-sys.exit(
-    subprocess.run(
-        [
-            qemu,
-            *("-machine", "q35"),
-            *("-m", "256M"),
-            *("-drive", f"if=pflash,format=raw,readonly=on,file={firmware}"),
-            *("-drive", f"if=none,id=disk,format=raw,file={IMAGE}"),
-            *("-device", "nvme,drive=disk,serial=martinos"),
-            # The serial port's text goes to this terminal and to build/serial.log.
-            *("-chardev", f"stdio,id=serial,logfile={BUILD / 'serial.log'}"),
-            *("-serial", "chardev:serial"),
-            *sys.argv[1:],
-        ]
-    ).returncode
-)
+SERIAL_LOG = BUILD / "serial.log"
+
+
+def command(*extra):
+    """Returns the QEMU command line that starts the image."""
+    qemu = pathlib.Path(tool("qemu-system-x86_64"))
+    firmware = qemu.parent / "share" / "edk2-x86_64-code.fd"  # UEFI, shipped with QEMU
+    return [
+        qemu,
+        *("-machine", "q35"),
+        *("-m", "256M"),
+        *("-drive", f"if=pflash,format=raw,readonly=on,file={firmware}"),
+        *("-drive", f"if=none,id=disk,format=raw,file={IMAGE}"),
+        *("-device", "nvme,drive=disk,serial=martinos"),
+        # The serial port's text goes to this terminal and to the log file.
+        *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),
+        *("-serial", "chardev:serial"),
+        *extra,
+    ]
+
+
+if __name__ == "__main__":
+    sys.exit(subprocess.run(command(*sys.argv[1:])).returncode)
