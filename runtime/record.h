@@ -33,11 +33,16 @@ void *memset(void *to, int byte, size_t count);
 // subvalues count from 1, and 0 means the whole field or value. A missing part is empty.
 struct text record_part(struct text record, uint64_t field, uint64_t value, uint64_t subvalue);
 
+// Records hold only text, so a number is its decimal digits.
+uint64_t text_number(struct text text);
+
 // Returns everything after a raw record's identifier.
 struct text record_raw(struct text record);
 
 // Takes the next record off the front of a set. Returns false when none is left.
 bool set_next(struct text *set, struct text *record);
+// Returns the first record of a set with this identifier, or nothing.
+struct text set_find(struct text set, struct text identifier);
 
 // A set being written into memory the caller owns. It never writes past the capacity;
 // full says something did not fit.
@@ -56,6 +61,7 @@ void build_part(struct builder *builder, uint8_t mark, struct text part);
 static inline void build_field(struct builder *builder, struct text field) {
     build_part(builder, field_mark, field);
 }
+void build_number(struct builder *builder, uint8_t mark, uint64_t number);
 static inline struct text built(const struct builder *builder) {
     return (struct text){builder->bytes, builder->length};
 }

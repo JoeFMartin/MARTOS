@@ -27,6 +27,7 @@ brings its own UEFI firmware. The boot loader is in the repository.
       abi.h          what the core and the runtime library agree on
       x86_64/        its one assembly routine
     modules/         one folder per module: its source and its declaration file (.decl)
+    system/          what the system account's files hold at first, one folder per file
     boot/limine/     Limine 12.11.3, the existing boot loader, with its config and licences
     tests/           tests, written as data
     build.py         the build
@@ -50,5 +51,8 @@ brings its own UEFI firmware. The boot loader is in the repository.
 
 The core starts in QEMU through UEFI, sets up memory and the processor, starts the
 manager module in its own confined space and hands it the start-up bundle as a
-message. The manager starts every other module in the bundle (there are none yet)
-and replies, and the core writes "MartinOS started" to the serial port.
+message. The manager asks the core what the boot loader handed over and starts every
+other module in the bundle. The text-only display module is granted the display area,
+clears it, and can show lines of plain text; the manager uses it to say why start-up
+failed. On success the screen stays blank and the core writes "MartinOS started" to
+the serial port.

@@ -42,8 +42,10 @@ struct limine_framebuffer {
 struct limine_memory {
     uint64_t base;
     uint64_t length;
-    uint64_t type; // 0 means usable
+    uint64_t type;
 };
+// The types that are memory: usable, firmware tables, the loader's own, the core and bundle.
+static const uint64_t memory_types[] = {0, 2, 3, 5, 6};
 
 struct limine_file {
     uint64_t revision;
@@ -75,7 +77,7 @@ static struct memory_region regions[most_regions];
     }
     const struct limine_file *bundle = loaded->items[0];
     struct handover handover = {
-        .free_memory = regions,
+        .memory = regions,
         .direct_map = map->offset,
         .bundle = bundle->address,
         .bundle_bytes = bundle->size,
@@ -92,9 +94,11 @@ static struct memory_region regions[most_regions];
     }
     for (uint64_t item = 0; item < memory->count; item++) {
         const struct limine_memory *entry = memory->items[item];
-        if (entry->type == 0 && handover.free_memory_count < most_regions) {
-            regions[handover.free_memory_count++] =
-                (struct memory_region){.base = entry->base, .length = entry->length};
+        for (uint64_t type = 0; type < sizeof memory_types / sizeof *memory_types; type++) {
+            if (entry->type == memory_types[type] && handover.memory_count < most_regions) {
+                regions[handover.memory_count++] = (struct memory_region){
+                    .base = entry->base, .length = entry->length, .free = entry->type == 0};
+            }
         }
     }
     core_start(&handover);

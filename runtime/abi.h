@@ -14,8 +14,9 @@ enum trap {
 };
 
 // Where things are in every module's memory.
-constexpr uint64_t inbox_base = 0x100000000000; // the request being handled
-constexpr uint64_t reply_base = 0x200000000000; // the reply to the last call
+constexpr uint64_t inbox_base = 0x100000000000;  // the request being handled
+constexpr uint64_t reply_base = 0x200000000000;  // the reply to the last call
+constexpr uint64_t device_base = 0x400000000000; // the memory of the device it drives
 constexpr uint64_t stack_top = 0x700000000000;
 
 #endif

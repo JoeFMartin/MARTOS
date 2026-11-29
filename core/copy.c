@@ -40,6 +40,7 @@ static struct copy *current; // the copy whose registers are live; null when non
 static struct copy the_core; // stands for the core where a copy serves a request of its own
 static struct copy *manager; // the one module the core knows by name
 
+static const struct handover *handed;
 static const struct text manager_name = TEXT("MANAGER");
 static const struct text system_account = TEXT("SYSTEM");
 
@@ -170,8 +171,30 @@ static void stop(struct copy *copy) {
     }
 }
 
-// Starts a running copy of a module from its built code. Returns why not, or nothing.
-static struct text start(struct text module, struct text account, struct span image) {
+// Puts a device's memory in a space, at device_base. Each value of memory is one stretch:
+// its physical address, then its length. Nothing that is the machine's own memory can
+// be handed out this way (spec section 4, "Hardware access for driver modules").
+static bool grant(uint64_t space, struct text memory) {
+    uint64_t at = device_base;
+    for (uint64_t value = 1; record_part(memory, 0, value, 0).length > 0; value++) {
+        uint64_t physical = text_number(record_part(memory, 0, value, 1));
+        uint64_t length = text_number(record_part(memory, 0, value, 2));
+        if (physical % page_size != 0 || memory_holds(physical, length)) {
+            return false;
+        }
+        for (uint64_t end = at + length; at < end; at += page_size, physical += page_size) {
+            if (!space_map(space, at, physical, access_write | access_device)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Starts a running copy of a module from its built code, with the device memory it is
+// granted, if any. Returns why not, or nothing.
+static struct text start(struct text module, struct text account, struct span image,
+                         struct text device_memory) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -185,11 +208,12 @@ static struct text start(struct text module, struct text account, struct span im
     uint64_t space = space_create();
     uint64_t entry = 0;
     if (space == 0 || !image_load(space, image, &entry) ||
-        !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write)) {
+        !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write) ||
+        !grant(space, device_memory)) {
         if (space != 0) {
             space_destroy(space);
         }
-        return TEXT("The module's code could not be loaded.");
+        return TEXT("The module could not be given its code, memory and device.");
     }
     *copy = (struct copy){.state = ready, .space = space};
     name_set(&copy->module, module);
@@ -224,32 +248,54 @@ static struct text bring(struct span from, uint8_t *to, uint64_t capacity) {
 }
 
 // The core's own operations. A request to the module named CORE is carried out here.
+// Only the manager may use them.
 static void core_operation(struct copy *caller, struct span request) {
     uint8_t record_bytes[256];
     uint8_t code_bytes[name_bytes + 1];
     struct span record_at = {};
     struct span code_at = {};
-    uint8_t reply_bytes[128];
+    uint8_t reply_bytes[256];
     struct builder reply = {.bytes = reply_bytes, .capacity = sizeof reply_bytes};
     span_next(&request, &record_at);
     struct text record = bring(record_at, record_bytes, sizeof record_bytes);
     struct text operation = record_part(record, 0, 0, 0);
     struct text why = TEXT("The core has no such operation.");
-    // START: field 1 is the module's name, field 2 its account, and the record after
-    // it is raw: the module's built code.
-    if (text_same(operation, TEXT("START")) && caller == manager) {
+    build_record(&reply, TEXT("OK"));
+    if (caller != manager) {
+        why = TEXT("Only the manager may ask the core.");
+    } else if (text_same(operation, TEXT("START"))) {
+        // START: field 1 is the module's name, field 2 its account and field 3 the
+        // device memory it is granted. The record after it is raw: the built code.
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
         struct span image = {code_at.space, code_at.address + skip, code_at.length - skip};
         why = skip > code_at.length
                   ? TEXT("The request holds no code.")
-                  : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image);
+                  : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
+                          record_part(record, 3, 0, 0));
+    } else if (text_same(operation, TEXT("HANDOVER"))) {
+        // HANDOVER: replies with a record for each device the boot loader handed over,
+        // laid out as records of the DEVICES file are: field 1 its kind, field 2 its
+        // driver, field 3 its memory, field 4 its interrupt, field 5 what else its
+        // driver needs. For a display that is width, height, row bytes and pixel bytes.
+        const struct display *display = &handed->display;
+        why = (struct text){};
+        if (display->pixels != nullptr) {
+            build_record(&reply, TEXT("DISPLAY"));
+            build_field(&reply, TEXT("DISPLAY"));
+            build_field(&reply, (struct text){});
+            build_number(&reply, field_mark, memory_where(display->pixels));
+            build_number(&reply, subvalue_mark, display->height * display->row_bytes);
+            build_field(&reply, (struct text){});
+            build_number(&reply, field_mark, display->width);
+            build_number(&reply, value_mark, display->height);
+            build_number(&reply, value_mark, display->row_bytes);
+            build_number(&reply, value_mark, display->pixel_bytes);
+        }
     }
     if (why.length > 0) {
         reply_error(&reply, why);
-    } else {
-        build_record(&reply, TEXT("OK"));
     }
     answer(caller, (struct span){0, (uint64_t)reply_bytes, reply.length});
 }
@@ -366,15 +412,19 @@ void copy_fault(struct context *live) {
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     build_record(&request, TEXT("START"));
 
+    // The bundle is a set of records, each a file's name, then a record of that file.
+    // A record of MODULES is a module's name, then a set: its declaration and its CODE.
     struct text bundle = {handover->bundle, handover->bundle_bytes};
     struct text rest = bundle;
     struct text record = {};
     struct text why = TEXT("The bundle holds no manager.");
+    handed = handover;
     while (why.length > 0 && set_next(&rest, &record)) {
-        if (text_same(record_part(record, 0, 0, 0), manager_name)) {
-            struct text code = record_raw(record);
+        if (text_same(record_part(record, 0, 0, 0), TEXT("MODULES")) &&
+            text_same(record_part(record, 1, 0, 0), manager_name)) {
+            struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
-                        (struct span){0, (uint64_t)code.bytes, code.length});
+                        (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){});
         }
     }
     if (why.length > 0) {

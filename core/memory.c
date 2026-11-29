@@ -4,8 +4,21 @@
 // Free pages form a chain: the first word of each holds the physical address of the next.
 static uint64_t direct_map;
 static uint64_t first_free;
+static const struct handover *handed;
 
 void *memory_at(uint64_t physical) { return (void *)(direct_map + physical); }
+
+uint64_t memory_where(const void *pointer) { return (uint64_t)pointer - direct_map; }
+
+bool memory_holds(uint64_t physical, uint64_t length) {
+    for (uint64_t region = 0; region < handed->memory_count; region++) {
+        const struct memory_region *memory = &handed->memory[region];
+        if (physical < memory->base + memory->length && memory->base < physical + length) {
+            return true;
+        }
+    }
+    return false;
+}
 
 void page_give(uint64_t physical) {
     *(uint64_t *)memory_at(physical) = first_free;
@@ -25,10 +38,14 @@ uint64_t page_take(void) {
 }
 
 void memory_start(const struct handover *handover) {
+    handed = handover;
     direct_map = handover->direct_map;
-    for (uint64_t region = 0; region < handover->free_memory_count; region++) {
-        uint64_t base = handover->free_memory[region].base;
-        uint64_t end = base + handover->free_memory[region].length;
+    for (uint64_t region = 0; region < handover->memory_count; region++) {
+        if (!handover->memory[region].free) {
+            continue;
+        }
+        uint64_t base = handover->memory[region].base;
+        uint64_t end = base + handover->memory[region].length;
         // Physical address 0 is left out, because 0 means "no page".
         for (uint64_t page = base == 0 ? page_size : base; page + page_size <= end;
              page += page_size) {

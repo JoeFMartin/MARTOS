@@ -53,6 +53,15 @@ struct text record_part(struct text record, uint64_t field, uint64_t value, uint
     return part;
 }
 
+uint64_t text_number(struct text text) {
+    uint64_t number = 0;
+    for (uint64_t at = 0; at < text.length && text.bytes[at] >= '0' && text.bytes[at] <= '9';
+         at++) {
+        number = number * 10 + text.bytes[at] - '0';
+    }
+    return number;
+}
+
 struct text record_raw(struct text record) {
     uint64_t start = piece(record, field_mark, 0).length + 1;
     return start > record.length ? (struct text){}
@@ -74,6 +83,14 @@ bool set_next(struct text *set, struct text *record) {
     set->bytes += length_bytes + length;
     set->length -= length_bytes + length;
     return true;
+}
+
+struct text set_find(struct text set, struct text identifier) {
+    struct text record = {};
+    while (set_next(&set, &record) && !text_same(record_part(record, 0, 0, 0), identifier)) {
+        record = (struct text){};
+    }
+    return record;
 }
 
 // Adds bytes to the record being written and brings its leading length up to date.
@@ -103,6 +120,16 @@ void build_record(struct builder *builder, struct text identifier) {
 void build_part(struct builder *builder, uint8_t mark, struct text part) {
     add(builder, (struct text){&mark, 1});
     add(builder, part);
+}
+
+void build_number(struct builder *builder, uint8_t mark, uint64_t number) {
+    uint8_t digits[20];
+    uint64_t first = sizeof digits;
+    do {
+        digits[--first] = (uint8_t)('0' + number % 10);
+        number /= 10;
+    } while (number > 0);
+    build_part(builder, mark, (struct text){digits + first, sizeof digits - first});
 }
 
 void reply_error(struct builder *reply, struct text why) {

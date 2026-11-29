@@ -18,7 +18,11 @@ void arch_serial_write(struct text text);
 // Confined memory spaces. A space is named by the physical address of its top table,
 // and 0 names the core's own space, which holds no module. Modules get addresses
 // below module_limit; every space maps the core above that, out of a module's reach.
-enum access { access_write = 1, access_execute = 2 };
+enum access {
+    access_write = 1,
+    access_execute = 2,
+    access_device = 4, // the page is a device's: never cached, never handed out as memory
+};
 uint64_t space_create(void); // returns 0 when memory has run out
 void space_destroy(uint64_t space);
 void space_enter(uint64_t space);

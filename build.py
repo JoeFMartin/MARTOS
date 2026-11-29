@@ -32,8 +32,10 @@ C_FLAGS = [
     "-Wno-c++98-compat",  # the spec's language is not C++
     "-Wno-c++-compat",  # the same
     "-Wno-unsafe-buffer-usage",  # the same: it asks for C++ containers at every array index
-    # And one because it reports no fault, only how C lays out every struct:
+    # And two because they report no fault: how C lays out every struct, and each
+    # returned struct the compiler copied where it could have built it in place.
     "-Wno-padded",
+    "-Wno-nrvo",
 ]
 CORE_FLAGS = [
     "-mcmodel=kernel",  # the core runs in the top 2 GiB of memory
@@ -89,14 +91,42 @@ def build_core():
     return core
 
 
+FIELD = b"\xfe"  # the field mark (runtime/record.h)
+
+
+def record_set(records):
+    """Returns a set: each record led by its length as four bytes, lowest first."""
+    return b"".join(struct.pack("<I", len(record)) + record for record in records)
+
+
+def font(source):
+    """Turns a font's source text into its record in the FONTS file: glyph width and
+    height, then each character in code point order: the code point as four bytes,
+    lowest first, and its rows."""
+    lines = [line.split() for line in source.read_text().splitlines() if line[:1] not in "#"]
+    glyphs = sorted((int(code, 16), bytes(int(row, 16) for row in rows)) for code, *rows in lines[1:])
+    return bytes(int(size) for size in lines[0]) + b"".join(
+        struct.pack("<I", code) + rows for code, rows in glyphs
+    )
+
+
+def system_record(file, name):
+    """Returns a record of one of the system account's files, built from system/."""
+    converters = {"FONTS": font}
+    return converters[file](ROOT / "system" / file / f"{name}.txt")
+
+
 def declare(source, folder):
-    """Turns a module's declaration file into the C that ties requests to its functions.
+    """Turns a module's declaration file into the C that ties requests to its functions,
+    and returns the module's name, the declaration as records, and the C file.
 
     The header declares one function per operation, named do_ and the operation's name
-    in small letters. A module that leaves one out does not link."""
+    in small letters; a module that leaves one out does not link. It also declares each
+    system record the module embeds, named after the file and record in small letters."""
     pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
     name = next(value for key, value in pairs if key == "name")
     operations = [value.split()[0] for key, value in pairs if key == "operation"]
+    embedded = [value.split() for key, value in pairs if key == "embed"]
 
     def text(value):
         return f'{{(const uint8_t *)"{value}", {len(value)}}}'
@@ -104,36 +134,47 @@ def declare(source, folder):
     functions = [f"do_{operation.lower()}" for operation in operations]
     header = [f"// Made from {source.name} by the build.", '#include "module.h"']
     header += [f"operation {function};" for function in functions]
-    table = [f"    {{{text(o)}, {f}}}," for o, f in zip(operations, functions)]
     code = [
         '#include "declared.h"',
         f"const struct text module_name = {text(name)};",
         "const struct operation_entry module_operations[] = {",
-        *table,
+        *[f"    {{{text(o)}, {f}}}," for o, f in zip(operations, functions)],
         "};",
         f"const uint64_t module_operation_count = {len(operations)};",
     ]
+    for file, record in embedded:
+        content = system_record(file, record)
+        variable = f"{file}_{record}".lower()
+        header.append(f"extern const struct text {variable};")
+        code.append(f"static const uint8_t {variable}_bytes[] = {{{', '.join(map(str, content))}}};")
+        code.append(f"const struct text {variable} = {{{variable}_bytes, {len(content)}}};")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "declared.h").write_text("\n".join(header) + "\n")
     (folder / "declared.c").write_text("\n".join(code) + "\n")
-    return name, folder / "declared.c"
+    # As records, a declaration line is its key, then its words; a job is one field.
+    records = [
+        FIELD.join(part.encode() for part in ([key, value] if key == "job" else [key, *value.split()]))
+        for key, value in pairs
+    ]
+    return name, records, folder / "declared.c"
 
 
 def build_bundle():
-    """Builds every module and returns the start-up bundle: a set of records, each a
-    module's name and then its built code."""
+    """Builds every module and returns the start-up bundle: a set of records, each the
+    name of a system file and then a record of that file. A record of MODULES is the
+    module's name, then a set: its declaration's lines and its built code, CODE."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
-    bundle = b""
+    bundle = []
     for source in sorted((ROOT / "modules").iterdir()):
         folder = BUILD / "modules" / source.name
-        name, table = declare(source / f"{source.name}.decl", folder)
+        name, declaration, table = declare(source / f"{source.name}.decl", folder)
         objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
         built = folder / f"{source.name}.elf"
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
-        record = name.encode() + b"\xfe" + built.read_bytes()
-        bundle += struct.pack("<I", len(record)) + record
-    return bundle
+        module = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
+        bundle.append(FIELD.join([b"MODULES", name.encode(), module]))
+    return record_set(bundle)
 
 
 SECTOR = 512

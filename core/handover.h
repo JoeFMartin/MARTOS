@@ -15,16 +15,18 @@ struct display {
     uint64_t pixel_bytes; // bytes in one pixel
 };
 
-// A stretch of memory nothing else is using, in whole pages.
+// A stretch of the machine's memory, in whole pages. Addresses outside every region
+// are not memory: they belong to devices or to nothing.
 struct memory_region {
     uint64_t base; // physical address
     uint64_t length;
+    bool free; // nothing is using it, so the core may hand it out
 };
 
 struct handover {
     struct display display;
-    const struct memory_region *free_memory;
-    uint64_t free_memory_count;
+    const struct memory_region *memory;
+    uint64_t memory_count;
     uint64_t direct_map; // the loader mapped all memory here: physical address 0 is at this address
     const uint8_t *bundle; // the start-up modules, as a set of records: name, then built code
     uint64_t bundle_bytes;
