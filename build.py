@@ -76,11 +76,15 @@ def compile_into(folder, sources, *flags):
 
 
 def build_core():
-    """Compiles and links the core, and returns the path of the result."""
+    """Compiles and links the core, and returns the path of the result and the core's
+    built form. The core has a declaration as a module has (spec section 4, "The
+    core"): the build makes its parameters and events from it."""
+    name, pairs, declaration, table = declare(ROOT / "core" / "core.decl", BUILD / "core")
     sources = [
         *(ROOT / "core").glob("*.c"),
         *(ROOT / "core" / PROCESSOR).glob("*.[cs]"),
         ROOT / "runtime" / "record.c",  # the core reads and writes records too
+        table,
     ]
     core = BUILD / "core.elf"
     run(
@@ -88,10 +92,10 @@ def build_core():
         *LINK_FLAGS,
         "--image-base=0xffffffff80000000",  # the boot protocol wants the core in the top 2 GiB
         "--entry=loader_entry",
-        *compile_into(BUILD / "core", sources, *CORE_FLAGS),
+        *compile_into(BUILD / "core", sources, *CORE_FLAGS, f"-I{BUILD / 'core'}"),
         *("-o", core),
     )
-    return core
+    return core, built_form(name, pairs, declaration, core)
 
 
 FIELD = b"\xfe"  # the field mark (runtime/record.h)
@@ -148,6 +152,11 @@ def declare(source, folder):
         # Each module has a parameter for the lowest severity it records (spec section 2).
         pairs.append(["parameter", "LOWEST TEXT - - NOTE live"])
         parameters.append(pairs[-1][1].split())
+    if name != "CORE":
+        # And one for its priority level, which starts as its declaration says (section 6).
+        level = next((value for key, value in pairs if key == "priority"), "normal")
+        pairs.append(["parameter", f"PRIORITY TEXT - - {level} live"])
+        parameters.append(pairs[-1][1].split())
     takes_settings = ["SETTINGS" in value.split()[1:] for key, value in pairs if key == "operation"]
 
     def text(value):
@@ -155,18 +164,19 @@ def declare(source, folder):
 
     functions = [f"do_{operation.lower()}" for operation in operations]
     header = [f"// Made from {source.name} by the build.", '#include "module.h"']
-    header += [f"operation {function};" for function in functions]
-    code = [
-        '#include "declared.h"',
-        f"const struct text module_name = {text(name)};",
-        "const struct operation_entry module_operations[] = {",
-        *[
-            f"    {{{text(o)}, {f}, {str(s).lower()}}},"
-            for o, f, s in zip(operations, functions, takes_settings)
-        ],
-        "};",
-        f"const uint64_t module_operation_count = {len(operations)};",
-    ]
+    code = ['#include "declared.h"']
+    if name != "CORE":  # the core's requests do not come in the way a module's do
+        header += [f"operation {function};" for function in functions]
+        code += [
+            f"const struct text module_name = {text(name)};",
+            "const struct operation_entry module_operations[] = {",
+            *[
+                f"    {{{text(o)}, {f}, {str(s).lower()}}},"
+                for o, f, s in zip(operations, functions, takes_settings)
+            ],
+            "};",
+            f"const uint64_t module_operation_count = {len(operations)};",
+        ]
     if events:
         header.append("enum event { " + ", ".join(f"event_{event.lower()}" for event, severity in events) + " };")
         header.append("// Records one of the events the declaration lists, with a line of detail.")
@@ -239,10 +249,21 @@ def declare(source, folder):
     return name, pairs, records, folder / "declared.c"
 
 
+def built_form(name, pairs, declaration, built):
+    """Returns what the build keeps of a built module: its built form (a set of
+    records: its declaration's lines and then its code, CODE), whether its declaration
+    puts it in the start-up bundle, and for the bundle each setting and its default."""
+    code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
+    settings = [
+        f"{name}.{value.split()[0]}^{value.split()[4]}".replace("^", "\xfe").encode("latin-1")
+        for key, value in pairs
+        if key == "parameter"
+    ]
+    return code, ["startup", "bundle"] in pairs, settings
+
+
 def build_modules():
-    """Builds every module. Returns, for each, its built form (a set of records: its
-    declaration's lines and then its built code, CODE) and whether its declaration
-    puts it in the start-up bundle."""
+    """Builds every module. Returns, for each, what built_form says."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
     modules = {}
@@ -253,14 +274,7 @@ def build_modules():
         built = folder / f"{source.name}.elf"
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
 
-        code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
-        # For the bundle: each setting and its default.
-        settings = [
-            f"{name}.{value.split()[0]}^{value.split()[4]}".replace("^", "\xfe").encode("latin-1")
-            for key, value in pairs
-            if key == "parameter"
-        ]
-        modules[name] = (code, ["startup", "bundle"] in pairs, settings)
+        modules[name] = built_form(name, pairs, declaration, built)
     return modules
 
 
@@ -504,8 +518,9 @@ def main():
         for path in (ROOT / folder).rglob("*.[ch]")
     ]
     run(tool("clang-format"), "-i", *sources)
-    core = build_core()
+    core, core_form = build_core()
     modules = build_modules()
+    modules["CORE"] = core_form
     # The start-up bundle is a set of records, each the name of a system file and then
     # a record of that file: the modules whose declarations say "startup: bundle", and
     # their settings. It is kept twice, each copy with room to grow, so that the running
@@ -514,7 +529,7 @@ def main():
     bundle = record_set(
         [
             *[FIELD.join([b"MODULES", name.encode(), code]) for name, (code, bundled, s) in modules.items() if bundled],
-            *[b"PARAMETERS" + FIELD + setting for name, (c, bundled, settings) in modules.items() if bundled for setting in settings],
+            *[b"PARAMETERS" + FIELD + setting for name, (c, bundled, settings) in modules.items() if bundled or name == "CORE" for setting in settings],
         ]
     )
     limine = ROOT / "boot" / "limine"

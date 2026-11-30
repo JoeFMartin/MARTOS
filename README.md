@@ -49,7 +49,11 @@ against. The boot loader is in the repository.
   (`runtime/abi.h`). The core copies each message into fresh memory of the receiver
   and puts the caller's account in front of every request.
 - **The core's own operations** are reached the same way, as requests to the module
-  named `CORE`.
+  named `CORE`. The core has a declaration, `core/core.decl`, as a module has: it is in
+  the module index, its turn length, the share kept for lower levels and the reply time
+  limit are parameters that change live, and it records events (a module faulting, a
+  module overdue with a reply). Every module also has a parameter PRIORITY, which starts
+  as its declaration says; changing it changes the level the core runs the module at.
 - **A declaration file** holds `key: value` lines. The build turns it into the table
   that ties each operation to the module's function `do_<operation>`.
 - **A built module** is a set of records: its declaration's lines and its code.
@@ -233,6 +237,6 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned:
-parameters for the core and the rest of the modules' constants, moving memory to
-disk, replacing and restarting modules, device confinement, more than one processor.
+Not there yet, in the order planned: per-run modules and modules owned by an account,
+records passed between modules as streams, the build's reports, memory limits and
+moving memory to disk, device confinement, more than one processor.

@@ -1,0 +1,22 @@
+name: CORE
+job: Gives modules their confined memory and their turns, and carries messages between them.
+startup: boot
+parameter: TURN NUMBER 1 100 2 live
+parameter: SPARE NUMBER 2 1000 20 live
+parameter: REPLYLIMIT NUMBER 1 86400 30 live
+event: FAULTED WARNING
+event: OVERDUE WARNING
+operation: TIME
+operation: TIMER
+operation: MEMORY
+operation: LEVEL
+operation: CLOCK
+operation: START
+operation: STOP
+operation: ACCOUNT
+operation: TASKS
+operation: GRANT
+operation: HANDOVER
+operation: HOLD
+operation: SWAP
+operation: POWER

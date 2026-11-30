@@ -1,5 +1,6 @@
 #include "copy.h"
 #include "abi.h"
+#include "declared.h"
 #include "image.h"
 #include "memory.h"
 
@@ -7,11 +8,10 @@ constexpr uint64_t most_copies = 64;
 constexpr uint64_t name_bytes = 32;
 constexpr uint64_t stack_bytes = 16 * page_size;
 
-// Scheduling (spec section 6). Copies at one priority level take equal turns, and
-// every so often a turn goes to the lowest level first, so none starves.
+// Scheduling (spec section 6). Copies at one priority level take equal turns, as
+// many ticks long as the core's parameter TURN says, and one turn in as many as its
+// parameter SPARE says goes to the lowest level first, so none starves.
 constexpr uint64_t ticks_per_second = 100;
-constexpr uint64_t turn_ticks = 2;
-constexpr uint64_t spare_turn = 20; // one turn in this many
 static const struct text levels[] = {
     {(const uint8_t *)"interactive", 11},
     {(const uint8_t *)"normal", 6},
@@ -402,6 +402,15 @@ static void core_operation(struct copy *caller, struct span request) {
         if (why.length == 0) {
             started_at = text_number(record_part(record, 1, 0, 0)) - ticks / ticks_per_second;
         }
+    } else if (text_same(operation, TEXT("LEVEL"))) {
+        // LEVEL: the caller's priority level from now on is the one field 1 names.
+        why = TEXT("The levels are interactive, normal and background.");
+        for (uint64_t index = 0; index < level_count; index++) {
+            if (text_same(record_part(record, 1, 0, 0), levels[index])) {
+                caller->level = index;
+                why = (struct text){};
+            }
+        }
     } else if (text_same(operation, TEXT("MEMORY"))) {
         // MEMORY: gives the caller fresh memory, as many bytes as field 1 says. The
         // reply's record AT says in field 1 where it is. A module that drives a device
@@ -662,11 +671,11 @@ static void fail(struct copy *copy) {
 // A copy that has waited too long for a reply marks a module that has stopped
 // answering. The one to blame is at the end of the chain of copies waiting on each
 // other: the one that is not itself waiting for a reply.
-constexpr uint64_t reply_limit = 30 * ticks_per_second;
 
 static void fail_overdue(void) {
     for (struct copy *caller = copies; caller < copies + most_copies; caller++) {
-        if (caller->state != awaiting || ticks - caller->asked_at <= reply_limit) {
+        if (caller->state != awaiting ||
+            ticks - caller->asked_at <= parameter_replylimit * ticks_per_second) {
             continue;
         }
         struct copy *blamed = nullptr;
@@ -680,6 +689,7 @@ static void fail_overdue(void) {
             }
         }
         if (blamed != nullptr) {
+            event(event_overdue, name_text(&blamed->module));
             fail(blamed);
             return;
         }
@@ -752,39 +762,85 @@ static void call(struct copy *caller) {
     }
 }
 
-static void post(struct copy *sender) {
-    uint8_t name_buffer[name_bytes];
-    struct span name_at = {sender->space, trap_argument(&sender->context, 1),
-                           trap_argument(&sender->context, 2)};
-    struct span request = {sender->space, trap_argument(&sender->context, 3),
-                           trap_argument(&sender->context, 4)};
-    struct copy *target = find(bring(name_at, name_buffer, sizeof name_buffer));
+// Leaves a posted message waiting for a copy: a request from the bytes given, made
+// for the account and by the module named. Returns false if it could not be left.
+static bool post_to(struct copy *target, struct span request, const struct name *account,
+                    const struct name *module) {
     uint64_t page = target != nullptr && target->post_count < most_posts &&
                             request.length <= page_size - sizeof(struct post)
                         ? page_take()
                         : 0;
-    trap_result(&sender->context, 0);
     if (page == 0) {
-        return;
+        return false;
     }
     struct post *post = memory_at(page);
     if (!space_copy(0, (uint64_t)post->bytes, request)) {
         page_give(page);
-        return;
+        return false;
     }
+    post->next = 0;
     post->length = request.length;
-    post->account = sender->serving != nullptr ? sender->acting : sender->account;
-    post->module = sender->module;
+    post->account = *account;
+    post->module = *module;
     uint64_t *last = &target->posts;
     while (*last != 0) {
         last = &((struct post *)memory_at(*last))->next;
     }
     *last = page;
     target->post_count++;
-    trap_result(&sender->context, 1);
     if (target->state == receiving) {
         offer(target);
     }
+    return true;
+}
+
+// The core records its events as a module does (spec section 4, "The core"): the
+// build's event() calls this, which posts the events module what the runtime
+// library's function of the same name would.
+void module_record(struct text name, struct text severity, struct text lowest, struct text detail) {
+    uint8_t bytes[256];
+    struct builder record = {.bytes = bytes, .capacity = sizeof bytes};
+    struct name core = {};
+    (void)lowest; // the core records few events, and all of them
+    name_set(&core, TEXT("CORE"));
+    build_record(&record, TEXT("RECORD"));
+    build_field(&record, name);
+    build_field(&record, severity);
+    build_field(&record, detail);
+    post_to(find(TEXT("EVENTS")), (struct span){0, (uint64_t)bytes, record.length},
+            &the_core.account, &core);
+}
+
+static void post(struct copy *sender) {
+    uint8_t name_buffer[name_bytes];
+    struct span name_at = {sender->space, trap_argument(&sender->context, 1),
+                           trap_argument(&sender->context, 2)};
+    struct span request = {sender->space, trap_argument(&sender->context, 3),
+                           trap_argument(&sender->context, 4)};
+    struct text name = bring(name_at, name_buffer, sizeof name_buffer);
+    if (text_same(name, TEXT("CORE"))) {
+        // The core's settings arrive as any module's do: the request SETTINGS, each
+        // record after it a parameter's name and its new value. Only the manager and
+        // the parameters module send them.
+        uint8_t bytes[512];
+        struct text set = bring(request, bytes, sizeof bytes);
+        struct text record = {};
+        bool trusted =
+            sender == manager || text_same(name_text(&sender->module), TEXT("PARAMETERS"));
+        bool settings =
+            set_next(&set, &record) && text_same(record_part(record, 0, 0, 0), TEXT("SETTINGS"));
+        while (trusted && settings && set_next(&set, &record)) {
+            module_setting(record_part(record, 0, 0, 0), record_part(record, 1, 0, 0), true);
+        }
+        trap_result(&sender->context, trusted && settings ? 1 : 0);
+        return;
+    }
+    trap_result(&sender->context,
+                post_to(find(name), request,
+                        sender->serving != nullptr ? &sender->acting : &sender->account,
+                        &sender->module)
+                    ? 1
+                    : 0);
 }
 
 // Gives a receiving copy the next thing waiting for it: a request from the core
@@ -876,7 +932,7 @@ static void reply(struct copy *copy) {
 static struct copy *choose(void) {
     static uint64_t turns;
     static uint64_t last;
-    bool spare = ++turns % spare_turn == 0;
+    bool spare = ++turns % parameter_spare == 0;
     for (uint64_t rank = 0; rank < level_count; rank++) {
         uint64_t level = spare ? level_count - 1 - rank : rank;
         for (uint64_t step = 1; step <= most_copies; step++) {
@@ -896,7 +952,7 @@ static struct copy *choose(void) {
 static void run(struct context *live) {
     if (current == nullptr || current->state != ready) {
         current = choose();
-        turn_left = turn_ticks;
+        turn_left = parameter_turn;
     }
     if (current != nullptr) {
         *live = current->context;
@@ -1001,12 +1057,26 @@ void copy_signal(struct context *live, uint64_t line) {
 }
 
 void copy_fault(struct context *live) {
+    event(event_faulted, name_text(&current->module));
     fail(current);
     run(live);
 }
 
 [[noreturn]] void copies_start(const struct handover *handover) {
     handed = handover;
+    name_set(&the_core.account, system_account);
+    // The core's own settings, as the bundle holds them (spec section 8, "Startup
+    // order"), unless a recovery start was chosen.
+    struct text record = {};
+    for (struct text rest = {handed->bundle, handed->bundle_bytes};
+         !handed->recovery && set_next(&rest, &record);) {
+        struct text setting = record_part(record, 1, 0, 0);
+        if (text_same(record_part(record, 0, 0, 0), TEXT("PARAMETERS")) && setting.length > 5 &&
+            text_same((struct text){setting.bytes, 5}, TEXT("CORE."))) {
+            module_setting((struct text){setting.bytes + 5, setting.length - 5},
+                           record_part(record, 2, 0, 0), true);
+        }
+    }
     struct text why = manager_start(false);
     if (why.length > 0) {
         arch_serial_write(TEXT("MartinOS: start-up failed: "));

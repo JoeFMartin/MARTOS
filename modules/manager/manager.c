@@ -389,12 +389,14 @@ static struct text start_from_disk(void) {
             why = why.length > 0 ? why : start_plain(name, module);
         }
     }
-    // Every module started before its settings could be read gets them now.
+    // Every module started before its settings could be read gets them now, and so
+    // does the core.
     for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
         if (running[place][0] != 0 && !text_same(name_of(running[place]), TEXT("TERMINAL"))) {
             settle(name_of(running[place]));
         }
     }
+    settle(TEXT("CORE"));
     return why;
 }
 
@@ -954,7 +956,7 @@ static void bundle_keep(void) {
             name.length--;
         }
         name.length -= name.length > 0 ? 1 : 0;
-        if (bundled(&name, none).length > 0) {
+        if (bundled(&name, none).length > 0 || text_same(name, TEXT("CORE"))) {
             build_record(&fresh, TEXT("PARAMETERS"));
             build_field(&fresh, setting);
             build_field(&fresh, record_part(entry, 1, 0, 0));
@@ -994,7 +996,7 @@ void do_bundle(const struct request *request, struct builder *reply) {
     struct text name = record_part(request->record, 1, 0, 0);
     struct text none = {};
     (void)reply;
-    if (bundled(&name, none).length > 0) {
+    if (bundled(&name, none).length > 0 || text_same(name, TEXT("CORE"))) {
         bundle_keep();
     }
 }
