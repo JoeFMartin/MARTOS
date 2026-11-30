@@ -253,8 +253,9 @@ void do_drive(const struct request *request, struct builder *reply) {
     doorbells = capabilities + (read32(capabilities + 0x14) & ~3u);
     runtime = capabilities + (read32(capabilities + 0x18) & ~31u);
     context_bytes = read32(capabilities + 0x10) & 4 ? 64 : 32;
-    if (!take_pool() || !route_signal(text_number(record_part(request->record, 2, 0, 0)),
-                                      text_number(record_part(request->record, 3, 0, 0)))) {
+    if ((pool_at == 0 && !take_pool()) ||
+        !route_signal(text_number(record_part(request->record, 2, 0, 0)),
+                      text_number(record_part(request->record, 3, 0, 0)))) {
         reply_error(reply, TEXT("The USB controller could not be set up."));
         return;
     }
@@ -266,6 +267,13 @@ void do_drive(const struct request *request, struct builder *reply) {
     while ((read32(operational + command) & 2) != 0 ||
            (read32(operational + status) & 1 << 11) != 0) {
     }
+    // Told to drive a second time (the controller was found again), this driver starts
+    // afresh as the controller has: it forgets every device, and uses its pool again.
+    memset((void *)pool_at, 0, pool_pages * page);
+    memset(slots, 0, sizeof slots);
+    pool_used = 0;
+    event_next = 0;
+    event_cycle = 1;
     // Give it the table of slot contexts, any scratch pages it asks for, the command
     // ring and the event ring.
     uint32_t wants = read32(capabilities + 0x08);
@@ -427,6 +435,9 @@ void do_endpoint(const struct request *request, struct builder *reply) {
         return;
     }
     struct listening *listening = &slot->endpoints[endpoint];
+    if (listening->data != nullptr) {
+        return; // set up already: a new version of the device's driver is asking again
+    }
     listening->data = page_new(&listening->data_physical);
     if (listening->data == nullptr || !ring_new(&listening->ring)) {
         reply_error(reply, TEXT("The USB controller needs more memory than was set aside."));
@@ -460,10 +471,13 @@ void do_listen(const struct request *request, struct builder *reply) {
         reply_error(reply, TEXT("That endpoint has not been set up."));
         return;
     }
+    bool asked = listening->listener_length > 0; // the next data has been asked for already
     listening->length = (uint32_t)text_number(record_part(request->record, 3, 0, 0));
     listening->listener_length = listener.length;
     memcpy(listening->listener, listener.bytes, listener.length);
-    listen_again((uint32_t)number, endpoint);
+    if (!asked) {
+        listen_again((uint32_t)number, endpoint);
+    }
 }
 
 // SIGNAL: the core's request when the controller signals while this driver is idle.

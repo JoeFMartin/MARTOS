@@ -362,8 +362,13 @@ Not there yet: sending a request without waiting for the reply; devices coming a
 going while the system runs; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes. Two faults
-are known and not yet found: replacing the keyboard driver (HID) or the device finder
-while it runs leaves the keyboard dead until the next start, so those are better
-rebuilt with `py build.py self` for now, and once in many runs of the whole-system test
-the core has faulted while modules were being replaced (it now says how it got there).
+a long chain's output as it comes; removing a module. One fault is known and not yet
+found: once in many runs of the whole-system test the core has faulted while modules
+were being replaced (it now says how it got there).
+
+Every driver can be replaced while it runs, the keyboard's among them. A new version is
+made ready beside the old under another name, and what it asks for meanwhile it asks in
+the module's own name (the core stamps its requests so), so that a device's data, which
+the USB controller's driver posts to whoever asked, still reaches it once the names are
+swapped. A driver told to drive its device a second time, as all are when the device
+finder is replaced, starts afresh.

@@ -42,6 +42,8 @@ struct copy {
     uint64_t space;
     uint64_t level;           // its priority: an index into levels
     struct name module;       // the name requests reach it by
+    struct name known;        // the name its requests are stamped with: its module's, also
+                              // while it runs beside the version it is to replace
     struct name account;      // the account it runs for
     struct name acting;       // the account of the request it is handling
     struct copy *serving;     // whose request it is handling
@@ -233,7 +235,7 @@ static void take(struct copy *target) {
         bool own = trap_argument(&caller->context, 0) == trap_call_own;
         const struct name *account =
             caller->serving != nullptr && !own ? &caller->acting : &caller->account;
-        if (hand_over(target, caller, account, name_text(&caller->module), &request, 1)) {
+        if (hand_over(target, caller, account, name_text(&caller->known), &request, 1)) {
             caller->state = awaiting;
             caller->asked_at = ticks;
             current = target;
@@ -383,7 +385,7 @@ static bool account_over(struct text account, uint64_t more) {
 // nothing.
 static struct text start(struct text module, struct text account, struct span image,
                          struct text device_memory, struct text level, struct text copy_of,
-                         uint64_t limit, bool stays) {
+                         uint64_t limit, bool stays, struct text known) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -431,6 +433,7 @@ static struct text start(struct text module, struct text account, struct span im
         }
     }
     name_set(&copy->module, module);
+    name_set(&copy->known, known.length > 0 ? known : module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
     // A copy made for one call takes one caller; a module an account owns, whose name
@@ -666,8 +669,10 @@ static void core_operation(struct copy *caller, struct span request) {
         // memory it is granted, field 4 its priority level, and field 5 the module it
         // is a copy of, if it is made for one call to that module, and field 6 the
         // most memory it may have, in kilobytes, and field 7 STAYS if its memory is
-        // never to be moved to disk. The record after it is raw: the built code. The
-        // reply holds the record AT (see build_at).
+        // never to be moved to disk, and field 8 the module it is a new version of, if
+        // it is started beside the old one: what it asks for while it is made ready is
+        // asked in that module's name, which it will have (see SWAP). The record after
+        // it is raw: the built code. The reply holds the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -678,7 +683,7 @@ static void core_operation(struct copy *caller, struct span request) {
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0),
                           record_part(record, 5, 0, 0),
                           text_number(record_part(record, 6, 0, 0)) * 1024 / page_size,
-                          record_part(record, 7, 0, 0).length > 0);
+                          record_part(record, 7, 0, 0).length > 0, record_part(record, 8, 0, 0));
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
@@ -780,6 +785,7 @@ static void core_operation(struct copy *caller, struct span request) {
             fresh->account = account; // it carries on for the account the old one ran for
             fresh->module = (struct name){};
             name_set(&fresh->module, record_part(record, 1, 0, 0));
+            fresh->known = fresh->module;
             release(fresh);
             if (fresh->state == receiving) {
                 offer(fresh);
@@ -899,7 +905,7 @@ static struct text manager_start(bool again) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
                         (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){}, (struct text){}, 0, true);
+                        (struct text){}, (struct text){}, 0, true, (struct text){});
         }
     }
     if (why.length == 0) {
@@ -1166,7 +1172,7 @@ static void post(struct copy *sender) {
     trap_result(&sender->context,
                 post_to(find(name), request,
                         sender->serving != nullptr ? &sender->acting : &sender->account,
-                        &sender->module)
+                        &sender->known)
                     ? 1
                     : 0);
 }

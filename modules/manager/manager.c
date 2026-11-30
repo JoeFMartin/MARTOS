@@ -122,9 +122,10 @@ static struct text bundled(struct text *name, struct text kind) {
 // its work is done, and is not started again if it fails.
 static struct text copy_for; // the account the module being started is a copy for; else nothing
 static uint64_t copies_made;
-static struct text last_copy; // the name of the copy made last
-static bool copy_standing;    // the copy to make is the standing one of a module its account owns
-static bool disk_ready;       // the system's files can be read: storage and its disk are running
+static struct text last_copy;  // the name of the copy made last
+static struct text copy_known; // the module the one being started is a new version of; else nothing
+static bool copy_standing;     // the copy to make is the standing one of a module its account owns
+static bool disk_ready;        // the system's files can be read: storage and its disk are running
 
 // Starts a module from its built form, with the device memory it is granted. The
 // core's answer says where that memory went. A module whose declaration says
@@ -139,7 +140,9 @@ static struct text start_module(struct text name, struct text module, struct tex
     struct text made_for = copy_for;
     struct text copy_of = {};
     bool standing = copy_standing;
+    struct text known = copy_known;
     copy_for = (struct text){};
+    copy_known = (struct text){};
     copy_standing = false;
     if (made_for.length > 0) {
         // A copy for one call is the module's name, # and a number; the one running
@@ -193,6 +196,7 @@ static struct text start_module(struct text name, struct text module, struct tex
     build_field(&request, declares(module, TEXT("stays"), TEXT("yes")) && made_for.length == 0
                               ? TEXT("STAYS")
                               : (struct text){});
+    build_field(&request, known);
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -1549,6 +1553,10 @@ void do_switch(const struct request *request, struct builder *reply) {
             memcpy(spare_bytes, answer.bytes, answer.length);
             state = (struct text){spare_bytes, answer.length};
         }
+        // Whatever the new version asks for while it is made ready, it asks in the
+        // module's name: a driver that has its device's data posted to it must still
+        // get that data once the names are swapped.
+        copy_known = name;
         why = drives ? why : start_module(fresh, module, (struct text){}, &answer);
     }
     for (uint64_t index = 0; drives && why.length == 0 && index < device_count; index++) {
@@ -1556,6 +1564,7 @@ void do_switch(const struct request *request, struct builder *reply) {
             why = give(&devices[index], fresh, module);
         }
     }
+    copy_known = (struct text){};
     if (why.length == 0 && operates(module, TEXT("TAKE"))) {
         ask.length = 0;
         build_record(&ask, TEXT("TAKE"));

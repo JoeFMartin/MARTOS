@@ -8,6 +8,7 @@ type enter system
 type copy code terminal to code
 type copy code storage to code
 type copy code display to code
+type copy code hid to code
 type set parameters storage.writewait value to 1
 type set parameters reader.confirmover value to 7
 type enter home
@@ -30,8 +31,9 @@ type y
 < OK^*
 < READER.CONFIRMOVER^8^1^NUMBER^0^1000000^LIVE
 < STORAGE.WRITEWAIT^600^0^NUMBER^0^3600^LIVE
-> READ^OLDCODE^TERMINAL]STORAGE]DISPLAY
-< OK^1]1]1
+> READ^OLDCODE^TERMINAL]STORAGE]DISPLAY]HID
+< OK^1]1]1]1
 < TERMINAL^*
 < STORAGE^*
 < DISPLAY^*
+< HID^*
