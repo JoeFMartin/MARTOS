@@ -322,6 +322,19 @@ is a parameter of the keyboard driver (the US layout is built in; others are rec
 of KEYBOARDS, such as DVORAK). If the display module is left stopped, the text-only
 display takes the screen, so that an alert can still be shown.
 
+Each window has a picture of its own (spec section 12). A window's frame is drawn once,
+into that picture, and the screen is put together from the pictures: only the part a
+change touches, which for a new frame is the rows of the picture that came out different.
+So moving, raising or uncovering a window asks nothing of its program, and a key typed
+at the terminal sends one line of pixels to the screen, not all of it. A colour of eight
+digits is partly see-through, its last two saying how solid it is (FFFFFF80 is white,
+half solid), and so is a picture a program sends, pixel by pixel; one routine does all
+the mixing. A window's picture takes as much memory as the screen's, and one account's
+windows may take as much as the display's parameter PICTURES says, in megabytes.
+`tests/display/pictures.txt` holds the display to the screen it must show, pixel for
+pixel, at each line "screen" (a number made from every pixel; a wrong one is answered
+with the right one).
+
 A module whose declaration says `lifetime: per-run` is a program: each call to it
 gets a copy of its own, named after the module with # and a number, running for the
 caller's account. The copy ends itself when its work is done (`module_end`), is not

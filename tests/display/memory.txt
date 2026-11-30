@@ -1,0 +1,29 @@
+# A window's picture takes as much memory as the screen's, and the pictures of one
+# account's windows may take only so much: the parameter PICTURES, 32 megabytes unless
+# it is changed, which at this screen's size is eight windows. The terminal's window
+# is not counted, nor are the system account's (spec section 12, "Window pictures").
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+= HOME
+from TERMINAL
+> OPEN^Terminal^^^2
+< OK
+< WINDOW^1^1280^800^16^16
+from GAME
+repeat 8
+> OPEN^Game {#}^100^100
+< OK
+< WINDOW^*
+> OPEN^One too many^100^100
+< ERROR^That account's windows may not take more memory: close one first.
+> CLOSE^3
+< OK
+> OPEN^In its place^100^100
+< OK
+< WINDOW^10^100^100^16^16
+= SYSTEM
+> OPEN^The system's^100^100
+< OK
+< WINDOW^11^100^100^16^16

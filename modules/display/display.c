@@ -1,15 +1,18 @@
-// The display module (spec section 7). It alone touches the screen. A program opens
-// a window and sends, in one message, everything the window shows, as drawing
-// instructions; the module keeps each window's last frame and puts the screen together
-// from them. The terminal's window is the whole screen, and the strip at its bottom
-// that holds the input line is never covered.
+// The display module (spec sections 7 and 12). It alone touches the screen. A program
+// opens a window and sends, in one message, everything the window shows, as drawing
+// instructions. The module draws them once, into a picture it keeps for that window,
+// and puts the screen together from the windows' pictures: only the part of it that
+// a change touches. The terminal's window is the whole screen, and the strip at its
+// bottom that holds the input line is never covered.
 #include "abi.h"
 #include "declared.h"
 
-// The screen, which the core put at device_base, and the picture being put together
-// for it. A pixel is 32 bits: red, green and blue in its low three bytes.
+// The screen, which the core put at device_base, and the picture put together for it.
+// A pixel is 32 bits: red, green and blue in its low three bytes. Where a colour is
+// drawn with, its top byte says how far what is under it shows through: 0, not at all.
 static uint32_t *const screen = (uint32_t *)device_base;
 static uint32_t *picture;
+static uint32_t *fresh; // where a window's frame is drawn, before its picture is brought up to date
 static int64_t width, height, row_pixels;
 
 // How things look (spec section 7, "Appearance"). The colours are parameters, each
@@ -57,6 +60,8 @@ struct window {
     uint64_t title_length;
     int64_t x, y, wide, high; // where its contents are on the screen
     uint64_t raised;          // the window raised last is in front
+    uint32_t *pixels;         // its picture: what its last frame draws, a row after a row
+    bool redo; // the picture is of another size, or other colours: all of it is to be drawn
     uint64_t frame_length;
     uint8_t frame[frame_room]; // its last frame: a set of drawing instructions
 };
@@ -107,10 +112,37 @@ static struct {
     uint64_t room; // how many pixels the memory at pixels can hold
 } pictures[most_pictures];
 
-// What may be drawn on just now.
+// What is being drawn on just now: a picture, whose rows are so many pixels wide, and
+// the part of it that may be drawn on.
 static struct {
+    uint32_t *pixels;
+    int64_t wide;
     int64_t left, top, right, bottom;
 } clip;
+
+static void draw_on(uint32_t *pixels, int64_t wide, int64_t left, int64_t top, int64_t right,
+                    int64_t bottom) {
+    clip.pixels = pixels;
+    clip.wide = wide;
+    clip.left = left;
+    clip.top = top;
+    clip.right = right;
+    clip.bottom = bottom;
+}
+
+// Mixes a colour into what is under it (spec section 12, "Window pictures"): the one
+// routine by which anything is seen through anything.
+static uint32_t blend(uint32_t under, uint32_t colour) {
+    uint32_t through = colour >> 24;
+    uint32_t mixed = 0;
+    for (uint32_t shift = 0; shift < 24; shift += 8) {
+        mixed |= (((colour >> shift & 0xff) * (255 - through) + (under >> shift & 0xff) * through +
+                   127) /
+                  255)
+                 << shift;
+    }
+    return mixed;
+}
 
 static void fill(int64_t x, int64_t y, int64_t wide, int64_t high, uint32_t colour) {
     int64_t left = x < clip.left ? clip.left : x;
@@ -118,8 +150,9 @@ static void fill(int64_t x, int64_t y, int64_t wide, int64_t high, uint32_t colo
     int64_t right = x + wide > clip.right ? clip.right : x + wide;
     int64_t bottom = y + high > clip.bottom ? clip.bottom : y + high;
     for (int64_t row = top; row < bottom; row++) {
+        uint32_t *pixels = clip.pixels + row * clip.wide;
         for (int64_t column = left; column < right; column++) {
-            picture[row * width + column] = colour;
+            pixels[column] = colour >> 24 == 0 ? colour : blend(pixels[column], colour);
         }
     }
 }
@@ -170,7 +203,8 @@ static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
 }
 
 // A colour in an instruction is one of the appearance's names, or six hexadecimal
-// digits: red, green, blue.
+// digits: red, green, blue. Two more digits say how solid it is: FF wholly, 00 not at
+// all, so that what is under it shows through.
 static uint32_t colour_of(struct text text) {
     if (text_same(text, TEXT("BACKGROUND"))) {
         return background;
@@ -184,6 +218,10 @@ static uint32_t colour_of(struct text text) {
     if (text_same(text, TEXT("DIM"))) {
         return dimmed;
     }
+    if (text.length == 8) {
+        return shade((struct text){text.bytes, 6}) | (255 - shade((struct text){text.bytes + 6, 2}))
+                                                         << 24;
+    }
     return text.length == 6 ? shade(text) : text_colour;
 }
 
@@ -195,8 +233,9 @@ static int64_t number(struct text record, uint64_t field) {
     return negative ? -value : value;
 }
 
-// Draws a window's frame. The instructions, each a record (spec section 7, "How
-// programs draw"), with positions measured from the window's top left corner:
+// Draws a window's frame on what is being drawn on. The instructions, each a record
+// (spec section 7, "How programs draw"), with positions measured from the window's top
+// left corner:
 //     RECT   x, y, width, height, colour
 //     LINE   x, y, to x, to y, colour
 //     TEXT   x, y, colour, the text
@@ -206,13 +245,13 @@ static void draw(const struct window *window) {
     struct text record = {};
     while (set_next(&frame, &record)) {
         struct text kind = record_part(record, 0, 0, 0);
-        int64_t x = window->x + number(record, 1);
-        int64_t y = window->y + number(record, 2);
+        int64_t x = number(record, 1);
+        int64_t y = number(record, 2);
         if (text_same(kind, TEXT("RECT"))) {
             fill(x, y, number(record, 3), number(record, 4),
                  colour_of(record_part(record, 5, 0, 0)));
         } else if (text_same(kind, TEXT("LINE"))) {
-            line(x, y, window->x + number(record, 3), window->y + number(record, 4),
+            line(x, y, number(record, 3), number(record, 4),
                  colour_of(record_part(record, 5, 0, 0)));
         } else if (text_same(kind, TEXT("TEXT"))) {
             write(x, y, colour_of(record_part(record, 3, 0, 0)), record_part(record, 4, 0, 0));
@@ -253,18 +292,88 @@ static void pointer_show(bool gone) {
     }
 }
 
-// Puts the whole screen together: the terminal, then the other windows from the back
-// to the front, each with its strip, none reaching into the part kept clear.
-static void show(void) {
-    if (picture == nullptr) {
+// The part of the screen that must be put together again, gathered as things change
+// (spec section 12, "Window pictures"). It is empty while its right is not past its left.
+static struct {
+    int64_t left, top, right, bottom;
+} spoiled;
+
+static void spoil(int64_t left, int64_t top, int64_t right, int64_t bottom) {
+    bool none = spoiled.right <= spoiled.left;
+    spoiled.left = none || left < spoiled.left ? left : spoiled.left;
+    spoiled.top = none || top < spoiled.top ? top : spoiled.top;
+    spoiled.right = none || right > spoiled.right ? right : spoiled.right;
+    spoiled.bottom = none || bottom > spoiled.bottom ? bottom : spoiled.bottom;
+}
+
+static void spoil_all(void) { spoil(0, 0, width, height); }
+
+// Where a window is, its strip and its rim with it, has changed. For the terminal,
+// whose window is the whole screen, nothing has: it has neither.
+static void spoil_window(const struct window *window) {
+    if (window != nullptr && window != terminal) {
+        spoil(window->x - 1, window->y - strip - 1, window->x + window->wide + 1,
+              window->y + window->high + 1);
+    }
+}
+
+// Draws a window's frame afresh, brings the window's picture up to date with it, and
+// counts the rows of the picture that are different now as changed on the screen.
+static void redraw(struct window *window) {
+    if (fresh == nullptr || window->pixels == nullptr) {
         return;
     }
-    clip.left = clip.top = 0;
-    clip.right = width;
-    clip.bottom = height;
-    fill(0, 0, width, height, background);
-    if (terminal != nullptr) {
-        draw(terminal);
+    draw_on(fresh, window->wide, 0, 0, window->wide, window->high);
+    fill(0, 0, window->wide, window->high, background);
+    draw(window);
+    for (int64_t row = 0; row < window->high; row++) {
+        const uint32_t *now = fresh + row * window->wide;
+        uint32_t *was = window->pixels + row * window->wide;
+        bool same = !window->redo;
+        for (int64_t column = 0; same && column < window->wide; column++) {
+            same = now[column] == was[column];
+        }
+        if (!same) {
+            memcpy(was, now, (uint64_t)window->wide * sizeof *was);
+            spoil(window->x, window->y + row, window->x + window->wide, window->y + row + 1);
+        }
+    }
+    window->redo = false;
+}
+
+// Copies onto what is being drawn on the part of a window's picture that belongs there.
+static void place(const struct window *window) {
+    int64_t left = clip.left > window->x ? clip.left : window->x;
+    int64_t right = clip.right < window->x + window->wide ? clip.right : window->x + window->wide;
+    int64_t top = clip.top > window->y ? clip.top : window->y;
+    int64_t bottom =
+        clip.bottom < window->y + window->high ? clip.bottom : window->y + window->high;
+    for (int64_t row = top; window->pixels != nullptr && left < right && row < bottom; row++) {
+        memcpy(clip.pixels + row * clip.wide + left,
+               window->pixels + (row - window->y) * window->wide + left - window->x,
+               (uint64_t)(right - left) * sizeof *clip.pixels);
+    }
+}
+
+// Puts together again the part of the screen that has changed, and shows it: the
+// terminal's picture, then the other windows' from the back to the front, each with its
+// strip, none reaching into the part kept clear; then the newest alert; then the pointer.
+static void mend(void) {
+    int64_t left = spoiled.left < 0 ? 0 : spoiled.left;
+    int64_t top = spoiled.top < 0 ? 0 : spoiled.top;
+    int64_t right = spoiled.right > width ? width : spoiled.right;
+    int64_t bottom = spoiled.bottom > height ? height : spoiled.bottom;
+    int64_t above = bottom < height - kept_clear ? bottom : height - kept_clear;
+    spoiled.right = spoiled.left = 0;
+    if (picture == nullptr || left >= right || top >= bottom) {
+        pointer_show(false);
+        return;
+    }
+    draw_on(picture, width, left, top, right, bottom);
+    if (terminal != nullptr && terminal->pixels != nullptr) {
+        place(terminal);
+    } else {
+        fill(0, 0, width, height, background);
     }
     for (uint64_t drawn = 0, after = 0; drawn < most_windows; drawn++) {
         const struct window *next = nullptr;
@@ -278,21 +387,14 @@ static void show(void) {
             break;
         }
         after = next->raised;
-        clip.left = clip.top = 0;
-        clip.right = width;
-        clip.bottom = height - kept_clear;
+        draw_on(picture, width, left, top, right, above);
         fill(next->x - 1, next->y - strip - 1, next->wide + 2, next->high + strip + 2, dimmed);
         fill(next->x, next->y - strip, next->wide, strip, next == focus ? highlight : dimmed);
+        clip.right = right < next->x + next->wide ? right : next->x + next->wide;
         write(next->x + 6, next->y - strip + 3, text_colour,
               (struct text){next->title, next->title_length});
         write(next->x + next->wide - close_mark, next->y - strip + 3, text_colour, TEXT("x"));
-        fill(next->x, next->y, next->wide, next->high, background);
-        clip.left = next->x < 0 ? 0 : next->x;
-        clip.top = next->y < 0 ? 0 : next->y;
-        clip.right = next->x + next->wide < width ? next->x + next->wide : width;
-        clip.bottom =
-            next->y + next->high < height - kept_clear ? next->y + next->high : height - kept_clear;
-        draw(next);
+        place(next);
     }
     // Whose alerts are shown: the system account's and those of the account the user
     // is working in; or, if the parameter ALERTS says ALL, everyone's.
@@ -310,7 +412,7 @@ static void show(void) {
         // The newest alert, on the line above the input line, in front of everything.
         uint8_t bytes[200];
         struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
-        int64_t top = terminal != nullptr ? height - kept_clear : height - font.bytes[1] * scale;
+        int64_t at = terminal != nullptr ? height - kept_clear : height - font.bytes[1] * scale;
         build_record(&line, (struct text){alerts[newest].text, alerts[newest].length});
         if (alerts[newest].times > 1) {
             build_text(&line, TEXT(" (x"));
@@ -322,14 +424,13 @@ static void show(void) {
             build_number(&line, 0, shown - 1);
             build_text(&line, TEXT(" more)"));
         }
-        clip.left = clip.top = 0;
-        clip.right = width;
-        clip.bottom = height;
-        fill(0, top, width, font.bytes[1] * scale, background);
-        write(8, top, alert, (struct text){line.bytes + 4, line.length - 4});
+        draw_on(picture, width, left, top, right, bottom);
+        fill(0, at, width, font.bytes[1] * scale, background);
+        write(8, at, alert, (struct text){line.bytes + 4, line.length - 4});
     }
-    for (int64_t row = 0; row < height; row++) {
-        memcpy(screen + row * row_pixels, picture + row * width, (uint64_t)width * sizeof *picture);
+    for (int64_t row = top; row < bottom; row++) {
+        memcpy(screen + row * row_pixels + left, picture + row * width + left,
+               (uint64_t)(right - left) * sizeof *picture);
     }
     pointer_show(false);
 }
@@ -351,6 +452,7 @@ static void tell(const struct window *window, struct text what) {
 // Closes a window, and tells its owner: the request CLOSED.
 static void shut(struct window *window) {
     tell(window, TEXT("CLOSED"));
+    spoil_window(window);
     for (uint64_t index = 0; index < most_pictures; index++) {
         pictures[index].window =
             pictures[index].window == window->number ? 0 : pictures[index].window;
@@ -372,14 +474,28 @@ static struct window *window_of(const struct request *request, bool owned) {
     return nullptr;
 }
 
+// Asks the core for memory for a picture as big as the screen: what the screen's own
+// picture takes, and each window's, since a window can be as big. Returns null if there
+// is none to be had.
+static uint32_t *screenful(void) {
+    uint8_t bytes[96];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    build_record(&ask, TEXT("MEMORY"));
+    build_number(&ask, field_mark, (uint64_t)(width * height) * sizeof *picture);
+    struct text answer = module_call(TEXT("CORE"), built(&ask));
+    if (reply_failed(&answer, &why)) {
+        return nullptr;
+    }
+    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
+    return (uint32_t *)at;
+}
+
 // DRIVE: takes charge of the display. The record sent along is the device's; its field
 // 5 holds width, height, row bytes and pixel bytes.
 void do_drive(const struct request *request, struct builder *reply) {
-    uint8_t bytes[96];
-    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
     struct text records = request->records;
     struct text device = {};
-    struct text why = {};
     set_next(&records, &device);
     width = (int64_t)text_number(record_part(device, 5, 1, 0));
     height = (int64_t)text_number(record_part(device, 5, 2, 0));
@@ -388,17 +504,16 @@ void do_drive(const struct request *request, struct builder *reply) {
         reply_error(reply, TEXT("The display must have pixels of four bytes."));
         return;
     }
-    build_record(&ask, TEXT("MEMORY"));
-    build_number(&ask, field_mark, (uint64_t)(width * height) * sizeof *picture);
-    struct text answer = module_call(TEXT("CORE"), built(&ask));
-    if (reply_failed(&answer, &why)) {
-        reply_error(reply, why);
+    picture = screenful();
+    fresh = screenful();
+    if (picture == nullptr || fresh == nullptr) {
+        picture = nullptr;
+        reply_error(reply, TEXT("There is no memory for the screen's picture."));
         return;
     }
-    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
-    picture = (uint32_t *)at;
     take_colours();
-    show();
+    spoil_all();
+    mend();
 }
 
 // The font is read when it is first needed, by when the storage engine is running.
@@ -423,6 +538,8 @@ static void load_font(void) {
     }
 }
 
+static void confine(struct window *window);
+
 // OPEN: opens a window for the calling module. Field 1 is its title, fields 2 and 3
 // the width and height it would like. The terminal's window is the whole screen, and
 // its field 4 is how many lines of text at the bottom must always stay in view. The reply's
@@ -440,8 +557,29 @@ void do_open(const struct request *request, struct builder *reply) {
     load_font();
     struct text title = record_part(request->record, 1, 0, 0);
     uint64_t open_already = 0;
+    uint64_t its_own = 1; // how many windows the account will have, the terminal's aside
     for (const struct window *other = windows; other < windows + most_windows; other++) {
         open_already += other->number != 0 && other != terminal ? 1 : 0;
+        its_own += other->number != 0 && other != terminal &&
+                           text_same(request->account,
+                                     (struct text){other->account, other->account_length})
+                       ? 1
+                       : 0;
+    }
+    // A window's picture takes as much memory as the screen's. The pictures of one
+    // account's windows may take so much and no more (the parameter PICTURES, in
+    // megabytes); the system account's are not counted.
+    bool terminals = text_same(request->module, TEXT("TERMINAL")) && terminal == nullptr;
+    if (!terminals && !text_same(request->account, TEXT("SYSTEM")) &&
+        its_own * (uint64_t)(width * height) * sizeof *picture > parameter_pictures << 20) {
+        reply_error(reply,
+                    TEXT("That account's windows may not take more memory: close one first."));
+        return;
+    }
+    window->pixels = window->pixels != nullptr ? window->pixels : screenful();
+    if (window->pixels == nullptr) {
+        reply_error(reply, TEXT("There is no memory for the window's picture."));
+        return;
     }
     window->number = ++numbers;
     window->owner_length =
@@ -456,7 +594,8 @@ void do_open(const struct request *request, struct builder *reply) {
     window->frame_length = 0;
     window->raised = ++raises;
     window->x = window->y = 0;
-    if (text_same(request->module, TEXT("TERMINAL")) && terminal == nullptr) {
+    window->redo = true;
+    if (terminals) {
         terminal = window;
         window->wide = width;
         window->high = height;
@@ -473,7 +612,11 @@ void do_open(const struct request *request, struct builder *reply) {
             window->y = (height - kept_clear - window->high + strip) / 2;
         }
     }
+    spoil_window(focus);
     focus = window; // a new program gets the keyboard at once
+    confine(window);
+    redraw(window);
+    spoil_window(window);
     build_record(reply, TEXT("OK"));
     build_record(reply, TEXT("WINDOW"));
     build_number(reply, field_mark, window->number);
@@ -481,7 +624,7 @@ void do_open(const struct request *request, struct builder *reply) {
     build_number(reply, field_mark, (uint64_t)window->high);
     build_number(reply, field_mark, font.length < 2 ? 0 : font.bytes[0] * (uint64_t)scale);
     build_number(reply, field_mark, font.length < 2 ? 0 : font.bytes[1] * (uint64_t)scale);
-    show();
+    mend();
 }
 
 // FRAME: everything a window shows, in one message. Field 1 is the window's number
@@ -495,11 +638,14 @@ void do_frame(const struct request *request, struct builder *reply) {
     }
     memcpy(window->frame, request->records.bytes, request->records.length);
     window->frame_length = request->records.length;
-    if (window == terminal && request->account.length <= sizeof working) {
+    if (window == terminal && request->account.length <= sizeof working &&
+        !text_same(request->account, (struct text){working, working_length})) {
         memcpy(working, request->account.bytes, request->account.length);
         working_length = request->account.length;
+        spoil_all(); // whose alerts are shown may be others now
     }
-    show();
+    redraw(window);
+    mend();
 }
 
 // CLOSE: closes the window whose number is field 1. The keyboard goes back to the terminal.
@@ -510,7 +656,7 @@ void do_close(const struct request *request, struct builder *reply) {
         return;
     }
     shut(window);
-    show();
+    mend();
 }
 
 // KEY: what a keyboard driver posts for each key (field 1 DOWN or UP, field 2 the
@@ -522,8 +668,9 @@ void do_key(const struct request *request, struct builder *reply) {
     struct builder key = {.bytes = bytes, .capacity = sizeof bytes};
     (void)reply;
     if (text_same(record_part(request->record, 2, 0, 0), parameter_reservedkey)) {
+        spoil_window(focus);
         focus = terminal;
-        show();
+        mend();
     } else if (focus != nullptr) {
         build_record(&key, TEXT("KEY"));
         build_field(&key, record_part(request->record, 1, 0, 0));
@@ -543,12 +690,15 @@ void do_settings(const struct request *request, struct builder *reply) {
     take_colours();
     font.length = 0;
     load_font();
-    for (const struct window *window = windows; window < windows + most_windows; window++) {
+    for (struct window *window = windows; window < windows + most_windows; window++) {
         if (window->number != 0) {
+            window->redo = true;
+            redraw(window);
             tell(window, TEXT("RESIZED"));
         }
     }
-    show();
+    spoil_all();
+    mend();
 }
 
 // ALERT: from the events module. Field 1 is an event's number. With text in field 2,
@@ -593,7 +743,8 @@ void do_alert(const struct request *request, struct builder *reply) {
         memcpy(alerts[alert_count].account, whose.bytes, whose.length);
         memcpy(alerts[alert_count++].text, text.bytes, text.length);
     }
-    show();
+    spoil_all();
+    mend();
 }
 
 // GIVE and TAKE: the display's state, handed from one version of the module to the
@@ -705,22 +856,30 @@ void do_take(const struct request *request, struct builder *reply) {
         }
     }
     load_font();
-    // The pictures did not come across: every owner is told, as if its window had
-    // been resized, and sends its pictures again.
-    for (const struct window *told = windows; told < windows + most_windows; told++) {
+    // The windows' pictures are drawn again from their frames. The pictures programs
+    // sent did not come across: every owner is told, as if its window had been
+    // resized, and sends its pictures again.
+    for (struct window *told = windows; told < windows + most_windows; told++) {
         if (told->number != 0) {
+            told->pixels = screenful();
+            told->redo = true;
+            redraw(told);
             tell(told, TEXT("RESIZED"));
         }
     }
-    show();
+    spoil_all();
+    mend();
 }
 
-// Keeps a window where the pointer can still reach its strip, and no smaller than
-// can be taken hold of.
+// Keeps a window where the pointer can still reach its strip, no smaller than can be
+// taken hold of, and no bigger than the screen, which is as big as its picture can be.
 static void confine(struct window *window) {
     constexpr int64_t least = 64;
-    window->wide = window->wide < least ? least : window->wide;
-    window->high = window->high < least ? least : window->high;
+    if (window == terminal) {
+        return;
+    }
+    window->wide = window->wide < least ? least : window->wide > width ? width : window->wide;
+    window->high = window->high < least ? least : window->high > height ? height : window->high;
     window->x = window->x > width - least ? width - least : window->x;
     window->x = window->x < least - window->wide ? least - window->wide : window->x;
     window->y = window->y > height - kept_clear - least ? height - kept_clear - least : window->y;
@@ -748,7 +907,6 @@ static void pass_pointer(const struct window *window, struct text what) {
 // a window's contents is passed to the window's owner (spec section 7).
 void do_pointer(const struct request *request, struct builder *reply) {
     bool held = number(request->record, 3) % 2 != 0;
-    bool changed = false;
     struct window *over = nullptr;
     (void)reply;
     if (!text_same(request->module, TEXT("HID")) || picture == nullptr) {
@@ -772,7 +930,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
     bool inside = over != nullptr && pointer_x >= over->x && pointer_x < over->x + over->wide &&
                   pointer_y >= over->y && pointer_y < over->y + over->high;
     if (held && !pointer_held) {
-        changed = true;
+        spoil_window(focus);
+        spoil_window(over);
         focus = over == nullptr ? terminal : over;
         if (over == nullptr) {
             // Nothing to take hold of.
@@ -800,7 +959,9 @@ void do_pointer(const struct request *request, struct builder *reply) {
     } else if (held && taken != nullptr) {
         int64_t right = taken->x + taken->wide;
         int64_t bottom = taken->y + taken->high;
-        changed = true;
+        int64_t wide = taken->wide;
+        int64_t high = taken->high;
+        spoil_window(taken);
         if (taken_edges == 0) {
             taken->x = pointer_x - taken_x;
             taken->y = pointer_y - taken_y;
@@ -820,6 +981,11 @@ void do_pointer(const struct request *request, struct builder *reply) {
             taken->high = pointer_y - taken->y;
         }
         confine(taken);
+        if (wide != taken->wide || high != taken->high) {
+            taken->redo = true; // its picture is of another size: its frame is drawn again
+            redraw(taken);
+        }
+        spoil_window(taken);
     } else if (!held && pointer_held) {
         if (taken != nullptr && taken_edges != 0) {
             tell(taken, TEXT("RESIZED"));
@@ -831,11 +997,7 @@ void do_pointer(const struct request *request, struct builder *reply) {
         pass_pointer(over, TEXT("MOVE"));
     }
     pointer_held = held;
-    if (changed) {
-        show();
-    } else {
-        pointer_show(false);
-    }
+    mend();
 }
 
 // The display serves the system file WINDOWS (spec section 7, "What the screen
@@ -890,7 +1052,7 @@ static void serve(const struct request *request, struct builder *reply) {
         build_field(reply, window == focus ? TEXT("YES") : (struct text){});
     }
     if (closing) {
-        show();
+        mend();
     }
 }
 
@@ -916,6 +1078,7 @@ void do_write(const struct request *request, struct builder *reply) {
         int64_t *const place[] = {&window->x, &window->y, &window->wide, &window->high};
         int64_t wide = window->wide;
         int64_t high = window->high;
+        spoil_window(window);
         for (uint64_t index = 0; index < sizeof place / sizeof *place; index++) {
             if (record_part(record, 4 + index, 0, 0).length > 0) {
                 *place[index] = number(record, 4 + index);
@@ -926,23 +1089,30 @@ void do_write(const struct request *request, struct builder *reply) {
             window->raised = (uint64_t)number(record, 8);
             raises = window->raised > raises ? window->raised : raises;
         }
-        focus = text_same(record_part(record, 9, 0, 0), TEXT("YES")) ? window : focus;
+        if (text_same(record_part(record, 9, 0, 0), TEXT("YES"))) {
+            spoil_window(focus);
+            focus = window;
+        }
         if (wide != window->wide || high != window->high) {
+            window->redo = true;
+            redraw(window);
             tell(window, TEXT("RESIZED"));
         }
+        spoil_window(window);
     }
-    show();
+    mend();
 }
 
 // IMAGE: sends a picture for a window's frames to draw by name. Field 1 is the
 // window's number, field 2 the picture's name, fields 3 and 4 its width and height.
 // The raw record sent along is its pixels, row by row, four bytes each: blue, green,
-// red and one unused. Sending a name again replaces the picture. A program sends its
-// pictures again when it is told its window is RESIZED.
+// red, and how far what is under the pixel shows through, 0 for not at all. Sending a
+// name again replaces the picture, and the window's frame is drawn again with it. A program sends
+// its pictures again when it is told its window is RESIZED.
 void do_image(const struct request *request, struct builder *reply) {
     uint8_t bytes[48];
     struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
-    const struct window *window = window_of(request, true);
+    struct window *window = window_of(request, true);
     struct text name = record_part(request->record, 2, 0, 0);
     struct text records = request->records;
     struct text pixels = {};
@@ -997,6 +1167,8 @@ void do_image(const struct request *request, struct builder *reply) {
     memcpy(pictures[place].name, name.bytes, name.length);
     pictures[place].wide = wide;
     pictures[place].high = high;
+    redraw(window);
+    mend();
 }
 
 // GONE: the manager's word that a module, or a copy of one, is no more. Field 1 is
@@ -1014,6 +1186,6 @@ void do_gone(const struct request *request, struct builder *reply) {
         }
     }
     if (closed) {
-        show();
+        mend();
     }
 }

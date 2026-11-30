@@ -15,6 +15,9 @@
 //     timer              the module's timer runs out: the core's request TIMER
 //     crash N            the disk takes N more runs of blocks and then no more, as if
 //                        the power had gone; the module is not told
+//     screen HASH        what the display module's screen shows must be this: a number
+//                        made from its pixels, 16 hexadecimal digits (a wrong one is
+//                        answered with the right one)
 // test.py adds one more: at a line "restart" the module is started afresh, with the
 // disk as the lines before left it.
 // In a record ^ is the field mark, ] the value mark and \ the subvalue mark, %XX is
@@ -157,6 +160,9 @@ static uint64_t stamp(uint8_t *to, struct text module) {
     return builder.length;
 }
 
+// The screen a module that drives the display is given.
+enum { screen_wide = 1280, screen_high = 800 };
+
 // Reads the next request into the inbox and the reply expected into expected. A
 // request is its lines starting with >, then the lines starting with <.
 static uint64_t next_request(void) {
@@ -221,6 +227,16 @@ static uint64_t next_request(void) {
             return length;
         } else if (strncmp(line, "crash ", 6) == 0) {
             disk_runs = strtoll(line + 6, NULL, 10);
+        } else if (strncmp(line, "screen ", 7) == 0) {
+            uint64_t shown = text_hash((struct text){(const uint8_t *)device_base,
+                                                     (uint64_t)screen_wide * screen_high * 4});
+            steps++;
+            if (shown != strtoull(line + 7, NULL, 16)) {
+                failures++;
+                fprintf(stderr,
+                        "check %llu: the screen is not the one expected\n    screen %016llx\n",
+                        (unsigned long long)steps, (unsigned long long)shown);
+            }
         } else if (strncmp(line, "repeat ", 7) == 0) {
             remaining = strtoull(line + 7, NULL, 10);
             iteration = 1;
@@ -335,8 +351,6 @@ static bool frame_read(HANDLE from, char *kind, uint8_t **bytes, uint64_t *lengt
     *bytes = malloc(*length + 1);
     return *bytes != NULL && read_all(from, *bytes, *length);
 }
-
-enum { screen_wide = 1280, screen_high = 800 };
 
 static uint64_t answer(struct text caller, struct text module, struct text request, uint8_t *to,
                        bool own);
