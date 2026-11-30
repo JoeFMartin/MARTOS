@@ -1,0 +1,49 @@
+# The manager: installing a module is one write of its built form. The manager makes
+# the module's records from the declaration inside it, and keeps the code it replaces.
+= HOME
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%05%00%00%00CODE^
+< ERROR^Only the system account installs modules, by writing to CODE.
+= SYSTEM
+> WRITE^CODE
+> TOY^%09%00%00%00name^ELSE%09%00%00%00CODE^code
+< ERROR^That is not the built form of a module of that name.
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%13%00%00%00job^Plays a little.%0C%00%00%00operation^GO%1A%00%00%00operation^STOP^FILE!^SHOWS%16%00%00%00uses^STORAGE^READ^SCAN%21%00%00%00parameter^SPEED^NUMBER^1^9^5^live%22%00%00%00parameter^COLOUR^TEXT^-^-^RED^load%10%00%00%00library^ABCD1234%09%00%00%00CODE^code
+< OK
+restart storage
+> READ^MODULES^TOY
+< OK^1
+< TOY^Plays a little.^GO]STOP\FILE!\SHOWS^^^STORAGE READ SCAN^^4^ABCD1234
+> READ^PARAMETERS^TOY.SPEED]TOY.COLOUR
+< OK^1]1
+< TOY.SPEED^5^5^NUMBER^1^9^LIVE
+< TOY.COLOUR^RED^RED^TEXT^^^LOAD
+> READ^CODE^TOY
+< OK^1
+< TOY^*name^TOY*CODE^code
+> WRITE^PARAMETERS
+> TOY.SPEED^7^5^NUMBER^1^9^LIVE
+> TOY.COLOUR^BLUE^RED^TEXT^^^LOAD
+< OK
+
+# Installing it again replaces it: the old code is kept in OLDCODE, a setting keeps its
+# value unless its type has changed, and a parameter no longer declared goes.
+restart manager
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%18%00%00%00job^Plays a little more.%0C%00%00%00operation^GO%21%00%00%00parameter^SPEED^NUMBER^1^9^3^live%21%00%00%00parameter^SOUND^TEXT^-^-^OFF^live%10%00%00%00library^ABCD1234%0D%00%00%00CODE^new code
+< OK
+restart storage
+> READ^MODULES^TOY
+< OK^2
+< TOY^Plays a little more.^GO^^^^^8^ABCD1234
+> READ^PARAMETERS^TOY.SPEED]TOY.SOUND]TOY.COLOUR
+< OK^*
+< TOY.SPEED^7^3^NUMBER^1^9^LIVE
+< TOY.SOUND^OFF^OFF^TEXT^^^LIVE
+> READ^OLDCODE^TOY
+< OK^1
+< TOY^*name^TOY*CODE^code
+> READ^CODE^TOY
+< OK^2
+< TOY^*name^TOY*CODE^new code

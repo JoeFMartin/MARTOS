@@ -786,11 +786,7 @@ void do_delete(const struct request *request, struct builder *reply) {
     ask_begin(TEXT("DELETE"), file);
     build_field(&ask, (struct text){});
     for (uint64_t index = 0; index < chosen_count; index++) {
-        if (index > 0) {
-            build_part(&ask, value_mark, record_part(chosen[index], 0, 0, 0));
-        } else {
-            build_text(&ask, record_part(chosen[index], 0, 0, 0));
-        }
+        build_part(&ask, index > 0 ? value_mark : 0, record_part(chosen[index], 0, 0, 0));
     }
     build_field(&ask, (struct text){});
     build_field(&ask, joined);

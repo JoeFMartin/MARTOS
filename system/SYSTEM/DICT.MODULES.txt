@@ -7,3 +7,5 @@ PRIORITY^4^TEXT^Priority^11
 USES^5^TEXT^Uses^24
 DRIVES^6^TEXT^Drives^16
 SIZE^7^NUMBER^Size^8
+# Which version of the runtime library the module was built with (spec section 9).
+LIBRARY^8^TEXT^Library^8

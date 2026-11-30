@@ -136,7 +136,7 @@ void build_record(struct builder *builder, struct text identifier) {
 }
 
 void build_part(struct builder *builder, uint8_t mark, struct text part) {
-    build_text(builder, (struct text){&mark, 1});
+    build_text(builder, (struct text){&mark, mark != 0 ? 1 : 0});
     build_text(builder, part);
 }
 

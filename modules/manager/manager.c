@@ -503,6 +503,200 @@ void do_act(const struct request *request, struct builder *reply) {
     }
 }
 
+// Installing (spec section 9, "Module declarations"). A module's built form is a set:
+// the lines of its declaration, each a record of the line's key and then its words,
+// and its code, the raw record CODE. Installing a module is one write of its built
+// form to the system account's CODE file, which the manager serves. From the
+// declaration the manager makes the module's record in the module index, MODULES,
+// and its parameters' records in PARAMETERS; the code that was there before is kept
+// in OLDCODE.
+
+// Adds to a record what a module's declaration says under one key: the words of each
+// such line, with the marks given between words and between lines.
+static void build_said(struct builder *to, struct text module, struct text key, uint8_t lines,
+                       uint8_t words) {
+    struct text line = {};
+    for (bool first = true; set_next(&module, &line);) {
+        for (uint64_t word = 1; text_same(record_part(line, 0, 0, 0), key); word++) {
+            if (record_part(line, word, 0, 0).length == 0) {
+                first = false;
+                break;
+            }
+            if (word > 1 || !first) {
+                build_text(to, (struct text){word > 1 ? &words : &lines, 1});
+            }
+            build_text(to, record_part(line, word, 0, 0));
+        }
+    }
+}
+
+// Begins a request to the storage engine that writes records for good: no old
+// values are kept, for the way back from a new module is OLDCODE.
+static void write_begin(struct builder *ask, struct text file) {
+    ask->length = 0;
+    build_record(ask, TEXT("WRITE"));
+    build_field(ask, file);
+    build_field(ask, (struct text){});
+    build_field(ask, TEXT("NONE"));
+}
+
+// Writes a module's parameters' records: for each its value, its default, its type,
+// its least and most, and LIVE or LOAD. A value set before is kept if keep says so
+// and the parameter is still of the same type. Parameters the module no longer
+// declares are removed.
+static struct text install_settings(struct text name, struct text module, bool keep) {
+    static uint8_t had_bytes[1 << 16];
+    static uint8_t gone_bytes[1 << 12];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct builder gone = {.bytes = gone_bytes, .capacity = sizeof gone_bytes};
+    struct text had = {};
+    struct text line = {};
+    struct text record = {};
+    struct text answer = {};
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("PARAMETERS"));
+    struct text why = send(TEXT("STORAGE"), &ask, &had);
+    if (why.length > 0 || had.length > sizeof had_bytes) {
+        return why.length > 0 ? why : TEXT("There are too many parameters to read.");
+    }
+    memcpy(had_bytes, had.bytes, had.length);
+    had.bytes = had_bytes;
+    write_begin(&ask, TEXT("PARAMETERS"));
+    for (struct text rest = module; set_next(&rest, &line);) {
+        struct text old = {};
+        if (!text_same(record_part(line, 0, 0, 0), TEXT("parameter"))) {
+            continue;
+        }
+        build_record(&ask, name);
+        build_part(&ask, '.', record_part(line, 1, 0, 0));
+        uint64_t start = ask.length - name.length - 1 - record_part(line, 1, 0, 0).length;
+        for (struct text all = had; old.length == 0 && set_next(&all, &record);) {
+            if (text_same(record_part(record, 0, 0, 0),
+                          (struct text){ask.bytes + start, ask.length - start}) &&
+                text_same(record_part(record, 3, 0, 0), record_part(line, 2, 0, 0)) && keep) {
+                old = record_part(record, 1, 0, 0);
+            }
+        }
+        build_field(&ask, old.length > 0 ? old : record_part(line, 5, 0, 0));
+        build_field(&ask, record_part(line, 5, 0, 0));
+        build_field(&ask, record_part(line, 2, 0, 0));
+        for (uint64_t limit = 3; limit <= 4; limit++) {
+            struct text bound = record_part(line, limit, 0, 0);
+            build_field(&ask, text_same(bound, TEXT("-")) ? (struct text){} : bound);
+        }
+        build_field(&ask, text_same(record_part(line, 6, 0, 0), TEXT("load")) ? TEXT("LOAD")
+                                                                              : TEXT("LIVE"));
+    }
+    // What the module had and no longer declares goes.
+    build_record(&gone, TEXT("DELETE"));
+    build_field(&gone, TEXT("PARAMETERS"));
+    build_field(&gone, (struct text){});
+    uint64_t empty = gone.length;
+    for (struct text all = had; set_next(&all, &record);) {
+        struct text setting = record_part(record, 0, 0, 0);
+        struct text declared = {};
+        if (setting.length <= name.length || setting.bytes[name.length] != '.' ||
+            !text_same((struct text){setting.bytes, name.length}, name)) {
+            continue;
+        }
+        for (struct text rest = module; declared.length == 0 && set_next(&rest, &line);) {
+            if (text_same(record_part(line, 0, 0, 0), TEXT("parameter")) &&
+                text_same(record_part(line, 1, 0, 0),
+                          (struct text){setting.bytes + name.length + 1,
+                                        setting.length - name.length - 1})) {
+                declared = line;
+            }
+        }
+        if (declared.length == 0) {
+            build_part(&gone, gone.length > empty ? value_mark : 0, setting);
+        }
+    }
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    if (why.length == 0 && gone.length > empty) {
+        build_field(&gone, (struct text){});
+        build_field(&gone, TEXT("NONE"));
+        why = send(TEXT("STORAGE"), &gone, &answer);
+    }
+    return why;
+}
+
+// Installs a module from its built form: writes its records and keeps its old code.
+// Reports the size of the code that was there before, or 0.
+static struct text install(struct text name, struct text module, uint64_t *old_size) {
+    static const struct {
+        struct text key;
+        uint8_t lines, words;
+    } said[] = {
+        {{(const uint8_t *)"job", 3}, ' ', ' '},
+        {{(const uint8_t *)"operation", 9}, value_mark, subvalue_mark},
+        {{(const uint8_t *)"startup", 7}, ' ', ' '},
+        {{(const uint8_t *)"priority", 8}, ' ', ' '},
+        {{(const uint8_t *)"uses", 4}, value_mark, ' '},
+        {{(const uint8_t *)"drives", 6}, ' ', ' '},
+    };
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text code = record_raw(set_find(module, TEXT("CODE")));
+    struct text answer = {};
+    struct text old = {};
+    *old_size = 0;
+    if (code.length == 0 ||
+        !text_same(record_part(set_find(module, TEXT("name")), 1, 0, 0), name)) {
+        return TEXT("That is not the built form of a module of that name.");
+    }
+    // The module index's record: the fields of system/SYSTEM/DICT.MODULES.txt.
+    write_begin(&ask, TEXT("MODULES"));
+    build_record(&ask, name);
+    for (uint64_t part = 0; part < sizeof said / sizeof *said; part++) {
+        build_field(&ask, (struct text){});
+        build_said(&ask, module, said[part].key, said[part].lines, said[part].words);
+    }
+    build_number(&ask, field_mark, code.length);
+    build_field(&ask, record_part(set_find(module, TEXT("library")), 1, 0, 0));
+    struct text why = send(TEXT("STORAGE"), &ask, &answer);
+    // A setting whose kept value the new limits refuse goes back to its default.
+    why = why.length > 0 ? why : install_settings(name, module, true);
+    why = why.length > 0 ? install_settings(name, module, false) : why;
+    if (why.length > 0) {
+        return why;
+    }
+    ask.length = 0;
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("CODE"));
+    build_field(&ask, name);
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    if (why.length == 0 && set_next(&answer, &old)) {
+        *old_size = record_raw(set_find(record_raw(old), TEXT("CODE"))).length;
+        write_begin(&ask, TEXT("OLDCODE"));
+        build_record(&ask, old);
+        why = send(TEXT("STORAGE"), &ask, &answer);
+    }
+    if (why.length == 0) {
+        write_begin(&ask, TEXT("CODE"));
+        build_record(&ask, name);
+        build_field(&ask, module);
+        why = send(TEXT("STORAGE"), &ask, &answer);
+    }
+    return why;
+}
+
+// WRITE: installs each record sent, a module's name and then its built form, in the
+// file CODE. Only the system account may.
+void do_write(const struct request *request, struct builder *reply) {
+    struct text records = request->records;
+    struct text record = {};
+    struct text why = text_same(record_part(request->record, 1, 1, 0), TEXT("CODE")) &&
+                              text_same(request->account, account)
+                          ? (struct text){}
+                          : TEXT("Only the system account installs modules, by writing to CODE.");
+    while (why.length == 0 && set_next(&records, &record)) {
+        uint64_t old_size = 0;
+        why = install(record_part(record, 0, 0, 0), record_raw(record), &old_size);
+    }
+    if (why.length > 0) {
+        reply_error(reply, why);
+    }
+}
+
 // The manager serves two system files, which are not on disk but are what it and the
 // core know (spec section 6, "How long a module runs", and section 4, "Hardware
 // access for driver modules"):

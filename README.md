@@ -52,6 +52,12 @@ against. The boot loader is in the repository.
   named `CORE`.
 - **A declaration file** holds `key: value` lines. The build turns it into the table
   that ties each operation to the module's function `do_<operation>`.
+- **A built module** is a set of records: its declaration's lines and its code.
+  Installing one is a single write of that to the system account's CODE file, which
+  the manager serves: the manager makes the module's record in the module index and
+  its parameters' records from the declaration, and keeps the code it replaces in
+  OLDCODE. The build installs every module this way, by running the manager on this
+  computer.
 - **A sentence** is read by the READER module only. It looks each word up in the
   account's VOCABULARY file and then the system account's, makes a standard request
   (its fields are listed in `runtime/module.h`) and sends it to the module the verb

@@ -2,7 +2,8 @@
 
 First each module alone: every file in tests/<module>/ is run through that module on
 this computer, with a stand-in for the core (tools/standin.c) and a copy of the built disk.
-A line "restart" in such a file starts the module afresh, with the disk as it was left.
+A line "restart" in such a file starts the module afresh, with the disk as it was left;
+"restart" and another module's name carries on with that module instead.
 
 Then the whole system, from tests/system.txt: a copy of the built image is started in
 QEMU without a window. The serial port must say each of the file's first lines, in
@@ -11,6 +12,7 @@ The rest of the file is a test for the storage engine, run on the disk QEMU leav
 behind, to see that what was typed took effect."""
 
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -42,8 +44,10 @@ failed = False
 for test in sorted((ROOT / "tests").glob("*/*.txt")):
     disk = BUILD / "test.img"
     shutil.copyfile(IMAGE, disk)
-    program = BUILD / "host" / f"{test.parent.name}.exe"
-    for part in test.read_text().split("\nrestart\n"):
+    # Split at the restart lines: the parts, with a module's name or None between them.
+    parts = re.split(r"\nrestart(?: (\w+))?\n", test.read_text())
+    for part, module in zip(parts[::2], [None, *parts[1::2]]):
+        program = BUILD / "host" / f"{module or test.parent.name}.exe"
         script = BUILD / "test-part.txt"
         script.write_text(part + "\n")
         result = subprocess.run([program, script, disk], capture_output=True, text=True)

@@ -1,5 +1,6 @@
 """Builds MartinOS from source into a disk image that QEMU can start:  py build.py"""
 
+import hashlib
 import os
 import pathlib
 import shutil
@@ -134,6 +135,10 @@ def declare(source, folder):
     name in small letters, which module_setting changes after checking the value.
     Also returns the declaration's lines as (key, value) pairs."""
     pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
+    # Which runtime library the module is built with: the first digits of a hash of
+    # its source (spec section 9, "Code shared by every module").
+    library = hashlib.sha256(b"".join(path.read_bytes() for path in sorted((ROOT / "runtime").rglob("*.[chs]"))))
+    pairs.append(["library", library.hexdigest()[:8].upper()])
     name = next(value for key, value in pairs if key == "name")
     operations = [value.split()[0] for key, value in pairs if key == "operation"]
     embedded = [value.split() for key, value in pairs if key == "embed"]
@@ -236,8 +241,8 @@ def declare(source, folder):
 
 def build_modules():
     """Builds every module. Returns, for each, its built form (a set of records: its
-    declaration's lines and then its built code, CODE) and its record in the module
-    index, which the build generates so that it cannot drift from the code."""
+    declaration's lines and then its built code, CODE) and whether its declaration
+    puts it in the start-up bundle."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
     modules = {}
@@ -248,23 +253,8 @@ def build_modules():
         built = folder / f"{source.name}.elf"
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
 
-        def said(key, joiner=" "):
-            return joiner.join(value for other, value in pairs if other == key)
-
-        # The index record's fields are those of system/SYSTEM/DICT.MODULES.txt. Each
-        # operation is a value: its name, then as subvalues what the declaration says of it.
-        operations = "]".join("\\".join(value.split()) for key, value in pairs if key == "operation")
-        index = "^".join(
-            [name, said("job"), operations, said("startup"), said("priority"), said("uses", "]"),
-             said("drives"), str(built.stat().st_size)]
-        )  # fmt: skip
         code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
-        # A parameter's record: its value, its default, its type, its limits, and LIVE or LOAD.
-        settings = [
-            "^".join([f"{name}.{setting}", default, default, kind, least.strip("-"), most.strip("-"), when.upper()])
-            for setting, kind, least, most, default, when in (v.split() for k, v in pairs if k == "parameter")
-        ]
-        modules[name] = (code, index, settings)
+        modules[name] = (code, ["startup", "bundle"] in pairs)
     return modules
 
 
@@ -301,9 +291,10 @@ def fill_storage(image, modules):
     system/ has a folder for each account. A file ending .txt is a structured file:
     each line is a record, written as test files write them, and a first line starting
     #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
-    file whose records the build converts. The system account also gets the module
-    index, MODULES, and every module's built form, CODE. None of this is kept as
-    changes that could be undone."""
+    file whose records the build converts. None of this is kept as changes that could
+    be undone. Every module is then installed as it would be in the running system: by
+    one write of its built form to the manager, which makes the module's records in
+    the module index, MODULES, and in PARAMETERS (spec section 9)."""
     lines = ["> PREPARE^256", "< OK"]
 
     def add_file(name, attributes, records):
@@ -324,20 +315,19 @@ def fill_storage(image, modules):
                 records = [f"> {line}" for line in text if line and not line.startswith("#")]
                 add_file(source.stem, text[0][2:].split(), records)
     lines.append("= SYSTEM")
-    add_file("MODULES", ["STRUCTURED", "ALL"], [f"> {index}" for code, index, settings in modules.values()])
-    add_file(
-        "CODE",
-        ["RAW"],
-        [test_line(">", name.encode() + FIELD + code) for name, (code, index, settings) in modules.items()],
-    )
-    add_file(
-        "PARAMETERS",
-        ["STRUCTURED", "ALL"],
-        [f"> {setting}" for code, index, settings in modules.values() for setting in settings],
-    )
+    add_file("MODULES", ["STRUCTURED", "ALL"], [])
+    add_file("PARAMETERS", ["STRUCTURED", "ALL"], [])
+    add_file("CODE", ["RAW"], [])
+    add_file("OLDCODE", ["RAW"], [])
     script = BUILD / "fill.txt"
     script.write_text("\n".join(lines) + "\n")
     run(BUILD / "host" / "storage.exe", script, image)
+    lines = []
+    for name, (code, bundled) in modules.items():
+        lines += ["> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
+    script = BUILD / "install.txt"
+    script.write_text("\n".join(lines) + "\n")
+    run(BUILD / "host" / "manager.exe", script, image)
 
 
 SECTOR = 512
@@ -507,8 +497,8 @@ def main():
     # a record of that file: the modules whose declarations say "startup: bundle".
     bundle = record_set(
         FIELD.join([b"MODULES", name.encode(), code])
-        for name, (code, index, settings) in modules.items()
-        if "^bundle^" in index
+        for name, (code, bundled) in modules.items()
+        if bundled
     )
     limine = ROOT / "boot" / "limine"
     boot = fat16_volume(

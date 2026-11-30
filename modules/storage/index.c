@@ -62,15 +62,6 @@ static bool has_value(struct text values, struct text wanted) {
     return false;
 }
 
-// Adds one more value to a field being written.
-static void value_add(struct builder *builder, uint64_t *count, struct text value) {
-    if ((*count)++ > 0) {
-        build_part(builder, value_mark, value);
-    } else {
-        build_text(builder, value);
-    }
-}
-
 // Adds a record's identifier to those an index holds for one value, or takes it
 // away. A value that is empty, or too long to be an identifier, is not indexed.
 static enum outcome entry_change(uint64_t index, struct text value, struct text identifier,
@@ -98,11 +89,11 @@ static enum outcome entry_change(uint64_t index, struct text value, struct text 
     build_field(&written, (struct text){});
     while (value_next(&held, &one)) {
         if (!text_same(one, identifier)) {
-            value_add(&written, &kept, one);
+            build_part(&written, kept++ > 0 ? value_mark : 0, one);
         }
     }
     if (adding) {
-        value_add(&written, &kept, identifier);
+        build_part(&written, kept++ > 0 ? value_mark : 0, identifier);
     }
     if (written.full) {
         return failed;
