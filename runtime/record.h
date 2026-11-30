@@ -77,6 +77,9 @@ static inline void build_field(struct builder *builder, struct text field) {
 }
 // Adds a mark, unless it is 0, then a number as text.
 void build_number(struct builder *builder, uint8_t mark, uint64_t number);
+// Adds a mark, unless it is 0, then an amount as text: its sign, and its fraction
+// without noughts at the end.
+void build_amount(struct builder *builder, uint8_t mark, int64_t amount);
 // Adds a copy of a record with one part replaced. The part is named as for
 // record_part, and parts the record lacks are made, empty, on the way to it.
 void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,

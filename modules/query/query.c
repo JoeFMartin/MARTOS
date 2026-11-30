@@ -159,24 +159,6 @@ static bool meaning_of(struct text name, struct meaning *meaning) {
     return true;
 }
 
-// Numbers are text. They are compared and added as whole ten-thousandths.
-constexpr int64_t unit = amount_unit;
-
-static void build_amount(struct builder *builder, int64_t amount) {
-    uint64_t whole = (uint64_t)(amount < 0 ? -amount : amount);
-    uint64_t fraction = whole % unit;
-    uint8_t digits[] = {(uint8_t)('0' + fraction / 1000), (uint8_t)('0' + fraction / 100 % 10),
-                        (uint8_t)('0' + fraction / 10 % 10), (uint8_t)('0' + fraction % 10)};
-    uint64_t length = sizeof digits;
-    while (length > 0 && digits[length - 1] == '0') {
-        length--;
-    }
-    build_text(builder, amount < 0 ? TEXT("-") : (struct text){});
-    build_number(builder, 0, whole / unit);
-    build_text(builder, length > 0 ? TEXT(".") : (struct text){});
-    build_text(builder, (struct text){digits, length});
-}
-
 // A time is kept as the seconds since the start of 1970, and shown as a date and a
 // time of day, like 2024-03-05 14:07:09.
 static struct text time_shown(struct text kept) {
@@ -706,9 +688,8 @@ void do_sum(const struct request *request, struct builder *reply) {
             }
         }
         build_text(reply, index > 1 ? TEXT("  ") : (struct text){});
-        build_amount(reply, total);
-        build_text(&totals, (struct text){&subvalue_mark, 1});
-        build_amount(&totals, total);
+        build_amount(reply, 0, total);
+        build_amount(&totals, subvalue_mark, total);
     }
     reply_carry(reply, carried + chosen_count, (struct text){totals_bytes + 4, totals.length - 4});
 }

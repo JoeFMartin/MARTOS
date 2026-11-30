@@ -178,6 +178,21 @@ void build_number(struct builder *builder, uint8_t mark, uint64_t number) {
     build_text(builder, (struct text){digits + first, sizeof digits - first});
 }
 
+void build_amount(struct builder *builder, uint8_t mark, int64_t amount) {
+    uint64_t whole = (uint64_t)(amount < 0 ? -amount : amount);
+    uint64_t fraction = whole % amount_unit;
+    uint8_t digits[] = {(uint8_t)('0' + fraction / 1000), (uint8_t)('0' + fraction / 100 % 10),
+                        (uint8_t)('0' + fraction / 10 % 10), (uint8_t)('0' + fraction % 10)};
+    uint64_t length = sizeof digits;
+    while (length > 0 && digits[length - 1] == '0') {
+        length--;
+    }
+    build_part(builder, mark, amount < 0 ? TEXT("-") : (struct text){});
+    build_number(builder, 0, whole / amount_unit);
+    build_text(builder, length > 0 ? TEXT(".") : (struct text){});
+    build_text(builder, (struct text){digits, length});
+}
+
 // Copies text with one of its pieces replaced: the piece at wanted[level], counting
 // from 0, where marks[level] divides pieces. A wanted of UINT64_MAX means the whole text.
 static void change(struct builder *builder, struct text text, const uint64_t *wanted, int level,

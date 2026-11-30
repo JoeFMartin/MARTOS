@@ -166,7 +166,9 @@ asks for a missing part, naming a word it does not know where the file belongs; 
 destroying more than one record confirmed. At a question, a line with nothing typed
 leaves it, and a line that begins with a verb is read as a new sentence. The query
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
-says what a word means.
+says what a word means. CALC, a per-run program (`modules/calc`), works out a sum:
+CALC (2 + 3) * 4 says 20. It knows + - * / and brackets, and its numbers are the
+amounts SUM adds, so an answer has up to four decimal places.
 
 Sentences joined by THEN pass their records as a stream, a portion at a time: the
 reader asks the first sentence for a portion (the storage engine reads the file in
