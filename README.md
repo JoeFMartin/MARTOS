@@ -23,6 +23,12 @@ Needed on the development computer: Python 3, LLVM (Clang and LLD), QEMU, which
 brings its own UEFI firmware, and the Windows SDK, which the module tests are built
 against. The boot loader is in the repository.
 
+The build also writes three reports into `build/reports`, which fail nothing and are
+for reading: `sizes.txt` (every module's built size), `untested.txt` (operations no
+module test sends) and `duplication.txt` (passages of source that are the same in two
+places, or the same but for names and numbers). What it reports now is the set-up of
+message signals in the two PCI drivers, NVMe and xHCI.
+
 ## Layout
 
     core/            the core, the only privileged code
@@ -246,5 +252,5 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: modules owned by an account,
-records passed between modules as streams, the build's reports, memory limits and
+records passed between modules as streams, memory limits and
 moving memory to disk, device confinement, more than one processor.

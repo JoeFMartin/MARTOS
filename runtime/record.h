@@ -38,6 +38,10 @@ struct text record_part(struct text record, uint64_t field, uint64_t value, uint
 // seeing that bytes kept somewhere are still whole.
 uint64_t text_hash(struct text text);
 
+// Takes the next character off the front of text, which is UTF-8 (spec section 7,
+// "Appearance"), and returns its code point.
+uint32_t text_character(struct text *text);
+
 // Records hold only text, so a number is its decimal digits.
 uint64_t text_number(struct text text);
 // A number that may have a sign and a fraction, in whole ten-thousandths.

@@ -151,23 +151,6 @@ static const uint8_t *glyph(uint32_t character) {
     return found;
 }
 
-// Takes the next character off UTF-8 text.
-static uint32_t next_character(struct text *text) {
-    uint8_t first = *text->bytes;
-    uint64_t more = first >= 0xf8   ? 0
-                    : first >= 0xf0 ? 3
-                    : first >= 0xe0 ? 2
-                    : first >= 0xc0 ? 1
-                                    : 0;
-    uint32_t character = more == 0 ? first : first & (0x3f >> more);
-    text->bytes++;
-    text->length--;
-    for (; more > 0 && text->length > 0; more--, text->bytes++, text->length--) {
-        character = character << 6 | (*text->bytes & 0x3f);
-    }
-    return character;
-}
-
 static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
     if (font.length < 2) {
         return;
@@ -175,7 +158,7 @@ static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
     int64_t glyph_wide = font.bytes[0];
     int64_t glyph_high = font.bytes[1];
     for (; text.length > 0; x += glyph_wide * scale) {
-        const uint8_t *rows = glyph(next_character(&text));
+        const uint8_t *rows = glyph(text_character(&text));
         for (int64_t row = 0; rows != nullptr && row < glyph_high; row++) {
             for (int64_t column = 0; column < glyph_wide; column++) {
                 if ((rows[row] & (0x80 >> column)) != 0) {

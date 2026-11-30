@@ -135,6 +135,23 @@ void build_record(struct builder *builder, struct text identifier) {
     build_text(builder, identifier);
 }
 
+uint32_t text_character(struct text *text) {
+    uint8_t first = *text->bytes;
+    // Bytes from 0xf8 up begin no character; among them are the three record marks.
+    uint64_t more = first >= 0xf8   ? 0
+                    : first >= 0xf0 ? 3
+                    : first >= 0xe0 ? 2
+                    : first >= 0xc0 ? 1
+                                    : 0;
+    uint32_t character = more == 0 ? first : first & (0x3f >> more);
+    text->bytes++;
+    text->length--;
+    for (; more > 0 && text->length > 0; more--, text->bytes++, text->length--) {
+        character = character << 6 | (*text->bytes & 0x3f);
+    }
+    return character;
+}
+
 uint64_t text_hash(struct text text) {
     uint64_t value = 0xcbf29ce484222325; // the FNV-1a hash, in its 64-bit form
     for (uint64_t at = 0; at < text.length; at++) {

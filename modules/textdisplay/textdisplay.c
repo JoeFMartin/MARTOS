@@ -29,24 +29,6 @@ static const uint8_t *glyph(uint32_t character) {
     return found;
 }
 
-// Takes the next character off UTF-8 text.
-static uint32_t next_character(struct text *text) {
-    uint8_t first = *text->bytes;
-    // Bytes from 0xf8 up begin no character; among them are the three record marks.
-    uint64_t more = first >= 0xf8   ? 0
-                    : first >= 0xf0 ? 3
-                    : first >= 0xe0 ? 2
-                    : first >= 0xc0 ? 1
-                                    : 0;
-    uint32_t character = more == 0 ? first : first & (0x3f >> more);
-    text->bytes++;
-    text->length--;
-    for (; more > 0 && text->length > 0; more--, text->bytes++, text->length--) {
-        character = character << 6 | (*text->bytes & 0x3f);
-    }
-    return character;
-}
-
 // DRIVE: takes charge of the display. The record sent with it is the device's, and
 // its field 5 holds width, height, row bytes and pixel bytes. Clears the display.
 // The display's memory is the first this module is granted, so it is at device_base.
@@ -79,7 +61,7 @@ void do_show(const struct request *request, struct builder *reply) {
     struct text text = record_part(request->record, 1, 0, 0);
     for (uint64_t left = margin; text.length > 0 && left + glyph_width * scale <= width;
          left += glyph_width * scale) {
-        const uint8_t *rows = glyph(next_character(&text));
+        const uint8_t *rows = glyph(text_character(&text));
         for (uint64_t y = 0; rows != nullptr && y < glyph_height * scale; y++) {
             for (uint64_t x = 0; x < glyph_width * scale; x++) {
                 if ((rows[y / scale] & (0x80u >> (x / scale))) != 0) {

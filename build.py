@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import pathlib
 import shutil
 import struct
@@ -350,6 +351,78 @@ def fill_storage(image, modules):
     run(BUILD / "host" / "manager.exe", script, image)
 
 
+def reports():
+    """Writes the build's three reports into build/reports (spec section 9). Nothing
+    in them fails the build: they are for reading.
+
+    sizes.txt        every module's built size, largest first
+    untested.txt     operations no module test sends: for each module, the operations
+                     of its declaration that no request in tests/<module>/ names
+    duplication.txt  passages of source that are the same in two places, or the same
+                     but for their names and numbers"""
+    folder = BUILD / "reports"
+    folder.mkdir(exist_ok=True)
+    built = sorted(BUILD.glob("modules/*/*.elf"), key=lambda path: -path.stat().st_size)
+    sizes = [f"{path.stat().st_size:>9}  {path.stem.upper()}" for path in [*built, BUILD / "core.elf"]]
+    (folder / "sizes.txt").write_text("\n".join(sizes) + "\n")
+
+    # Which module each request of a test goes to: the folder's, until a line
+    # "restart" names another.
+    sent = {}
+    for test in (ROOT / "tests").glob("*/*.txt"):
+        module, first = test.parent.name, True
+        for line in test.read_text().splitlines():
+            if line.startswith("restart"):
+                module = (line.split() + [test.parent.name])[1]
+            if line.startswith(">") and first:
+                sent.setdefault(module, set()).add(re.split(r"[\^\s]", line[2:] + " ")[0])
+            first = not line.startswith(">")
+    untested = []
+    for declaration in sorted((ROOT / "modules").glob("*/*.decl")):
+        operations = re.findall(r"^operation: (\w+)", declaration.read_text(), re.MULTILINE)
+        missing = [name for name in operations if name not in sent.get(declaration.stem, set())]
+        if missing:
+            untested.append(f"{declaration.stem.upper()}: {' '.join(missing)}")
+    (folder / "untested.txt").write_text("\n".join(untested) + "\n")
+
+    # Duplication: runs of lines that match in two places. A line is compared without
+    # its comment and spacing; in the second pass also with every name and number
+    # replaced, so that copies with the names changed are found too.
+    sources = sorted(path for part in ("core", "runtime", "modules") for path in (ROOT / part).rglob("*.c"))
+
+    def lines_of(path, loose):
+        kept = []
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            line = re.sub(r"//.*", "", line).strip()
+            if loose:
+                line = re.sub(r"[A-Za-z_]\w*|\d+", "x", line)
+            if len(line) > 3:  # not blank, not a lone bracket
+                kept.append((number, line))
+        return kept
+
+    found = []
+    for loose, least in ((False, 6), (True, 12)):
+        seen = {}
+        covered = set()
+        for path in sources:
+            lines = lines_of(path, loose)
+            for at in range(len(lines) - least + 1):
+                key = tuple(text for number, text in lines[at : at + least])
+                here = (path, lines[at][0])
+                first = seen.setdefault(key, here)
+                near = any((path, lines[at][0] - back) in covered for back in range(1, least))
+                if first != here and (first[0] != path or lines[at][0] - first[1] >= least) and not near:
+                    covered.add(here)
+                    kind = "the same but for names and numbers" if loose else "the same"
+                    found.append(
+                        f"{path.relative_to(ROOT)}:{lines[at][0]} and {first[0].relative_to(ROOT)}:{first[1]}: "
+                        f"{least} lines or more are {kind}"
+                    )
+    (folder / "duplication.txt").write_text("\n".join(found) + "\n")
+    print(f"Reports in {folder.relative_to(ROOT)}: {len(untested)} modules have untested operations, "
+          f"{len(found)} passages are duplicated")
+
+
 SECTOR = 512
 CLUSTER = 4 * SECTOR
 VOLUME_SECTORS = 32768  # 16 MiB
@@ -558,6 +631,7 @@ def main():
     for source in (ROOT / "modules").iterdir():
         build_standin(source.name)
     fill_storage(IMAGE, modules)
+    reports()
     print(f"Built {IMAGE.relative_to(ROOT)}")
 
 
