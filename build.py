@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import uuid
 import zlib
 
@@ -275,26 +276,40 @@ def source_records():
     return records
 
 
-def fill_storage(image, modules):
-    """Prepares the storage area of a disk image and writes into it the files the
-    system starts with, by running the storage engine itself on this computer.
+# The system account's files that hold what has happened on a disk, not what the system
+# is: the build starts them and never writes them again.
+KEPT = {"ACCOUNTS", "EVENTS"}
+
+
+def seed_lines(fresh):
+    """Returns the storage engine's requests that write the files the system starts with.
 
     system/ has a folder for each account. A file ending .txt is a structured file:
     each line is a record, written as test files write them, and a first line starting
     #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
     file whose records the build converts. None of this is kept as changes that could
-    be undone. Every module is then installed as it would be in the running system: by
-    one write of its built form to the manager, which makes the module's records in
-    the module index, MODULES, and in PARAMETERS (spec section 9)."""
-    lines = ["> PREPARE^256", "< OK"]
+    be undone.
+
+    For a fresh disk the storage area is prepared first and every file is made and
+    filled. For a disk that has been used, the files the system is made of are written
+    over, record by record, and nothing else is touched: not what other accounts hold,
+    nor the system's own files in KEPT, nor a record the build does not have."""
+    lines = ["> PREPARE^256", "< OK"] if fresh else []
+    made = "< OK" if fresh else "< *"  # on a used disk the file is there, and says so
 
     def add_file(name, attributes, records):
         nonlocal lines
-        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", "< OK", f"> WRITE^{name}^^NONE", *records, "< OK"]
+        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", made]
+        if records:
+            lines += [f"> WRITE^{name}^^NONE", *records, "< OK"]
 
     for account in sorted((ROOT / "system").iterdir()):
+        if not fresh and account.name != "SYSTEM":
+            continue
         lines.append(f"= {account.name}")
         for source in sorted(account.iterdir()):
+            if not fresh and source.stem in KEPT:
+                continue
             if source.is_dir():
                 records = [
                     test_line(">", path.stem.encode() + FIELD + system_record(source.name, path.stem))
@@ -313,15 +328,69 @@ def fill_storage(image, modules):
     add_file("PARAMETERS", ["STRUCTURED", "ALL"], [])
     add_file("CODE", ["RAW"], [])
     add_file("OLDCODE", ["RAW"], [])
-    script = BUILD / "fill.txt"
-    script.write_text("\n".join(lines) + "\n")
-    run(BUILD / "host" / "storage.exe", script, image)
+    return lines
+
+
+def install_lines(modules, reply="< OK"):
+    """Returns the manager's requests that install every module as it would be in the
+    running system: by one write of its built form, from which the manager makes the
+    module's records in the module index, MODULES, and in PARAMETERS (spec section 9)."""
     lines = []
     for name, (code, bundled, settings, owner) in modules.items():
-        lines += [f"= {owner}", "> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
-    script = BUILD / "install.txt"
-    script.write_text("\n".join(lines) + "\n")
-    run(BUILD / "host" / "manager.exe", script, image)
+        lines += [f"= {owner}", "> WRITE^CODE", test_line(">", name.encode() + FIELD + code), reply]
+    return lines
+
+
+def fill_storage(image, modules):
+    """Prepares the storage area of a disk image and fills it, by running the storage
+    engine and then the manager themselves on this computer. Also leaves in the build
+    folder what brings a used disk up to this build (see update_disk)."""
+    update = BUILD / "update"
+    update.mkdir(exist_ok=True)
+    for name, lines in [
+        ("fill.txt", seed_lines(True)),
+        ("install.txt", install_lines(modules)),
+        ("seed.txt", seed_lines(False)),
+        # A module may be refused while another, not yet replaced, still uses an operation
+        # the new one has dropped: so all are tried once, and then all must go in.
+        ("install-first.txt", install_lines(modules, "< *")),
+    ]:
+        (update / name).write_text("\n".join(lines) + "\n")
+    run(BUILD / "host" / "storage.exe", update / "fill.txt", image)
+    run(BUILD / "host" / "manager.exe", update / "install.txt", image)
+    (update / "built").write_text(f"{time.time_ns()}\n")
+
+
+def update_disk(disk):
+    """Brings a disk the system has been used on up to this build, keeping what was
+    made on it (spec section 11 has what a system is made of; this is the other half:
+    what is the user's stays). The boot partition, which holds the core and the start-up
+    bundle, is written afresh. The files the system is made of are written over, and
+    every module is installed again, as COPY ... TO CODE would install it: its settings
+    keep their values and its old code is kept. Every other file and record stays.
+    Returns why it could not be done, or nothing."""
+    update = BUILD / "update"
+    boot = (update / "boot.bin").read_bytes()
+    try:
+        with open(disk, "r+b") as file:
+            file.seek(2 * SECTOR)
+            first, last = struct.unpack_from("<QQ", file.read(128), 32)
+            if first != BOOT_AT or (last + 1 - first) * SECTOR != len(boot):
+                return "the disk is laid out another way than this build lays one out"
+            file.seek(BOOT_AT * SECTOR)
+            file.write(boot)
+    except PermissionError:
+        return "the disk is in use: is MartinOS still running?"
+    host = BUILD / "host"
+    quiet = {"capture_output": True, "text": True}
+    seeded = subprocess.run([host / "storage.exe", update / "seed.txt", disk], **quiet)
+    if seeded.returncode != 0:
+        return "the system's files could not be written:\n" + seeded.stderr[-2000:]
+    subprocess.run([host / "manager.exe", update / "install-first.txt", disk], **quiet)
+    installed = subprocess.run([host / "manager.exe", update / "install.txt", disk], **quiet)
+    if installed.returncode != 0:
+        return "not every module could be installed:\n" + installed.stderr[-2000:]
+    return ""
 
 
 def reports():
@@ -620,7 +689,10 @@ def write_image(core, modules):
     heading = f"BUNDLE^1^{len(bundle)}^{text_hash(bundle)}^{placed['bundle.a']}^{placed['bundle.b']}^{BUNDLE_SECTORS}"
     heading = record_set([heading.replace("^", "\xfe").encode("latin-1")])
     assert len(heading) + len(bundle) <= room, "the bundle has outgrown its room"
-    IMAGE.write_bytes(disk_image(volume(heading + bundle)[0]))
+    boot = volume(heading + bundle)[0]
+    (BUILD / "update").mkdir(exist_ok=True)
+    (BUILD / "update" / "boot.bin").write_bytes(boot)  # for a disk that is brought up to date
+    IMAGE.write_bytes(disk_image(boot))
 
 
 def main():

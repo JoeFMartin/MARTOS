@@ -1,4 +1,11 @@
-"""Starts the built disk image in QEMU:  py run.py [window] [extra QEMU options]
+"""Starts MartinOS in QEMU:  py run.py [window] [fresh] [extra QEMU options]
+
+The machine's disk is disk.img, beside this file: it is yours, and what you make on it
+stays. It is made from the built image the first time; after that, when the system has
+been built again, the disk is brought up to the build before the machine starts: the
+system's own files and modules are replaced and everything else on the disk is kept. A
+copy of the disk as it was is left in backups. "py run.py fresh" starts over with a new
+disk (the old one goes to backups too).
 
 The system fills this computer's main screen, at the screen's own resolution: QEMU's
 keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back.
@@ -10,12 +17,38 @@ and it is only read. A file share.img there instead, the image of a stick, is on
 system can write to as well."""
 
 import pathlib
+import shutil
 import subprocess
 import sys
 
-from build import BUILD, IMAGE, ROOT, tool
+from build import BUILD, IMAGE, ROOT, tool, update_disk
 
 SERIAL_LOG = BUILD / "serial.log"
+DISK = ROOT / "disk.img"  # the machine's disk, which builds leave alone
+BUILT = ROOT / "disk.built"  # which build that disk's system is from
+BACKUPS = ROOT / "backups"
+
+
+def own_disk(fresh):
+    """Returns the machine's disk, up to date with the build: made from the built image
+    if there is none yet or a fresh one is asked for, and else brought up to the build
+    if the system has been built since. The disk as it was is copied to backups first."""
+    build = (BUILD / "update" / "built").read_text() if (BUILD / "update" / "built").exists() else ""
+    if not build:
+        sys.exit("Nothing is built yet: py build.py")
+    BACKUPS.mkdir(exist_ok=True)
+    if DISK.exists() and (fresh or not BUILT.exists() or BUILT.read_text() != build):
+        shutil.copyfile(DISK, BACKUPS / ("disk-before-fresh.img" if fresh else "disk-before-update.img"))
+    if fresh or not DISK.exists():
+        shutil.copyfile(IMAGE, DISK)
+        print("A new disk: disk.img")
+    elif not BUILT.exists() or BUILT.read_text() != build:
+        why = update_disk(DISK)
+        if why:
+            sys.exit(f"The disk could not be brought up to the build: {why}\nIt is unchanged in backups.")
+        print("The disk's system is brought up to the build; what you made on it is kept")
+    BUILT.write_text(build)
+    return DISK
 
 
 def screen_size():
@@ -66,8 +99,11 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["window"]:
-        sys.exit(subprocess.run(command(*sys.argv[2:])).returncode)
+    asked = [word for word in sys.argv[1:] if word in ("window", "fresh")]
+    extra = [word for word in sys.argv[1:] if word not in asked]
+    disk = own_disk("fresh" in asked)
+    if "window" in asked:
+        sys.exit(subprocess.run(command(*extra, image=disk)).returncode)
     # QEMU's other kind of window (GTK) shows a full screen a few rows too low, which
     # hides the input line; this kind shows it pixel for pixel.
-    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *sys.argv[1:], screen=screen_size())).returncode)
+    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *extra, image=disk, screen=screen_size())).returncode)

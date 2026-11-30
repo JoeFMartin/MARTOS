@@ -8,7 +8,7 @@ this repository follows it.
 ## Build, run, test
 
     py build.py     builds everything into build/martinos.img, a disk image
-    py run.py       starts that image in QEMU, full screen
+    py run.py       starts MartinOS in QEMU, full screen, on your own disk
     py test.py      tests each module alone, then the whole system in QEMU
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
@@ -361,6 +361,19 @@ which are kept, and the terminal says how far back the view is. The colours are 
 display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
 changing a parameter changes the look at once. Not built: tables fitted to the window's
 width (a wide one still wraps), and ready-made dark and light looks.
+
+What you make on the system is kept apart from the system. `py build.py` makes
+`build/martinos.img`, a new disk with nothing on it but the system, and the tests use
+copies of that. The machine `py run.py` starts has a disk of its own, `disk.img` beside
+`run.py`, made from the built image the first time. When the system has been built
+again, `py run.py` brings that disk up to the build before it starts the machine: the
+boot partition, with the core and the start-up bundle, is written afresh; the files the
+system is made of (its dictionaries, standard words, fonts, keyboard layouts and source)
+are written over; and every module is installed again, as COPY ... TO CODE would
+install it, so its settings keep their values. Everything else on the disk stays: other
+accounts' files, the accounts and their passwords, the events, words and records the
+build does not have, modules you brought in. A copy of the disk as it was goes to
+`backups` first. `py run.py fresh` starts over with a new disk.
 
 The system starts at the resolution the screen itself prefers: the firmware and the boot
 loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's
