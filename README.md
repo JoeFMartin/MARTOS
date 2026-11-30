@@ -217,6 +217,16 @@ event says why; if it fails within ROLLBACK seconds, the old code is put back. E
 replacement records an event with the old and new size. The manager itself is not
 switched while running: its new code is used from the next start.
 
+The system's own source is on its disk, and can be changed there. The build puts every
+source file into the system account's file SOURCE, a record each, named by its folder
+and its name (CLOCK/CLOCK.C, RUNTIME/RECORD.H), with a line in each field. EDIT, a
+per-run program, shows one record of any file the storage engine keeps as lines in a
+window: EDIT SOURCE CLOCK/CLOCK.C, or EDIT NOTES 1. The arrow keys, Home, End, Page Up
+and Page Down move, pressing the pointer puts the cursor there, F2 writes the record and
+so does closing the window; UNDO takes a write back. A compiler inside the system is
+being built; until it is, changed source takes effect only through the build on the
+development computer.
+
 The start-up bundle stays current. It holds the modules that start before the disk
 can be read and a copy of their settings, and it is kept twice on the boot partition,
 each copy led by a record saying how new it is and the hash of the rest. When a bundle

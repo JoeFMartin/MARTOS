@@ -1,0 +1,12 @@
+name: EDIT
+job: Shows one record as lines of text in a window, and changes it as the user types.
+lifetime: per-run
+priority: interactive
+uses: DISPLAY OPEN FRAME
+uses: STORAGE READ WRITE
+operation: OPEN FILE! RECORDS!
+operation: KEY
+operation: POINTER
+operation: RESIZED
+operation: CLOSED
+operation: CLOSING

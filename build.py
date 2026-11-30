@@ -12,7 +12,9 @@ import uuid
 import zlib
 
 ROOT = pathlib.Path(__file__).parent
-BUILD = ROOT / "build"
+# Everything built goes here; MARTINOS_BUILD names another folder beside it, so that a build and
+# its tests can run while the system built before is in use.
+BUILD = ROOT / os.environ.get("MARTINOS_BUILD", "build")
 IMAGE = BUILD / "martinos.img"
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
 
@@ -311,6 +313,22 @@ def test_line(prefix, record):
     )
 
 
+def source_records():
+    """Returns the system's source as the records of the file SOURCE (spec section 10):
+    one for each source file, named by its folder and its name in capitals, with a line
+    in each field. A module's records include what the build made from its declaration."""
+    found = [(path.parent.name, path) for path in sorted((ROOT / "modules").glob("*/*.*"))]
+    found += [(path.parent.name, path) for path in sorted((BUILD / "modules").glob("*/declared.[ch]"))]
+    found += [("runtime", path) for path in sorted((ROOT / "runtime").rglob("*.[chs]"))]
+    found += [("core", path) for path in sorted((ROOT / "core").rglob("*.*"))]
+    records = [
+        FIELD.join([f"{folder}/{path.name}".upper().encode(), *path.read_text().encode().splitlines()])
+        for folder, path in found
+    ]
+    assert len({record.split(FIELD)[0] for record in records}) == len(records), "two source files share a name"
+    return records
+
+
 def fill_storage(image, modules):
     """Prepares the storage area of a disk image and writes into it the files the
     system starts with, by running the storage engine itself on this computer.
@@ -342,6 +360,7 @@ def fill_storage(image, modules):
                 records = [f"> {line}" for line in text if line and not line.startswith("#")]
                 add_file(source.stem, text[0][2:].split(), records)
     lines.append("= SYSTEM")
+    add_file("SOURCE", ["STRUCTURED", "ALL"], [test_line(">", record) for record in source_records()])
     add_file("MODULES", ["STRUCTURED", "ALL"], [])
     add_file("PARAMETERS", ["STRUCTURED", "ALL"], [])
     add_file("CODE", ["RAW"], [])

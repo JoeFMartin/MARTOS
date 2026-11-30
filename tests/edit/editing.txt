@@ -1,0 +1,58 @@
+# The editor: a record is opened, keys change it as the display module would pass
+# them on, and F2 writes it. What the window shows is checked by eye. The editor reads
+# and writes in its own name, which under the stand-in is the system account's.
+restart storage
+= SYSTEM
+> CREATE^NOTES^STRUCTURED
+< OK
+> WRITE^NOTES
+> 1^first^second
+< OK
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^1
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^1^!
+< OK
+> KEY^DOWN^DOWN
+< OK
+> KEY^DOWN^BACKSPACE
+< OK
+> KEY^DOWN^HOME
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^F2
+< OK
+# A record the file does not have starts empty, and closing the window writes it.
+restart edit
+= SYSTEM
+> OPEN^NOTES^2
+< OK
+> KEY^DOWN^N^n
+< OK
+> KEY^DOWN^TAB
+< OK
+> KEY^DOWN^E^e
+< OK
+> KEY^DOWN^LEFT
+< OK
+> KEY^DOWN^DELETE
+< OK
+> KEY^DOWN^W^w
+< OK
+> CLOSED
+< OK
+# Only files the storage engine keeps are edited.
+> OPEN^TASKS]SYSTEM]MANAGER^1
+< ERROR^The editor changes records of files the storage engine keeps.
+
+restart storage
+= SYSTEM
+> READ^NOTES^1]2
+< OK^2]1
+< 1^first!^^secon
+< 2^n   w

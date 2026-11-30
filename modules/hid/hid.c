@@ -64,11 +64,12 @@ static const struct {
 } named[] = {
     {40, {(const uint8_t *)"ENTER", 5}},     {41, {(const uint8_t *)"ESCAPE", 6}},
     {42, {(const uint8_t *)"BACKSPACE", 9}}, {43, {(const uint8_t *)"TAB", 3}},
-    {44, {(const uint8_t *)"SPACE", 5}},     {74, {(const uint8_t *)"HOME", 4}},
-    {75, {(const uint8_t *)"PAGEUP", 6}},    {76, {(const uint8_t *)"DELETE", 6}},
-    {77, {(const uint8_t *)"END", 3}},       {78, {(const uint8_t *)"PAGEDOWN", 8}},
-    {79, {(const uint8_t *)"RIGHT", 5}},     {80, {(const uint8_t *)"LEFT", 4}},
-    {81, {(const uint8_t *)"DOWN", 4}},      {82, {(const uint8_t *)"UP", 2}},
+    {44, {(const uint8_t *)"SPACE", 5}},     {59, {(const uint8_t *)"F2", 2}},
+    {74, {(const uint8_t *)"HOME", 4}},      {75, {(const uint8_t *)"PAGEUP", 6}},
+    {76, {(const uint8_t *)"DELETE", 6}},    {77, {(const uint8_t *)"END", 3}},
+    {78, {(const uint8_t *)"PAGEDOWN", 8}},  {79, {(const uint8_t *)"RIGHT", 5}},
+    {80, {(const uint8_t *)"LEFT", 4}},      {81, {(const uint8_t *)"DOWN", 4}},
+    {82, {(const uint8_t *)"UP", 2}},
 };
 
 constexpr uint64_t report_bytes = 8;

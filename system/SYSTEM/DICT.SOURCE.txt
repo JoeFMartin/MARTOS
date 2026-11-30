@@ -1,0 +1,5 @@
+#! STRUCTURED ALL
+# The system's own source (spec section 10): a record for each source file, named by
+# its folder and its name, with a line of the file in each field.
+FILE^0^WORD^File^28
+BEGINS^1^TEXT^Begins^50
