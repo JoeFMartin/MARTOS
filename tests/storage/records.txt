@@ -156,3 +156,14 @@
 < OK
 > READ^PICTURES^BIG
 < ERROR^There is no file of that name.
+
+# The system account's FILES is the engine's own list of every file. An account may
+# scan the part of it that is its own, and nothing else of it is to be had.
+= HOME
+> CREATE^JOTTINGS^RAW^ALL
+< OK
+> SCAN^FILES]SYSTEM
+< OK^*
+< HOME JOTTINGS^*^RAW^ALL
+> READ^FILES]SYSTEM^HOME JOTTINGS
+< ERROR^There is no file of that name.

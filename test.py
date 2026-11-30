@@ -28,7 +28,7 @@ import subprocess
 import sys
 import time
 
-from build import BUILD, IMAGE, ROOT, own_compiled
+from build import BUILD, IMAGE, ROOT, own_compiled, stick_image
 from run import SERIAL_LOG, command
 
 SECONDS = 60  # how long the system gets to say everything
@@ -112,10 +112,12 @@ expected = [line for line in lines if line and line not in typed and line not in
 
 disk = BUILD / "system.img"
 shutil.copyfile(IMAGE, disk)
+stick = BUILD / "stick.img"  # an image, so that the system can write to the stick
+stick.write_bytes(stick_image(ROOT / "tests" / "stick"))
 SERIAL_LOG.unlink(missing_ok=True)
 qemu = subprocess.Popen(
     command(
-        "-display", "none", "-qmp", f"tcp:127.0.0.1:{PORT},server,nowait", image=disk, stick=ROOT / "tests" / "stick"
+        "-display", "none", "-qmp", f"tcp:127.0.0.1:{PORT},server,nowait", image=disk, stick=stick
     ),
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,

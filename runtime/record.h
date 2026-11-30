@@ -51,6 +51,9 @@ int64_t text_amount(struct text text);
 // Returns everything after a raw record's identifier.
 struct text record_raw(struct text record);
 
+// Says whether one of a field's values is this.
+bool field_has(struct text field, struct text value);
+
 // Takes the next record off the front of a set. Returns false when none is left.
 bool set_next(struct text *set, struct text *record);
 // Returns the first record of a set with this identifier, or nothing.
@@ -80,6 +83,9 @@ void build_number(struct builder *builder, uint8_t mark, uint64_t number);
 // Adds a mark, unless it is 0, then an amount as text: its sign, and its fraction
 // without noughts at the end.
 void build_amount(struct builder *builder, uint8_t mark, int64_t amount);
+// Adds a count and what is counted, as a message says it: "1 record", "3 records",
+// and then what was done to them.
+void build_count(struct builder *builder, uint64_t count, struct text noun, struct text done);
 // Adds a copy of a record with one part replaced. The part is named as for
 // record_part, and parts the record lacks are made, empty, on the way to it.
 void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,

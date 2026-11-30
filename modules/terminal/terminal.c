@@ -541,14 +541,9 @@ static void paste(void) {
     put_in((struct text){bytes, text.length});
 }
 
+// Says whether a key came with one of CONTROL, SHIFT and ALT held: field 5 of KEY.
 static bool held_with(const struct request *request, struct text which) {
-    struct text with = record_part(request->record, 5, 0, 0);
-    for (uint64_t value = 1; record_part(with, 0, value, 0).length > 0; value++) {
-        if (text_same(record_part(with, 0, value, 0), which)) {
-            return true;
-        }
-    }
-    return false;
+    return field_has(record_part(request->record, 5, 0, 0), which);
 }
 
 // KEY: a key, passed on by the display module. Field 1 is DOWN or UP, field 2 the

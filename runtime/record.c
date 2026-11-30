@@ -219,6 +219,23 @@ static void change(struct builder *builder, struct text text, const uint64_t *wa
     }
 }
 
+bool field_has(struct text field, struct text value) {
+    for (uint64_t index = 1; record_part(field, 0, index, 0).length > 0; index++) {
+        if (text_same(record_part(field, 0, index, 0), value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void build_count(struct builder *builder, uint64_t count, struct text noun, struct text done) {
+    build_number(builder, 0, count);
+    build_text(builder, TEXT(" "));
+    build_text(builder, noun);
+    build_text(builder, count == 1 ? (struct text){} : TEXT("s"));
+    build_text(builder, done);
+}
+
 void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,
                    uint64_t subvalue, struct text with) {
     const uint64_t wanted[] = {field, value == 0 ? UINT64_MAX : value - 1,

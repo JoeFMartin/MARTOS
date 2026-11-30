@@ -473,21 +473,23 @@ ROOT_ENTRIES = 512
 FOLDER, FILE = 0x10, 0x20  # directory entry attributes
 
 
-def fat16_volume(files, hidden):
+def fat16_volume(files, hidden, sectors=VOLUME_SECTORS, fat_sectors=FAT_SECTORS, cluster_bytes=CLUSTER):
     """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content),
     and for each file in the volume's top folder the disk sector its content starts at.
-    hidden is how many sectors of the disk come before the volume."""
+    hidden is how many sectors of the disk come before the volume. The volume is the
+    boot partition's size unless told otherwise: how many sectors it is, how many of
+    them each copy of the allocation table takes, and how many bytes a cluster is."""
     fat = [0xFFF8, 0xFFFF]  # entries 0 and 1 are reserved; clusters count from 2
     data = bytearray()
 
     def store(content):
         """Puts content in a new chain of clusters and returns the first one (0 if empty)."""
-        count = -(-len(content) // CLUSTER)
+        count = -(-len(content) // cluster_bytes)
         if count == 0:
             return 0
         first = len(fat)
         fat.extend([*range(first + 1, first + count), 0xFFFF])
-        data.extend(content.ljust(count * CLUSTER, b"\0"))
+        data.extend(content.ljust(count * cluster_bytes, b"\0"))
         return first
 
     def entry(short, attributes, cluster, size=0):
@@ -528,15 +530,15 @@ def fat16_volume(files, hidden):
                 size = 64 + sum(len(names(n, p)[0]) + 32 for p, n in enumerate(content, 1))
                 cluster = store(bytes(size))
                 inside = folder(content, cluster, own)
-                start = (cluster - 2) * CLUSTER
+                start = (cluster - 2) * cluster_bytes
                 data[start : start + len(inside)] = inside
                 entries += long + entry(short, FOLDER, cluster)
             else:
                 cluster = store(content)
                 entries += long + entry(short, FILE, cluster, len(content))
                 if not own:
-                    first_data = hidden + 1 + 2 * FAT_SECTORS + ROOT_ENTRIES * 32 // SECTOR
-                    placed[name] = first_data + (cluster - 2) * (CLUSTER // SECTOR)
+                    first_data = hidden + 1 + 2 * fat_sectors + ROOT_ENTRIES * 32 // SECTOR
+                    placed[name] = first_data + (cluster - 2) * (cluster_bytes // SECTOR)
         return entries
 
     tree = {}
@@ -549,24 +551,24 @@ def fat16_volume(files, hidden):
         place[name] = content
     root = folder(tree)
 
-    data_sectors = VOLUME_SECTORS - 1 - 2 * FAT_SECTORS - ROOT_ENTRIES * 32 // SECTOR
+    data_sectors = sectors - 1 - 2 * fat_sectors - ROOT_ENTRIES * 32 // SECTOR
     assert len(root) <= ROOT_ENTRIES * 32 and len(data) <= data_sectors * SECTOR, "volume full"
     boot = struct.pack(
         "<3s8sHBHBHHBHHHIIBBBI11s8s",
         b"\xeb\x3c\x90",
         b"MARTINOS",
         SECTOR,
-        CLUSTER // SECTOR,
+        cluster_bytes // SECTOR,
         1,  # reserved sectors: this one
         2,  # copies of the allocation table
         ROOT_ENTRIES,
-        VOLUME_SECTORS,
+        sectors if sectors < 65536 else 0,  # a volume too big for this field says so further on
         0xF8,  # fixed disk
-        FAT_SECTORS,
+        fat_sectors,
         63,
         255,
         hidden,
-        0,
+        0 if sectors < 65536 else sectors,
         0x80,
         0,
         0x29,
@@ -574,10 +576,20 @@ def fat16_volume(files, hidden):
         b"MARTINOS   ",
         b"FAT16   ",
     )
-    table = struct.pack(f"<{len(fat)}H", *fat).ljust(FAT_SECTORS * SECTOR, b"\0")
+    table = struct.pack(f"<{len(fat)}H", *fat).ljust(fat_sectors * SECTOR, b"\0")
     volume = boot.ljust(SECTOR - 2, b"\0") + b"\x55\xaa" + table * 2
     volume += root.ljust(ROOT_ENTRIES * 32, b"\0") + data
-    return volume.ljust(VOLUME_SECTORS * SECTOR, b"\0"), placed
+    return volume.ljust(sectors * SECTOR, b"\0"), placed
+
+
+STICK_SECTORS = 262144  # 128 MiB
+
+
+def stick_image(folder):
+    """Returns the image of a USB stick holding what a folder holds: one the system can
+    write to, which a folder given to QEMU as a stick is not."""
+    files = {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+    return fat16_volume(files, 0, STICK_SECTORS, 128, 8 * SECTOR)[0]
 
 
 DISK_SECTORS = 262144  # 128 MiB

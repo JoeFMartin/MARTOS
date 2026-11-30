@@ -1,4 +1,4 @@
-"""Starts MartinOS in QEMU:  py run.py [window] [fresh] [extra QEMU options]
+"""Starts MartinOS in QEMU:  py run.py [window] [fresh] [stick] [extra QEMU options]
 
 The machine's disk is disk.img, beside this file: it is yours, and what you make on it
 stays. It is made from the built image the first time; after that, when the system has
@@ -14,14 +14,16 @@ keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back
 The folder share, beside this file, is in the machine as a USB stick, for bringing
 modules in (spec section 11): what is in it when QEMU starts is what the stick holds,
 and it is only read. A file share.img there instead, the image of a stick, is one the
-system can write to as well."""
+system can write to as well, which BACKUP needs: "py run.py stick" makes share.img from
+what the folder holds, if there is none yet. While share.img is there it is the stick,
+and the folder is not looked at; move it away to have the folder back."""
 
 import pathlib
 import shutil
 import subprocess
 import sys
 
-from build import BUILD, IMAGE, ROOT, tool, update_disk
+from build import BUILD, IMAGE, ROOT, stick_image, tool, update_disk
 
 SERIAL_LOG = BUILD / "serial.log"
 DISK = ROOT / "disk.img"  # the machine's disk, which builds leave alone
@@ -99,9 +101,13 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
 
 
 if __name__ == "__main__":
-    asked = [word for word in sys.argv[1:] if word in ("window", "fresh")]
+    asked = [word for word in sys.argv[1:] if word in ("window", "fresh", "stick")]
     extra = [word for word in sys.argv[1:] if word not in asked]
     disk = own_disk("fresh" in asked)
+    if "stick" in asked and not (ROOT / "share.img").exists():
+        (ROOT / "share").mkdir(exist_ok=True)
+        (ROOT / "share.img").write_bytes(stick_image(ROOT / "share"))
+        print("A stick that can be written to: share.img, holding what the folder share holds")
     if "window" in asked:
         sys.exit(subprocess.run(command(*extra, image=disk)).returncode)
     # QEMU's other kind of window (GTK) shows a full screen a few rows too low, which

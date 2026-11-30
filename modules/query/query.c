@@ -390,15 +390,6 @@ static void reply_begin(struct builder *reply) {
     build_field(reply, (struct text){});
 }
 
-// Adds "N record" or "N records" and what was done to them.
-static void build_count(struct builder *reply, uint64_t count, struct text noun, struct text done) {
-    build_number(reply, 0, count);
-    build_text(reply, TEXT(" "));
-    build_text(reply, noun);
-    build_text(reply, count == 1 ? (struct text){} : TEXT("s"));
-    build_text(reply, done);
-}
-
 // Writes every chosen record to a file, each first changed by change if given.
 static bool write_chosen(struct file to,
                          void (*change)(struct text record, const struct request *request),

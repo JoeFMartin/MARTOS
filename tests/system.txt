@@ -9,6 +9,12 @@ stick out
 wait 3
 stick in
 wait 4
+type backup
+wait 3
+type set notes 1 text to Changed
+type restore
+type y
+wait 3
 type enter system
 type copy outside hi/ to source
 wait 2
@@ -29,11 +35,11 @@ type shutdown
 type y
 = HOME
 > READ^NOTES^1]2
-< OK^1]1
+< OK^3]2
 < 1^Hello
 < 2^typed in QEMU
 > SCAN^FOUND
-< OK^1
+< OK^2
 < PCI.0.*.0^PCI.010802^NVME^*^^1B36.0010
 = SYSTEM
 > READ^SOURCE^HI/HI.DECL

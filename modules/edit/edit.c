@@ -526,14 +526,9 @@ void do_resized(const struct request *request, struct builder *reply) {
     draw();
 }
 
+// Says whether a key came with one of CONTROL, SHIFT and ALT held: field 5 of KEY.
 static bool held_with(const struct request *request, struct text which) {
-    struct text with = record_part(request->record, 5, 0, 0);
-    for (uint64_t value = 1; record_part(with, 0, value, 0).length > 0; value++) {
-        if (text_same(record_part(with, 0, value, 0), which)) {
-            return true;
-        }
-    }
-    return false;
+    return field_has(record_part(request->record, 5, 0, 0), which);
 }
 
 // KEY: from the display module, while the window has the keyboard: DOWN or UP, the

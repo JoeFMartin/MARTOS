@@ -224,8 +224,23 @@ source file into the system account's file SOURCE, a record each, named by its f
 and its name (CLOCK/CLOCK.C, RUNTIME/RECORD.H), with a line in each field. EDIT, a
 per-run program, shows one record of any file the storage engine keeps as lines in a
 window: EDIT SOURCE CLOCK/CLOCK.C, or EDIT NOTES 1. The arrow keys, Home, End, Page Up
-and Page Down move, pressing the pointer puts the cursor there, F2 writes the record and
-so does closing the window; UNDO takes a write back.
+and Page Down move, pressing the pointer puts the cursor there, F2 or Control+S writes
+the record and so does closing the window; UNDO at the terminal takes a write back.
+Holding Shift while the cursor moves selects. Control+C copies what is selected,
+Control+X takes it out as well, Control+V puts in what was copied, Control+A selects
+everything and Control+Z takes back the last change, as far back as the window has
+been open. Control+F asks what to find and F3 finds it again; Control+G asks which
+line to go to. EDIT NOTES 1 TEXT opens one field of the record, named as the file's
+dictionary names it, with a line for each of its values, and leaves the record's other
+fields as they are: that is how to write a note of several lines, or to give a field
+several values.
+
+Copying goes through the display module (its operations COPY and PASTE), which keeps
+what was last copied, so it passes between windows: only the window with the keyboard
+may copy or paste, so a program in the background cannot read what is copied. At the
+terminal Control+C copies the line being typed, or what the last sentence said if
+nothing is typed, and Control+V puts what was copied into the line. The keyboard
+driver sends which of Control, Shift and Alt are held with every key.
 
 COMPILE builds a module inside the system. The compiler is itself a module, written for
 this system (`modules/compiler`): COMPILE CLOCK reads the module's source records and
@@ -273,8 +288,8 @@ record removes the file. So COPY SOURCE CALC/CALC.DECL CALC/CALC.C TO OUTSIDE pu
 module's source on the stick, and COPY CODE CLOCK TO OUTSIDE.RAW its built form, which
 another system installs with COPY OUTSIDE.RAW CLOCK TO CODE: the module installed is
 the one the built form names, whatever the file is called. QEMU's folder stick is read
-only; put the image of a stick at `share.img` beside `run.py` and that is the stick
-instead, and can be written.
+only; `py run.py stick` makes the image of a stick at `share.img` beside `run.py`, and
+that is the stick instead, and can be written.
 
 A stick can be plugged in and pulled out while the system runs. The controller's
 driver tells the USB layer that a port has changed; that layer looks at every port,
@@ -363,8 +378,19 @@ take out what is before and after it. Tab finishes the word at the cursor from t
 words the reader knows (its operation COMPLETE); if several begin so, they are shown.
 Up and Down bring back the earlier sentences that begin as the line does. The colours are the
 display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
-changing a parameter changes the look at once. Not built: tables fitted to the window's
-width (a wide one still wraps), and ready-made dark and light looks.
+changing a parameter changes the look at once.
+
+A table is made to fit. The terminal tells the shared reader how many characters across
+it has room for, the reader passes that on to the verb (the clause `clause_across` of a
+standard request), and the query module narrows a table wider than that, its widest
+column giving way first; an entry cut short ends in `~`.
+
+DARK and LIGHT are two ready-made looks. Each is a stored sentence that holds eight
+sentences, one for each of the display's colours: a stored sentence may hold several,
+as values, and typed alone runs them one after another. They change the system's
+settings, so the system account types them (ENTER SYSTEM first). A word of your own
+that runs several sentences is made the same way: SET VOCABULARY MORNING KIND TO
+SENTENCE, then EDIT VOCABULARY MORNING MEANS and a sentence on each line.
 
 What you make on the system is kept apart from the system. `py build.py` makes
 `build/martinos.img`, a new disk with nothing on it but the system, and the tests use
@@ -378,6 +404,21 @@ install it, so its settings keep their values. Everything else on the disk stays
 accounts' files, the accounts and their passwords, the events, words and records the
 build does not have, modules you brought in. A copy of the disk as it was goes to
 `backups` first. `py run.py fresh` starts over with a new disk.
+
+BACKUP copies everything the account at the terminal keeps to the stick, and RESTORE
+puts it back; both are the per-run program `modules/backup`. BACKUP asks the storage
+engine which files the account has (a scan of the system account's FILES, the engine's
+own list, of which an account is given the part that is its own), and writes each
+one's records to the folder BACKUP/<ACCOUNT> on the stick, in parts of under 4
+megabytes, with a list of the files and their kinds; the account's words and its
+files' dictionaries are files like any other, so they go too. RESTORE asks first, then
+makes the files that are not there and writes the records saved over those there now;
+a record made since the backup stays. The system account is not backed up: the system
+is built anew, and what it keeps of its own stays when it is. A record of more than 3
+megabytes is left out, and BACKUP says how many were. The stick has to be one that can
+be written: `py run.py stick` makes `share.img`, the image of a stick of 128 megabytes
+holding what the folder `share` holds, if there is none yet. While `share.img` is there
+it is the stick and the folder is not looked at.
 
 The system starts at the resolution the screen itself prefers: the firmware and the boot
 loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's
@@ -470,9 +511,13 @@ Not there yet: sending a request without waiting for the reply; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
 a long chain's output as it comes; removing a module; getting a USB device going
-again after it has refused a transfer. One fault is known and not yet
-found: once in many runs of the whole-system test the core has faulted while modules
-were being replaced (it now says how it got there).
+again after it has refused a transfer.
+
+A copy that one processor stops while it is running on another is marked, and the other
+processor stops it when it next comes into the core. Whatever brought it in of the
+copy's own doing, a trap or a fault, is then dropped, and the processor is given
+something else to run. (It used to be carried out for a copy that was no longer there,
+which once in many runs brought the core down while modules were being replaced.)
 
 Every driver can be replaced while it runs, the keyboard's among them. A new version is
 made ready beside the old under another name, and what it asks for meanwhile it asks in
