@@ -138,7 +138,7 @@
 > SENTENCE^SHUTDOWN
 < ASK^That affects everyone using the system. Go ahead?^SHUTDOWN^CONFIRM
 > SENTENCE^SHUTDOWN^CONFIRMED
-< ERROR^Only the system account may write to the manager's files.
+< ERROR^Only the system account may write to that file of the manager's.
 > SENTENCE^LIST POWER
 < OK^
 < ID       State
@@ -197,6 +197,7 @@
 > SENTENCE^LIST OVERRIDES
 < OK^
 < Word          Kind          Means                         Detail        Server
+< SKETCH        VERB          SKETCH                        OPEN
 < BIG           SYNONYM       ORDERS WITH QUANTITY > 100
 < HOWMANY       SENTENCE      COUNT ORDERS
 

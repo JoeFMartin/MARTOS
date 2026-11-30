@@ -1,9 +1,5 @@
 # The manager: installing a module is one write of its built form. The manager makes
 # the module's records from the declaration inside it, and keeps the code it replaces.
-= HOME
-> WRITE^CODE
-> TOY^%08%00%00%00name^TOY%05%00%00%00CODE^
-< ERROR^Only the system account may write to the manager's files.
 = SYSTEM
 > WRITE^CODE
 > TOY^%09%00%00%00name^ELSE%09%00%00%00CODE^code
@@ -68,7 +64,27 @@ restart manager
 = HOME
 > WRITE^POWER
 > MACHINE^OFF
-< ERROR^Only the system account may write to the manager's files.
+< ERROR^Only the system account may write to that file of the manager's.
 > READ^POWER^MACHINE
 < OK
 < MACHINE^ON
+
+# An account installs a module of its own into its own files; a system module's name
+# is taken.
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%20%00%00%00job^Plays at being the system's.%10%00%00%00library^ABCD1234%09%00%00%00CODE^mine
+< ERROR^The system has a module of that name.
+> WRITE^CODE
+> PET^%08%00%00%00name^PET%10%00%00%00job^Keeps a pet.%0E%00%00%00operation^FEED%21%00%00%00parameter^MEALS^NUMBER^1^9^2^live%10%00%00%00library^ABCD1234%08%00%00%00CODE^pet
+< OK
+restart storage
+= HOME
+> READ^MODULES^PET]TOY
+< OK^1
+< PET^Keeps a pet.^FEED^^^^^3^ABCD1234^
+> READ^PARAMETERS^PET.MEALS
+< OK^1
+< PET.MEALS^2^2^NUMBER^1^9^LIVE
+= SYSTEM
+> READ^MODULES^PET
+< OK^

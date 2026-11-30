@@ -1,2 +1,3 @@
 #! STRUCTURED
-# The words of the account the system starts in. It has none of its own at first.
+# The words of the account the system starts in: the verb of its one program.
+SKETCH^VERB^SKETCH^OPEN

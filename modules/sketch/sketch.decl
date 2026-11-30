@@ -1,5 +1,6 @@
 name: SKETCH
 job: Draws the lines the pointer is pressed along, in a window.
+owner: HOME
 lifetime: per-run
 priority: interactive
 uses: DISPLAY OPEN FRAME IMAGE

@@ -254,6 +254,17 @@ the caller is told why. The manager tells the core a module's limit and its prio
 when it starts the module and whenever the settings change. The storage engine's
 working memory is its parameter CACHE, in blocks.
 
+An account can own modules. Writing a built module to CODE from an account other than
+the system's installs it in that account's own MODULES, CODE and PARAMETERS files,
+which are made if need be; a name a system module has is refused. The reader looks a
+verb's module up in the account's index and then the system's. When the account calls
+the module, the manager starts it from the account's code, for that account and with
+its settings: a standing one runs as NAME@ACCOUNT, which only that account's callers
+reach by the plain name. SKETCH is HOME's (its declaration says `owner: HOME`, and its
+verb is in HOME's vocabulary): the system account does not know the word. Not done:
+sharing such a module with other accounts, changing its settings through the
+parameters module, and replacing it while it runs.
+
 Shutting down and restarting are writes to the record MACHINE of the manager's file
 POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
 may, and the reader always asks first: a file's word in the vocabulary can say that
@@ -272,5 +283,5 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: modules owned by an account, sending a request
-without waiting for the reply, moving memory to disk, device confinement, more than one processor.
+Not there yet, in the order planned: sending a request without waiting for the reply,
+moving memory to disk, device confinement, more than one processor.

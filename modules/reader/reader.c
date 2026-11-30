@@ -136,8 +136,13 @@ static bool load_accepted(struct text module, struct text operation) {
     struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
     struct text record = {};
     add_value(&name, module);
-    struct text answer = read(TEXT("MODULES"), system_account, &name);
-    set_next(&answer, &record);
+    // The module index has two layers: the account's own, then the system's (spec
+    // section 6, "Modules owned by an account").
+    for (int layer = 0; layer < 2 && record.length == 0; layer++) {
+        struct text answer =
+            read(TEXT("MODULES"), layer == 0 ? (struct text){} : system_account, &name);
+        set_next(&answer, &record);
+    }
     struct text operations = record_part(record, 2, 0, 0);
     accepted = (struct text){};
     for (uint64_t index = 1; record_part(operations, 0, index, 0).length > 0; index++) {

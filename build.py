@@ -257,14 +257,16 @@ def declare(source, folder):
 def built_form(name, pairs, declaration, built):
     """Returns what the build keeps of a built module: its built form (a set of
     records: its declaration's lines and then its code, CODE), whether its declaration
-    puts it in the start-up bundle, and for the bundle each setting and its default."""
+    puts it in the start-up bundle, for the bundle each setting and its default, and the
+    account that owns it: the system account, unless its declaration has a line "owner"."""
     code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
     settings = [
         f"{name}.{value.split()[0]}^{value.split()[4]}".replace("^", "\xfe").encode("latin-1")
         for key, value in pairs
         if key == "parameter"
     ]
-    return code, ["startup", "bundle"] in pairs, settings
+    owner = next((value for key, value in pairs if key == "owner"), "SYSTEM")
+    return code, ["startup", "bundle"] in pairs, settings, owner
 
 
 def build_modules():
@@ -348,8 +350,8 @@ def fill_storage(image, modules):
     script.write_text("\n".join(lines) + "\n")
     run(BUILD / "host" / "storage.exe", script, image)
     lines = []
-    for name, (code, bundled, settings) in modules.items():
-        lines += ["> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
+    for name, (code, bundled, settings, owner) in modules.items():
+        lines += [f"= {owner}", "> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
     script = BUILD / "install.txt"
     script.write_text("\n".join(lines) + "\n")
     run(BUILD / "host" / "manager.exe", script, image)
@@ -605,8 +607,8 @@ def main():
     # what the first record holds). The second copy starts out empty.
     bundle = record_set(
         [
-            *[FIELD.join([b"MODULES", name.encode(), code]) for name, (code, bundled, s) in modules.items() if bundled],
-            *[b"PARAMETERS" + FIELD + setting for name, (c, bundled, settings) in modules.items() if bundled or name == "CORE" for setting in settings],
+            *[FIELD.join([b"MODULES", name.encode(), code]) for name, (code, bundled, s, o) in modules.items() if bundled],
+            *[b"PARAMETERS" + FIELD + setting for name, (c, bundled, settings, o) in modules.items() if bundled or name == "CORE" for setting in settings],
         ]
     )
     limine = ROOT / "boot" / "limine"

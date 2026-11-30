@@ -346,10 +346,20 @@ static struct text start(struct text module, struct text account, struct span im
     name_set(&copy->module, module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
+    // A copy made for one call takes one caller; a module an account owns, whose name
+    // has an @, takes every caller of its account that waits for it.
+    bool owned = false;
+    for (uint64_t at = 0; at < module.length; at++) {
+        owned = owned || module.bytes[at] == '@';
+    }
     for (struct copy *other = copies; other < copies + most_copies; other++) {
-        if (other->state == calling && text_same(name_text(&other->wanted), copy_of)) {
+        const struct name *acting = other->serving != nullptr ? &other->acting : &other->account;
+        if (other->state == calling && text_same(name_text(&other->wanted), copy_of) &&
+            (!owned || text_same(name_text(acting), account))) {
             line_up(other, copy);
-            break;
+            if (!owned) {
+                break;
+            }
         }
     }
     release(copy);
@@ -800,6 +810,17 @@ static void call(struct copy *caller) {
                            trap_argument(&caller->context, 2)};
     struct text name = bring(name_at, name_buffer, sizeof name_buffer);
     struct copy *target = find(name);
+    if (target == nullptr) {
+        // A module an account owns runs under its name, @ and the account's (spec
+        // section 6, "Modules owned by an account"): only that account's callers
+        // reach it by the plain name.
+        uint8_t owned_bytes[2 * name_bytes + 8];
+        struct builder owned = {.bytes = owned_bytes, .capacity = sizeof owned_bytes};
+        build_record(&owned, name);
+        build_part(&owned, '@',
+                   name_text(caller->serving != nullptr ? &caller->acting : &caller->account));
+        target = find((struct text){owned_bytes + 4, owned.length - 4});
+    }
     if (text_same(name, TEXT("CORE"))) {
         core_operation(caller, (struct span){caller->space, trap_argument(&caller->context, 3),
                                              trap_argument(&caller->context, 4)});

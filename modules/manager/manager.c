@@ -123,6 +123,7 @@ static struct text bundled(struct text *name, struct text kind) {
 static struct text copy_for; // the account the module being started is a copy for; else nothing
 static uint64_t copies_made;
 static struct text last_copy; // the name of the copy made last
+static bool copy_standing;    // the copy to make is the standing one of a module its account owns
 static bool disk_ready;       // the system's files can be read: storage and its disk are running
 
 // Starts a module from its built form, with the device memory it is granted. The
@@ -131,16 +132,24 @@ static bool disk_ready;       // the system's files can be read: storage and its
 // ACCOUNT names; any other runs for the system account.
 static struct text start_module(struct text name, struct text module, struct text memory,
                                 struct text *answer) {
-    static uint8_t copy_name[name_room + 24];
+    static uint8_t copy_name[2 * name_room + 24];
     struct builder named = {.bytes = copy_name, .capacity = sizeof copy_name};
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     uint8_t *place = running_place((struct text){});
     struct text made_for = copy_for;
     struct text copy_of = {};
+    bool standing = copy_standing;
     copy_for = (struct text){};
+    copy_standing = false;
     if (made_for.length > 0) {
+        // A copy for one call is the module's name, # and a number; the one running
+        // copy of a module an account owns is the module's name, @ and the account's.
         build_record(&named, name);
-        build_number(&named, '#', ++copies_made);
+        if (standing) {
+            build_part(&named, '@', made_for);
+        } else {
+            build_number(&named, '#', ++copies_made);
+        }
         copy_of = name;
         name = (struct text){copy_name + 4, named.length - 4};
         last_copy = name;
@@ -262,15 +271,18 @@ static struct text give(struct device *device, struct text name, struct text mod
     return why;
 }
 
-// Reads a module's built form from the system account's CODE file, or OLDCODE, into
-// memory of the manager's own, where it stays until the next is read.
-static struct text stored(struct text file, struct text name, struct text *module) {
+// Reads a module's built form from the CODE file, or OLDCODE, of the account named,
+// or of the account the manager is acting for, into memory of the manager's own, where
+// it stays until the next is read.
+static struct text stored_of(struct text owner, struct text file, struct text name,
+                             struct text *module) {
     static uint8_t bytes[1 << 20];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text code = {};
     build_record(&ask, TEXT("READ"));
     build_field(&ask, file);
+    build_part(&ask, owner.length > 0 ? value_mark : 0, owner);
     build_field(&ask, name);
     struct text why = send(TEXT("STORAGE"), &ask, &answer);
     if (why.length == 0 && (!set_next(&answer, &code) || code.length > sizeof bytes)) {
@@ -281,6 +293,10 @@ static struct text stored(struct text file, struct text name, struct text *modul
         *module = record_raw((struct text){bytes, code.length});
     }
     return why;
+}
+
+static struct text stored(struct text file, struct text name, struct text *module) {
+    return stored_of((struct text){}, file, name, module);
 }
 
 // Reads a module's built form: from the bundle if it is there, else from CODE.
@@ -306,6 +322,8 @@ static bool has_word(struct text list, struct text word) {
 // PARAMETERS file, by the request SETTINGS every module understands. It is posted,
 // not called: the module may be busy with a request that needs the manager. A copy
 // made for one call is given the settings of the module it is a copy of.
+static struct text settings_of; // the account whose PARAMETERS file is read; else the system's
+
 static void settle_as(struct text name, struct text to, bool tell) {
     static uint8_t settings_bytes[1 << 14];
     static const struct text core_side[] = {{(const uint8_t *)"PRIORITY", 8},
@@ -318,6 +336,8 @@ static void settle_as(struct text name, struct text to, bool tell) {
     struct text record = {};
     build_record(&ask, TEXT("SCAN"));
     build_field(&ask, TEXT("PARAMETERS"));
+    build_part(&ask, settings_of.length > 0 ? value_mark : 0, settings_of);
+    settings_of = (struct text){};
     if (recovery || send(TEXT("STORAGE"), &ask, &all).length > 0) {
         return;
     }
@@ -618,12 +638,25 @@ void do_want(const struct request *request, struct builder *reply) {
     struct text why = keeps_failing(name, false)
                           ? TEXT("That module keeps failing and has been left stopped.")
                           : load(name, &module);
-    if (why.length == 0 && declares(module, TEXT("lifetime"), TEXT("per-run"))) {
-        name_set(for_account, record_part(request->record, 2, 0, 0));
+    // A module the system has not may be the caller's account's own (spec section 6,
+    // "Modules owned by an account"): then it runs for that account, whatever it is.
+    name_set(for_account, record_part(request->record, 2, 0, 0));
+    bool owned = why.length > 0 && !text_same(name_of(for_account), account) &&
+                 stored_of(name_of(for_account), TEXT("CODE"), name, &module).length == 0;
+    why = owned ? (struct text){} : why;
+    if (why.length == 0 && (owned || declares(module, TEXT("lifetime"), TEXT("per-run")))) {
         copy_for = name_of(for_account);
+        copy_standing = !declares(module, TEXT("lifetime"), TEXT("per-run"));
+        bool begins = copy_standing && declares(module, TEXT("operation"), TEXT("BEGIN"));
         why = start_module(name, module, (struct text){}, &answer);
         if (why.length == 0) {
+            settings_of = owned ? name_of(for_account) : (struct text){};
             settle_as(name, last_copy, true);
+            if (begins) {
+                struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+                build_record(&ask, TEXT("BEGIN"));
+                module_post(last_copy, built(&ask));
+            }
         }
     } else if (why.length == 0) {
         why = start_plain(name, module);
@@ -642,15 +675,18 @@ static void gone(struct text name) {
     module_post(TEXT("DISPLAY"), built(&ask));
 }
 
-// Says whether a name is that of a copy made for one call.
-static bool is_copy(struct text name) {
+// Says whether a name is that of a copy made for one call, which has a #; or with
+// owned, of the running copy of a module an account owns, which has an @.
+static bool is_copy_of(struct text name, uint8_t mark) {
     for (uint64_t at = 0; at < name.length; at++) {
-        if (name.bytes[at] == '#') {
+        if (name.bytes[at] == mark) {
             return true;
         }
     }
     return false;
 }
+
+static bool is_copy(struct text name) { return is_copy_of(name, '#'); }
 
 // ENDED: the core's request when a copy has ended itself, its work done. Field 1 is
 // its name.
@@ -710,8 +746,9 @@ void do_failed(const struct request *request, struct builder *reply) {
     name_set(kept, record_part(request->record, 1, 0, 0));
     struct text name = name_of(kept);
     gone(name);
-    if (is_copy(name)) {
-        // A copy made for one call stays stopped (spec section 6).
+    if (is_copy(name) || is_copy_of(name, '@')) {
+        // A copy made for one call stays stopped (spec section 6); a module an
+        // account owns is started again when the account next calls it.
         event(event_copyfailed, name);
         return;
     }
@@ -1003,10 +1040,12 @@ void do_write(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text record = {};
     bool power = text_same(record_part(request->record, 1, 1, 0), TEXT("POWER"));
-    struct text why = (power || text_same(record_part(request->record, 1, 1, 0), TEXT("CODE"))) &&
-                              text_same(request->account, account)
-                          ? (struct text){}
-                          : TEXT("Only the system account may write to the manager's files.");
+    bool system = text_same(request->account, account);
+    struct text why =
+        (power && system) ||
+                (!power && text_same(record_part(request->record, 1, 1, 0), TEXT("CODE")))
+            ? (struct text){}
+            : TEXT("Only the system account may write to that file of the manager's.");
     if (power && why.length == 0) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
         set_next(&records, &record);
@@ -1026,10 +1065,38 @@ void do_write(const struct request *request, struct builder *reply) {
     while (why.length == 0 && set_next(&records, &record)) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
         struct text name = record_part(record, 0, 0, 0);
+        struct text taken = {};
         uint64_t old_size = 0;
+        if (!system) {
+            // An account's module goes in the account's own index, code and
+            // parameters, which are made if they are not there; and its name must not
+            // be a system module's (spec section 6, "Modules owned by an account").
+            static const char *const files[] = {"MODULES\xfeSTRUCTURED", "PARAMETERS\xfeSTRUCTURED",
+                                                "CODE\xfeRAW", "OLDCODE\xfeRAW"};
+            for (uint64_t index = 0; index < sizeof files / sizeof *files; index++) {
+                uint64_t length = 0;
+                while (files[index][length] != 0) {
+                    length++;
+                }
+                ask.length = 0;
+                build_record(&ask, TEXT("CREATE"));
+                build_field(&ask, (struct text){(const uint8_t *)files[index], length});
+                send(TEXT("STORAGE"), &ask, &taken);
+            }
+            ask.length = 0;
+            build_record(&ask, TEXT("READ"));
+            build_field(&ask, TEXT("MODULES"));
+            build_part(&ask, value_mark, account);
+            build_field(&ask, name);
+            if (send(TEXT("STORAGE"), &ask, &taken).length == 0 && taken.length > 0) {
+                reply_error(reply, TEXT("The system has a module of that name."));
+                return;
+            }
+        }
         why = dropped(name, record_raw(record));
         why = why.length > 0 ? why : install(name, record_raw(record), &old_size);
-        if (why.length == 0 && running_place(name) != nullptr && !text_same(name, module_name)) {
+        if (why.length == 0 && system && running_place(name) != nullptr &&
+            !text_same(name, module_name)) {
             build_record(&ask, TEXT("SWITCH"));
             build_field(&ask, name);
             build_number(&ask, field_mark, old_size);
