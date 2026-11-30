@@ -191,6 +191,31 @@ static void draw(void) {
     module_call(TEXT("DISPLAY"), built(&frame));
 }
 
+// Keys can come faster than the window can be drawn, and a key that waits behind too
+// many others is lost. So a key only changes the text, and the window is drawn a
+// moment later, once for all the keys that came in the meantime.
+static bool draw_due;
+
+static void draw_soon(void) {
+    uint8_t bytes[32];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    if (draw_due) {
+        return;
+    }
+    build_record(&ask, TEXT("TIMER"));
+    build_number(&ask, field_mark, 2);
+    module_call(TEXT("CORE"), built(&ask));
+    draw_due = true;
+}
+
+// TIMER: the moment is up.
+void do_timer(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    draw_due = false;
+    draw();
+}
+
 // OPEN: what the verb EDIT runs, in a copy of this module made for the call. Reads the
 // record and opens the window.
 void do_open(const struct request *request, struct builder *reply) {
@@ -294,7 +319,7 @@ void do_key(const struct request *request, struct builder *reply) {
     } else {
         put(character);
     }
-    draw();
+    draw_soon();
 }
 
 // POINTER: from the display module, when the pointer does something over the window:

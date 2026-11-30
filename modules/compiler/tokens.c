@@ -98,14 +98,41 @@ void source_load(struct text module) {
             struct text lines = record_raw(record);
             if ((in_folder(name, module) || in_folder(name, TEXT("RUNTIME"))) &&
                 source_count < most_sources) {
-                uint8_t *copy = keep(name.length + lines.length);
-                memcpy(copy, name.bytes, name.length);
-                memcpy(copy + name.length, lines.bytes, lines.length);
+                uint8_t *copy = keep(record.length);
+                memcpy(copy, record.bytes, record.length);
                 sources[source_count].name = (struct text){copy, name.length};
-                sources[source_count++].lines = (struct text){copy + name.length, lines.length};
+                sources[source_count++].lines =
+                    (struct text){copy + record.length - lines.length, lines.length};
             }
         }
     } while (next != 0);
+}
+
+void source_add(struct text folder, struct text file, struct text lines) {
+    uint8_t *copy = keep(folder.length + 1 + file.length + lines.length);
+    if (source_count == most_sources) {
+        return;
+    }
+    memcpy(copy, folder.bytes, folder.length);
+    copy[folder.length] = '/';
+    memcpy(copy + folder.length + 1, file.bytes, file.length);
+    memcpy(copy + folder.length + 1 + file.length, lines.bytes, lines.length);
+    sources[source_count].name = (struct text){copy, folder.length + 1 + file.length};
+    sources[source_count++].lines =
+        (struct text){copy + folder.length + 1 + file.length, lines.length};
+}
+
+uint64_t source_sum(struct text folder) {
+    uint64_t sum = 0;
+    for (uint64_t index = 0; index < source_count; index++) {
+        if (in_folder(sources[index].name, folder)) {
+            // The record as it was read: its name, a field mark, its lines.
+            sum += text_hash(
+                (struct text){sources[index].name.bytes,
+                              sources[index].name.length + 1 + sources[index].lines.length});
+        }
+    }
+    return sum;
 }
 
 bool source_next(uint64_t *index, struct text folder, struct text ending, struct text *name) {
@@ -130,6 +157,12 @@ static uint64_t source_of(struct text folder, struct text file) {
         }
     }
     return most_sources;
+}
+
+bool source_lines(struct text folder, struct text file, struct text *lines) {
+    uint64_t index = source_of(folder, file);
+    *lines = index < most_sources ? sources[index].lines : (struct text){};
+    return index < most_sources;
 }
 
 void place_at(const struct token *token) {

@@ -4,8 +4,10 @@ lifetime: per-run
 priority: interactive
 uses: DISPLAY OPEN FRAME
 uses: STORAGE READ WRITE
+uses: CORE TIMER
 operation: OPEN FILE! RECORDS!
 operation: KEY
+operation: TIMER
 operation: POINTER
 operation: RESIZED
 operation: CLOSED

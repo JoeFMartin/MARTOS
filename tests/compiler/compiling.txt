@@ -52,3 +52,39 @@ restart compiler
 = SYSTEM
 > COMPILE^^PARAMETERS
 < ERROR^Nothing in the source defines do_*
+
+# A module the build never saw: its declaration and its source are written to SOURCE,
+# and the compiler makes it and installs it, with its record in the module index and
+# its parameter in PARAMETERS.
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> HELLO/HELLO.DECL^name: HELLO^job: Says hello, to show a module made inside the system.^lifetime: per-run^parameter: GREETING TEXT - - Hello live^operation: SAY RECORDS
+> HELLO/HELLO.C^#include "declared.h"^^void do_say(const struct request *request, struct builder *reply) %7B^    build_record(reply, TEXT("OK"));^    build_field(reply, parameter_greeting);^    build_text(reply, TEXT(", "));^    build_text(reply, record_part(request->record, clause_records, 1, 0));^    module_end();^%7D
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^hello
+< OK^HELLO compiled: * bytes.
+
+restart storage
+= SYSTEM
+> READ^MODULES^HELLO
+< OK^*
+< HELLO^Says hello, to show a module made inside the system.^*
+> READ^PARAMETERS^HELLO.GREETING
+< OK^*
+< HELLO.GREETING^Hello^Hello^TEXT^^^LIVE
+
+# A declaration that cannot be used is said to be so.
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> HELLO/HELLO.DECL^job: Has no name.
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^HELLO
+< ERROR^The declaration does not say the module's name.

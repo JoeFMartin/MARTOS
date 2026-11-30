@@ -3,7 +3,7 @@
 py build.py self  goes on to make the disk again with every module as the system's own
 compiler builds it (spec section 10), in place of what Clang built; the core stays Clang's."""
 
-import hashlib
+import functools
 import os
 import re
 import pathlib
@@ -129,133 +129,55 @@ def system_record(file, name):
     return converters[file](ROOT / "system" / "SYSTEM" / file / f"{name}.txt")
 
 
+def text_hash(text):
+    """Returns the hash of some bytes that the runtime library's text_hash gives (FNV-1a)."""
+    check = 0xCBF29CE484222325
+    for byte in text:
+        check = (check ^ byte) * 0x100000001B3 % 2**64
+    return check
+
+
+@functools.cache
+def library():
+    """Says which runtime library a module is built with (spec section 9, "Code shared
+    by every module"): the first digits of the sum of the hashes of its source records,
+    which the system's own compiler works out the same way."""
+    total = sum(text_hash(record) for record in source_records() if record.startswith(b"RUNTIME/"))
+    return f"{total % 2**64 >> 32:08X}"
+
+
+def build_declare():
+    """Builds the program that says what a declaration stands for: the code the
+    system's own compiler uses for it, for this computer."""
+    program = BUILD / "host" / "declare.exe"
+    program.parent.mkdir(parents=True, exist_ok=True)
+    compiler = ROOT / "modules" / "compiler"
+    run(
+        tool("clang"), "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
+        "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset", f"-I{ROOT / 'runtime'}", f"-I{compiler}",
+        compiler / "declare.c", ROOT / "runtime" / "record.c", ROOT / "tools" / "declare.c", "-o", program,
+    )  # fmt: skip
+
+
 def declare(source, folder):
-    """Turns a module's declaration file into the C that ties requests to its functions,
-    and returns the module's name, the declaration as records, and the C file.
-
-    The header declares one function per operation, named do_ and the operation's name
-    in small letters; a module that leaves one out does not link. It also declares each
-    system record the module embeds, named after the file and record in small letters.
-
-    An event line is a name and its severity: TRACE, NOTE, WARNING or CRITICAL. The
-    module records one by calling event(event_<name>, detail).
-
-    A parameter line is a name, NUMBER or TEXT, the least and most it may be (- for
-    none), its default, and live or load. Each becomes a variable, parameter_ and the
-    name in small letters, which module_setting changes after checking the value.
-    Also returns the declaration's lines as (key, value) pairs."""
-    pairs = [line.split(": ", 1) for line in source.read_text().splitlines() if line]
-    # Which runtime library the module is built with: the first digits of a hash of
-    # its source (spec section 9, "Code shared by every module").
-    library = hashlib.sha256(b"".join(path.read_bytes() for path in sorted((ROOT / "runtime").rglob("*.[chs]"))))
-    pairs.append(["library", library.hexdigest()[:8].upper()])
-    name = next(value for key, value in pairs if key == "name")
-    operations = [value.split()[0] for key, value in pairs if key == "operation"]
-    embedded = [value.split() for key, value in pairs if key == "embed"]
-    parameters = [value.split() for key, value in pairs if key == "parameter"]
-    events = [value.split() for key, value in pairs if key == "event"]
-    if events:
-        # Each module has a parameter for the lowest severity it records (spec section 2).
-        pairs.append(["parameter", "LOWEST TEXT - - NOTE live"])
-        parameters.append(pairs[-1][1].split())
-    if name != "CORE":
-        # And one for its priority level, which starts as its declaration says (section 6).
-        level = next((value for key, value in pairs if key == "priority"), "normal")
-        pairs.append(["parameter", f"PRIORITY TEXT - - {level} live"])
-        parameters.append(pairs[-1][1].split())
-        # And one for the most memory a running copy of it may have, in kilobytes.
-        most = next((value for key, value in pairs if key == "memory"), "65536")
-        pairs.append(["parameter", f"MEMORY NUMBER 64 16777216 {most} live"])
-        parameters.append(pairs[-1][1].split())
-    takes_settings = ["SETTINGS" in value.split()[1:] for key, value in pairs if key == "operation"]
-
-    def text(value):
-        return f'{{(const uint8_t *)"{value}", {len(value)}}}'
-
-    functions = [f"do_{operation.lower()}" for operation in operations]
-    header = [f"// Made from {source.name} by the build.", '#include "module.h"']
-    code = ['#include "declared.h"']
-    if name != "CORE":  # the core's requests do not come in the way a module's do
-        header += [f"operation {function};" for function in functions]
-        code += [
-            f"const struct text module_name = {text(name)};",
-            "const struct operation_entry module_operations[] = {",
-            *[
-                f"    {{{text(o)}, {f}, {str(s).lower()}}},"
-                for o, f, s in zip(operations, functions, takes_settings)
-            ],
-            "};",
-            f"const uint64_t module_operation_count = {len(operations)};",
-        ]
-    if events:
-        header.append("enum event { " + ", ".join(f"event_{event.lower()}" for event, severity in events) + " };")
-        header.append("// Records one of the events the declaration lists, with a line of detail.")
-        header.append("void event(enum event which, struct text detail);")
-        code += [
-            "void event(enum event which, struct text detail) {",
-            "    static const struct text said[][2] = {",
-            *[f"        {{{text(event)}, {text(severity)}}}," for event, severity in events],
-            "    };",
-            "    module_record(said[which][0], said[which][1], parameter_lowest, detail);",
-            "}",
-        ]
-    setter = ["bool module_setting(struct text name, struct text value, bool keep) {"]
-    restore = ["void module_settings_restore(void) {"]
-    for parameter, kind, least, most, default, when in parameters:
-        variable = parameter.lower()
-        setter.append(f"    if (text_same(name, (struct text){text(parameter)})) {{")
-        if kind == "NUMBER":
-            header.append(f"extern uint64_t parameter_{variable};")
-            code.append(f"uint64_t parameter_{variable} = {default};")
-            code.append(f"static uint64_t kept_{variable} = {default};")
-            limits = [f"number < {least}" if least not in "-0" else "", f"number > {most}" if most != "-" else ""]
-            refuse = " || ".join(["value.length == 0", "value.bytes[0] < '0'", "value.bytes[0] > '9'", *filter(None, limits)])
-            setter += [
-                "        uint64_t number = text_number(value);",
-                f"        if ({refuse}) {{",
-                "            return false;",
-                "        }",
-                f"        parameter_{variable} = number;",
-                f"        kept_{variable} = keep ? number : kept_{variable};",
-            ]
-            restore.append(f"    parameter_{variable} = kept_{variable};")
-        else:
-            header.append(f"extern struct text parameter_{variable};")
-            code.append(f'static uint8_t bytes_{variable}[2][64] = {{"{default}", "{default}"}};')
-            code.append(f"struct text parameter_{variable} = {{bytes_{variable}[0], {len(default)}}};")
-            code.append(f"static uint64_t kept_{variable} = {len(default)};")
-            setter += [
-                "        if (value.length > 64) {",
-                "            return false;",
-                "        }",
-                f"        memcpy(bytes_{variable}[0], value.bytes, value.length);",
-                f"        parameter_{variable}.length = value.length;",
-                "        if (keep) {",
-                f"            memcpy(bytes_{variable}[1], value.bytes, value.length);",
-                f"            kept_{variable} = value.length;",
-                "        }",
-            ]
-            restore += [
-                f"    memcpy(bytes_{variable}[0], bytes_{variable}[1], kept_{variable});",
-                f"    parameter_{variable}.length = kept_{variable};",
-            ]
-        setter += ["        return true;", "    }"]
-    setter += ["    (void)name;", "    (void)value;", "    (void)keep;", "    return false;", "}"]
-    code += [*setter, *restore, "}"]
-    for file, record in embedded:
-        content = system_record(file, record)
-        variable = f"{file}_{record}".lower()
-        header.append(f"extern const struct text {variable};")
-        code.append(f"static const uint8_t {variable}_bytes[] = {{{', '.join(map(str, content))}}};")
-        code.append(f"const struct text {variable} = {{{variable}_bytes, {len(content)}}};")
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "declared.h").write_text("\n".join(header) + "\n")
-    (folder / "declared.c").write_text("\n".join(code) + "\n")
-    # As records, a declaration line is its key, then its words; a job is one field.
-    records = [
-        FIELD.join(part.encode() for part in ([key, value] if key == "job" else [key, *value.split()]))
-        for key, value in pairs
+    """Has a module's declaration file turned into the C that ties requests to its
+    functions, declared.h and declared.c in the folder, and into the records the built
+    form holds; modules/compiler/declare.h says what all of that is. Returns the
+    module's name, the declaration's records as (key, value) pairs, the records, and
+    the C file. A record the declaration embeds is given as the build converts it."""
+    lines = source.read_text().splitlines()
+    embedded = [line.split()[1:] for line in lines if line.startswith("embed: ")]
+    given = [
+        b"DECLARATION" + FIELD + FIELD.join(line.encode() for line in lines),
+        b"LIBRARY" + FIELD + library().encode(),
+        *[f"{file}/{record}".encode() + FIELD + system_record(file, record) for file, record in embedded],
     ]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "declare.given").write_bytes(record_set(given))
+    run(BUILD / "host" / "declare.exe", folder / "declare.given", folder)
+    records = records_of((folder / "declared.set").read_bytes())
+    pairs = [[key.decode(), b" ".join(words).decode()] for key, *words in (record.split(FIELD) for record in records)]
+    name = next(value for key, value in pairs if key == "name")
     return name, pairs, records, folder / "declared.c"
 
 
@@ -331,9 +253,8 @@ def test_line(prefix, record):
 def source_records():
     """Returns the system's source as the records of the file SOURCE (spec section 10):
     one for each source file, named by its folder and its name in capitals, with a line
-    in each field. A module's records include what the build made from its declaration."""
+    in each field."""
     found = [(path.parent.name, path) for path in sorted((ROOT / "modules").glob("*/*.*"))]
-    found += [(path.parent.name, path) for path in sorted((BUILD / "modules").glob("*/declared.[ch]"))]
     found += [("runtime", path) for path in sorted((ROOT / "runtime").rglob("*.[chs]"))]
     found += [("core", path) for path in sorted((ROOT / "core").rglob("*.*"))]
     records = [
@@ -684,10 +605,7 @@ def write_image(core, modules):
         )
 
     placed = volume(b"")[1]  # laid out once to learn where the copies will be
-    check = 0xCBF29CE484222325  # the FNV-1a hash (runtime/record.c)
-    for byte in bundle:
-        check = (check ^ byte) * 0x100000001B3 % 2**64
-    heading = f"BUNDLE^1^{len(bundle)}^{check}^{placed['bundle.a']}^{placed['bundle.b']}^{BUNDLE_SECTORS}"
+    heading = f"BUNDLE^1^{len(bundle)}^{text_hash(bundle)}^{placed['bundle.a']}^{placed['bundle.b']}^{BUNDLE_SECTORS}"
     heading = record_set([heading.replace("^", "\xfe").encode("latin-1")])
     assert len(heading) + len(bundle) <= room, "the bundle has outgrown its room"
     IMAGE.write_bytes(disk_image(volume(heading + bundle)[0]))
@@ -702,6 +620,7 @@ def main():
         for path in (ROOT / folder).rglob("*.[ch]")
     ]
     run(tool("clang-format"), "-i", *sources)
+    build_declare()
     core, core_form = build_core()
     modules = build_modules()
     modules["CORE"] = core_form

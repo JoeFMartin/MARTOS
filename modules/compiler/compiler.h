@@ -25,6 +25,13 @@ void hand_back(uint64_t mark);
 void source_load(struct text module);
 // Each record of a folder whose name ends as given, in turn; index starts at 0.
 bool source_next(uint64_t *index, struct text folder, struct text ending, struct text *name);
+// The lines of one record of a folder; false if there is no such record.
+bool source_lines(struct text folder, struct text file, struct text *lines);
+// Adds a record made during the compile, to be read like those of SOURCE.
+void source_add(struct text folder, struct text file, struct text lines);
+// A number that changes whenever any record read from a folder does: the sum of the
+// records' hashes.
+uint64_t source_sum(struct text folder);
 
 enum token_kind { token_end, token_name, token_number, token_text, token_mark };
 struct token {
