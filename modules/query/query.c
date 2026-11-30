@@ -194,8 +194,35 @@ static int64_t compare(struct text one, struct text other, bool number) {
     return number ? text_amount(one) - text_amount(other) : text_order(one, other);
 }
 
+// Says whether text has other text at its start (SW), at its end (EW) or anywhere in it
+// (CO), small letters and capitals counting as the same.
+static bool holds(struct text text, struct text wanted, struct text where) {
+    if (wanted.length > text.length) {
+        return false;
+    }
+    uint64_t last = text.length - wanted.length;
+    for (uint64_t start = text_same(where, TEXT("EW")) ? last : 0;
+         start <= (text_same(where, TEXT("SW")) ? 0 : last); start++) {
+        uint64_t same = 0;
+        for (; same < wanted.length; same++) {
+            uint8_t one = text.bytes[start + same];
+            uint8_t other = wanted.bytes[same];
+            one = one >= 'A' && one <= 'Z' ? one + 32 : one;
+            other = other >= 'A' && other <= 'Z' ? other + 32 : other;
+            if (one != other) {
+                break;
+            }
+        }
+        if (same == wanted.length) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Says whether a record meets the selection clause. A field with several values
-// meets a condition if any of its values does.
+// meets a condition if any of its values does. A condition compares a value with what
+// is wanted (EQ NE GT LT GE LE), or asks whether it holds it (CO SW EW).
 static bool selected(struct text record, struct text selection, bool *bad) {
     bool result = true;
     for (uint64_t index = 1; record_part(selection, 0, index, 0).length > 0; index++) {
@@ -215,7 +242,10 @@ static bool selected(struct text record, struct text selection, bool *bad) {
                 break;
             }
             int64_t order = compare(part, wanted, meaning.number);
-            met = text_same(test, TEXT("EQ"))   ? order == 0
+            bool part_of = text_same(test, TEXT("CO")) || text_same(test, TEXT("SW")) ||
+                           text_same(test, TEXT("EW"));
+            met = part_of                       ? holds(part, wanted, test)
+                  : text_same(test, TEXT("EQ")) ? order == 0
                   : text_same(test, TEXT("NE")) ? order != 0
                   : text_same(test, TEXT("GT")) ? order > 0
                   : text_same(test, TEXT("LT")) ? order < 0

@@ -303,6 +303,14 @@ restart reader
 < QUAN~  CUST~^HEADING
 <    16  C204
 
+# CONTAINS, STARTS and ENDS compare with part of a text.
+> SENTENCE^count orders with customer starts c1
+< OK^*
+> SENTENCE^list orders with customer contains 20 customer
+< OK^
+< CUSTOMER^HEADING
+< C204
+
 # HELP shows a topic of the file GUIDE, a line for each of its fields; a word that is
 # no topic is explained. Alone it shows the topic START and what there is to type.
 > SENTENCE^help backup

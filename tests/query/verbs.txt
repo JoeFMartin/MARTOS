@@ -143,3 +143,20 @@
 < 
 < JOTTINGS 1^HEADING
 < TEXT  Buy milk
+
+# A condition may ask for part of a text: anywhere in it (CO), at its start (SW) or at
+# its end (EW), small letters and capitals counting as the same. Of several values,
+# any will do.
+> LIST^JOTTINGS^^\TEXT\CO\MILK
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 3   eggs
+<     flour
+<     milk
+> COUNT^JOTTINGS^^\TEXT\SW\call
+< OK^1 record
+> COUNT^JOTTINGS^^\TEXT\EW\card]OR\TEXT\SW\FL
+< OK^2 records
+> COUNT^JOTTINGS^^\TEXT\CO\zebra
+< OK^0 records

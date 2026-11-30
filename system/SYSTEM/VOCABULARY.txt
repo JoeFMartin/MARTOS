@@ -16,6 +16,10 @@ OR^CONNECTIVE^OR
 <^CONNECTIVE^LT
 >=^CONNECTIVE^GE
 <=^CONNECTIVE^LE
+# A comparison with part of a text, small letters and capitals counting as the same.
+CONTAINS^CONNECTIVE^CO
+STARTS^CONNECTIVE^SW
+ENDS^CONNECTIVE^EW
 # FILLER: ignored.
 THE^FILLER
 A^FILLER
