@@ -110,6 +110,13 @@ blocks of their own, and a version on every record so that a write based on a st
 read is refused. Each account has its own files, and can let others read one. A write
 that breaks a rule of the file's dictionary (a number, a date, a range) is refused.
 
+How long a kept change may wait in memory before it reaches the disk is the engine's
+parameter WRITEWAIT, in seconds. At 0, the default, every change is on the disk before
+the reply. Above 0, changes wait and are written together, all or none, when the core's
+timer says, or sooner if they outgrow the journal; a crash then loses at most that many
+seconds of work, and never part of a request. `tests/storage/crash.txt` cuts the
+power at each stage and checks what the disk holds afterwards.
+
 Changes can be undone: before a request changes or removes a record the engine keeps
 the old value, and lists the request as a record of the system account's CHANGES
 file. Setting a change's UNDONE to YES puts every record back, unless something has
@@ -172,6 +179,6 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: replacing a module while it runs, the pointer and moving and
-resizing windows, delayed writing in the storage engine,
+resizing windows,
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

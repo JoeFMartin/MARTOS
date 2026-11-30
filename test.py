@@ -2,6 +2,7 @@
 
 First each module alone: every file in tests/<module>/ is run through that module on
 this computer, with a stand-in for the core (tools/standin.c) and a copy of the built disk.
+A line "restart" in such a file starts the module afresh, with the disk as it was left.
 
 Then the whole system, from tests/system.txt: a copy of the built image is started in
 QEMU without a window. The serial port must say each of the file's first lines, in
@@ -42,11 +43,14 @@ for test in sorted((ROOT / "tests").glob("*/*.txt")):
     disk = BUILD / "test.img"
     shutil.copyfile(IMAGE, disk)
     program = BUILD / "host" / f"{test.parent.name}.exe"
-    result = subprocess.run([program, test, disk], capture_output=True, text=True)
-    print(f"{test.relative_to(ROOT)}: {result.stdout.strip() or 'stopped early'}")
-    if result.returncode != 0:
-        print(result.stderr)
-        failed = True
+    for part in test.read_text().split("\nrestart\n"):
+        script = BUILD / "test-part.txt"
+        script.write_text(part + "\n")
+        result = subprocess.run([program, script, disk], capture_output=True, text=True)
+        print(f"{test.relative_to(ROOT)}: {result.stdout.strip() or 'stopped early'}")
+        if result.returncode != 0:
+            print(result.stderr)
+            failed = True
 
 lines = (ROOT / "tests" / "system.txt").read_text().splitlines()
 typed = [line[5:] for line in lines if line.startswith("type ")]

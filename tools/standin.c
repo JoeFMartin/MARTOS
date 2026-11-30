@@ -13,6 +13,10 @@
 //     < record           a record of the reply expected
 //     repeat N           the next request is made N times; {#} in its lines is the count
 //     timer              the module's timer runs out: the core's request TIMER
+//     crash N            the disk takes N more runs of blocks and then no more, as if
+//                        the power had gone; the module is not told
+// test.py adds one more: at a line "restart" the module is started afresh, with the
+// disk as the lines before left it.
 // In a record ^ is the field mark, ] the value mark and \ the subvalue mark, %XX is
 // the byte with that hexadecimal code, and {N*text} is text repeated N times. In a
 // reply expected, * stands for any run of bytes, for what differs from run to run.
@@ -41,6 +45,7 @@ enum { region_bytes = 64 << 20, disk_block = 512, line_bytes = 16 << 20 };
 
 static FILE *test;
 static FILE *disk;
+static long long disk_runs = -1;    // how many more runs the disk will take; below 0, any number
 static char account[64] = "SYSTEM"; // the account the test's requests are made for
 static char acting[64] = "SYSTEM";  // the account the request being handled is made for
 static char from[64] = "TEST";      // the module the test's requests come from
@@ -201,6 +206,8 @@ static uint64_t next_request(void) {
             length = add_record(inbox, stamp(inbox, TEXT("CORE")), "TIMER");
             unchecked = true;
             return length;
+        } else if (strncmp(line, "crash ", 6) == 0) {
+            disk_runs = strtoll(line + 6, NULL, 10);
         } else if (strncmp(line, "repeat ", 7) == 0) {
             remaining = strtoull(line + 7, NULL, 10);
             iteration = 1;
@@ -444,7 +451,10 @@ static void answer_disk(struct text record, struct text request, struct builder 
         if (write) {
             set_next(&request, &data);
             data = record_raw(data);
-            fwrite(data.bytes, 1, data.length, disk);
+            if (disk_runs != 0) {
+                fwrite(data.bytes, 1, data.length, disk);
+                disk_runs -= disk_runs > 0 ? 1 : 0;
+            }
         } else {
             build_record(reply, TEXT("DATA"));
             build_field(reply, (struct text){});

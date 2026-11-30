@@ -8,14 +8,15 @@ static uint64_t area_at;       // the area's first disk block
 static uint64_t disk_fraction; // disk blocks in one of ours
 
 // Recently used blocks. Each block has one row of the table it can be in. A changed
-// block stays until the changes are kept, so a row full of them stops the request.
+// block stays until the changes are kept, and a kept one until it is on the disk.
 constexpr uint64_t rows = 512;
 constexpr uint64_t row_places = 4;
 struct held {
     uint64_t block;
     uint64_t used; // when it was last asked for
     bool present;
-    bool changed;
+    bool changed; // by the request in hand
+    bool waiting; // kept, by an earlier request, but not yet written to the disk
     uint8_t bytes[block_bytes];
 };
 static struct held holds[rows * row_places];
@@ -33,6 +34,19 @@ static uint64_t given_count;
 
 // Where messages to the disk driver are written: a journal's worth of blocks, twice.
 constexpr uint64_t most_changes = (payload - 8) / 8;
+
+// A waiting block that the request in hand changes has its waiting contents saved
+// first: they go back if the request is dropped, and they are what is written if
+// what waits must go to the disk before the request is done.
+static struct {
+    struct held *held;
+    uint8_t bytes[block_bytes];
+} saved[most_changes];
+static uint64_t saved_count;
+static bool freed_waiting; // waiting changes gave blocks back, which the disk still points at
+static bool timer_set;     // the core has been asked to say when the wait is over
+
+static bool flush(bool before_request);
 static uint8_t message_bytes[(2 * most_changes + 4) * (block_bytes + 16)];
 static struct builder message = {.bytes = message_bytes, .capacity = sizeof message_bytes};
 
@@ -105,17 +119,24 @@ static bool disk_read(uint64_t disk_block, uint64_t disk_blocks, struct text *da
 }
 
 // Returns the place a block is held in, reading it from the disk if asked to and
-// putting out a block that is not changed if the row is full.
+// putting out a block that is neither changed nor waiting if the row is full. If the
+// row is full of such blocks, what waits is written first, to make room.
 static struct held *held_for(uint64_t block, bool load) {
     struct held *row = &holds[block % rows * row_places];
     struct held *choice = nullptr;
-    for (struct held *held = row; held < row + row_places; held++) {
-        if (held->present && held->block == block) {
-            held->used = ++now;
-            return held;
+    for (int attempt = 0; attempt < 2 && choice == nullptr; attempt++) {
+        for (struct held *held = row; held < row + row_places; held++) {
+            if (held->present && held->block == block) {
+                held->used = ++now;
+                return held;
+            }
+            if (!held->changed && !held->waiting &&
+                (choice == nullptr || held->used < choice->used)) {
+                choice = held;
+            }
         }
-        if (!held->changed && (choice == nullptr || held->used < choice->used)) {
-            choice = held;
+        if (choice == nullptr && !flush(true)) {
+            return nullptr;
         }
     }
     struct text data = {};
@@ -125,7 +146,7 @@ static struct held *held_for(uint64_t block, bool load) {
     }
     choice->present = false;
     if (!load) {
-        memset(choice->bytes, 0, block_bytes);
+        // Its contents are for whoever asked to write.
     } else if (disk_read(area_at + block * disk_fraction, disk_fraction, &data) &&
                data.length == block_bytes && sealed(data.bytes)) {
         memcpy(choice->bytes, data.bytes, block_bytes);
@@ -155,7 +176,18 @@ static uint8_t *changing(uint64_t block, bool load) {
     if (held == nullptr) {
         return nullptr;
     }
+    if (held->waiting && !held->changed) {
+        if (saved_count == most_changes) {
+            overfull = true;
+            return nullptr;
+        }
+        saved[saved_count].held = held;
+        memcpy(saved[saved_count++].bytes, held->bytes, block_bytes);
+    }
     held->changed = true;
+    if (!load) {
+        memset(held->bytes, 0, block_bytes);
+    }
     return held->bytes;
 }
 
@@ -163,12 +195,19 @@ uint8_t *block_change(uint64_t block) { return changing(block, true); }
 
 uint8_t *block_fresh(uint64_t block) { return changing(block, false); }
 
+// Forgets the changes of the request in hand, or with only_changed false every block
+// held. A changed block that was waiting goes back to what was waiting.
 static void forget(bool only_changed) {
+    for (uint64_t index = 0; index < saved_count && only_changed; index++) {
+        memcpy(saved[index].held->bytes, saved[index].bytes, block_bytes);
+        saved[index].held->changed = false;
+    }
     for (struct held *held = holds; held < holds_end; held++) {
         if (held->changed || !only_changed) {
-            held->present = held->changed = false;
+            held->present = held->changed = held->waiting = false;
         }
     }
+    saved_count = 0;
     given_count = 0;
     overfull = false;
 }
@@ -254,56 +293,105 @@ static void finish_data(void) {
     disk_data(empty_list, 1);
 }
 
-bool blocks_keep(void) {
+// Writes every waiting block to the disk through the journal. With before_request,
+// the request in hand is not part of it: a block that request has changed is written
+// as it was waiting. If the disk fails, what waited is lost, and so is the request.
+static bool flush(bool before_request) {
     static uint8_t list[block_bytes];
     struct text answer = {};
+    journal.count = 0;
+    for (struct held *held = holds; held < holds_end; held++) {
+        uint8_t *bytes = held->bytes;
+        for (uint64_t index = 0; index < saved_count && before_request && held->changed; index++) {
+            bytes = saved[index].held == held ? saved[index].bytes : bytes;
+        }
+        if (held->waiting && journal.count < most_changes) {
+            seal(bytes);
+            contents[journal.count] = bytes;
+            journal.blocks[journal.count++] = held->block;
+        }
+    }
+    if (journal.count > 0) {
+        // One message, carried out in order: the new contents into the journal, the
+        // list that makes them count, then the finishing.
+        memset(list, 0, sizeof list);
+        memcpy(list, &journal, sizeof journal);
+        seal(list);
+        disk_begin(TEXT("WRITE"));
+        disk_run(area.journal_at + 1);
+        disk_run(area.journal_at);
+        finish_runs();
+        build_record(&message, TEXT("DATA"));
+        build_field(&message, (struct text){});
+        for (uint64_t index = 0; index < journal.count; index++) {
+            build_text(&message, (struct text){contents[index], block_bytes});
+        }
+        disk_data(list, 1);
+        finish_data();
+        if (!disk_send(&answer)) {
+            event(event_lost, TEXT("the disk would not take changes that were waiting"));
+            forget(false);
+            return false;
+        }
+    }
+    for (struct held *held = holds; held < holds_end; held++) {
+        held->waiting = false;
+    }
+    // What the request in hand has changed now has nothing waiting beneath it.
+    saved_count = before_request ? 0 : saved_count;
+    freed_waiting = false;
+    return true;
+}
+
+bool blocks_flush(void) {
+    timer_set = false;
+    return flush(false);
+}
+
+bool blocks_keep(void) {
+    uint8_t bytes[32];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    uint64_t room = area.journal_blocks - 1 < most_changes ? area.journal_blocks - 1 : most_changes;
+    uint64_t all = 0;
+    uint64_t changed = 0;
+    bool freed = given_count > 0;
     for (uint64_t index = 0; index < given_count; index++) {
         for (uint64_t block = given[index].first; block < given[index].first + given[index].count;
              block++) {
             map_set(block, false);
         }
     }
-    journal.count = 0;
     for (struct held *held = holds; held < holds_end; held++) {
-        if (held->changed && journal.count < most_changes) {
-            seal(held->bytes);
-            contents[journal.count] = held->bytes;
-            journal.blocks[journal.count++] = held->block;
-        } else if (held->changed) {
-            overfull = true;
+        all += held->changed || held->waiting ? 1 : 0;
+        changed += held->changed ? 1 : 0;
+    }
+    if (!overfull && all > room && all > changed) {
+        // Too much for the journal at once: what was waiting goes to the disk first.
+        if (!flush(true)) {
+            return false;
         }
+        all = changed;
     }
-    if (overfull || journal.count + 1 > area.journal_blocks) {
-        blocks_drop();
-        return false;
-    }
-    if (journal.count == 0) {
-        return true;
-    }
-    // One message, carried out in order: the new contents into the journal, the list
-    // that makes them count, then the finishing.
-    memset(list, 0, sizeof list);
-    memcpy(list, &journal, sizeof journal);
-    seal(list);
-    disk_begin(TEXT("WRITE"));
-    disk_run(area.journal_at + 1);
-    disk_run(area.journal_at);
-    finish_runs();
-    build_record(&message, TEXT("DATA"));
-    build_field(&message, (struct text){});
-    for (uint64_t index = 0; index < journal.count; index++) {
-        build_text(&message, (struct text){contents[index], block_bytes});
-    }
-    disk_data(list, 1);
-    finish_data();
-    if (!disk_send(&answer)) {
+    if (overfull || all > room) {
         blocks_drop();
         return false;
     }
     for (struct held *held = holds; held < holds_end; held++) {
+        held->waiting = held->waiting || held->changed;
         held->changed = false;
     }
+    saved_count = 0;
     given_count = 0;
+    freed_waiting = freed_waiting || freed;
+    if (parameter_writewait == 0) {
+        return flush(false);
+    }
+    if (!timer_set) {
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, parameter_writewait * 100);
+        module_call(TEXT("CORE"), built(&ask));
+        timer_set = true;
+    }
     return true;
 }
 
@@ -312,6 +400,11 @@ uint64_t run_blocks(uint64_t bytes) { return (bytes + payload - 1) / payload; }
 bool run_write(uint64_t first, struct text bytes) {
     static uint8_t block[block_bytes];
     struct text answer = {};
+    // The run may be of blocks that waiting changes gave back and the disk still
+    // points at: those changes must be on the disk before the blocks are written over.
+    if (freed_waiting && !flush(true)) {
+        return false;
+    }
     disk_begin(TEXT("WRITE"));
     disk_run(first);
     build_record(&message, TEXT("DATA"));

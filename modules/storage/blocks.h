@@ -38,9 +38,13 @@ const uint8_t *block_read(uint64_t block);
 uint8_t *block_change(uint64_t block); // to be written when the changes are kept
 uint8_t *block_fresh(uint64_t block);  // as above, starting from zeroes, not from the disk
 
-// Keeps every change since the last keep or drop, all or none (the journal), or drops them.
+// Keeps every change since the last keep or drop, all or none (the journal), or drops
+// them. With the parameter WRITEWAIT above 0, what is kept may wait in memory that
+// many seconds before it is written (spec section 5, "Surviving a crash"); what
+// waits is then written together, all or none. blocks_flush writes it at once.
 bool blocks_keep(void);
 void blocks_drop(void);
+bool blocks_flush(void);
 
 // Takes a run of free blocks, or returns 0. Gives a run back once the changes are kept.
 uint64_t blocks_take(uint64_t count);

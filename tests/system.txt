@@ -5,6 +5,7 @@ type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
 type select devices with driver = NVME to found
 type enter system
+type set parameters storage.writewait value to 1
 type set parameters reader.confirmover value to 7
 type enter home
 type set parameters reader.confirmover value to 9
@@ -17,6 +18,7 @@ type set parameters reader.confirmover value to 9
 < OK^1
 < PCI.0.3.0^PCI.010802^NVME^*^^1B36.0010
 = SYSTEM
-> READ^PARAMETERS^READER.CONFIRMOVER
-< OK^2
+> READ^PARAMETERS^READER.CONFIRMOVER]STORAGE.WRITEWAIT
+< OK^2]2
 < READER.CONFIRMOVER^7^1^NUMBER^0^1000000^LIVE
+< STORAGE.WRITEWAIT^1^0^NUMBER^0^3600^LIVE

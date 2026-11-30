@@ -548,3 +548,11 @@ void do_delete(const struct request *request, struct builder *reply) {
     }
     finish_change(request, reply, outcome, kept, 4);
 }
+
+// TIMER: the core's request when changes have waited in memory as long as they may.
+void do_timer(const struct request *request, struct builder *reply) {
+    (void)reply;
+    if (text_same(request->module, TEXT("CORE"))) {
+        blocks_flush();
+    }
+}

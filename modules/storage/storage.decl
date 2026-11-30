@@ -2,10 +2,13 @@ name: STORAGE
 job: Keeps files of records on disk.
 startup: bundle
 uses: NVME SIZE READ WRITE
+uses: CORE TIME TIMER
 parameter: FILL NUMBER 10 95 70 live
+parameter: WRITEWAIT NUMBER 0 3600 0 live
 parameter: UNDOSECONDS NUMBER 0 315360000 604800 live
 parameter: UNDOSPACE NUMBER 0 1000000000 4096 live
 event: DAMAGED CRITICAL
+event: LOST CRITICAL
 operation: PREPARE
 operation: CREATE
 operation: DROP
@@ -13,3 +16,4 @@ operation: WRITE
 operation: READ
 operation: SCAN
 operation: DELETE
+operation: TIMER

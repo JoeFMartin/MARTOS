@@ -1,0 +1,83 @@
+# The storage engine and a crash: each request has happened completely or not at all.
+> PREPARE^64
+< OK
+> CREATE^ORDERS^STRUCTURED
+< OK
+> WRITE^ORDERS
+> 1001^first
+< OK
+# The power goes after the new contents reach the journal but before its list does:
+# the request never happened, though the module was told otherwise.
+crash 1
+> WRITE^ORDERS
+> 1001^second
+> 1002^new
+< OK
+restart
+> READ^ORDERS^1001]1002
+< OK^1
+< 1001^first
+# The power goes once the journal's list is written: the engine finishes the change
+# when it next starts.
+crash 2
+> WRITE^ORDERS
+> 1001^third
+> 1002^new
+< OK
+restart
+> READ^ORDERS^1001]1002
+< OK^2]1
+< 1001^third
+< 1002^new
+
+# With a wait, changes stay in memory, where every reader sees them, and reach the
+# disk together when the timer says, or when a later request must be on the disk at once.
+> SETTINGS
+> WRITEWAIT^5
+< OK
+> WRITE^ORDERS
+> 1003^waited
+< OK
+> WRITE^ORDERS
+> 1004^waited too
+< OK
+> READ^ORDERS^1003]1004
+< OK^1]1
+< 1003^waited
+< 1004^waited too
+restart
+# The power went before the wait was over: both are lost, and nothing else.
+> READ^ORDERS^1001]1003]1004
+< OK^2
+< 1001^third
+> SETTINGS
+> WRITEWAIT^5
+< OK
+> WRITE^ORDERS
+> 1003^waited
+< OK
+timer
+restart
+> READ^ORDERS^1003
+< OK^1
+< 1003^waited
+
+# A request that fails while others wait leaves what waits as it was.
+> SETTINGS
+> WRITEWAIT^5
+< OK
+> WRITE^ORDERS
+> 1005^kept
+< OK
+> WRITE^ORDERS^7]7
+> 1005^refused
+> 1006^refused
+< ERROR^A record has changed since it was read.
+> READ^ORDERS^1005]1006
+< OK^1
+< 1005^kept
+timer
+restart
+> READ^ORDERS^1005]1006
+< OK^1
+< 1005^kept
