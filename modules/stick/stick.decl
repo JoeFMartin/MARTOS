@@ -4,7 +4,9 @@ startup: yes
 priority: interactive
 drives: USB.080650
 uses: USB ENDPOINT TRANSFER
+uses: MANAGER FOUND
 operation: DRIVE
+operation: LOST
 operation: SIZE
 operation: READ
 operation: WRITE

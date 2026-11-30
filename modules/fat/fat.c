@@ -785,6 +785,14 @@ void do_delete(const struct request *request, struct builder *reply) {
     }
 }
 
+// LOST: the device has gone. There is nothing in the two files until another comes.
+void do_lost(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    driver.length = 0;
+    kept_after = 0;
+}
+
 // DRIVE: takes a storage device to read and write. The record sent along is the device's; its
 // field 5 names the module that drives it, which reads its blocks (READ, as the disk
 // driver's: the first block, then how many).

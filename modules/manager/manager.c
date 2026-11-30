@@ -230,6 +230,26 @@ static struct text start_module(struct text name, struct text module, struct tex
 }
 
 // Gives a device to a module to drive: starts the module if need be, grants it the
+// Keeps the record of a device found. One found again has been made ready afresh, so
+// whatever drives it must be told to drive it again: it is left without a driver for
+// adopt to see to.
+static struct text device_keep(struct text found) {
+    struct device *place = devices;
+    while (place < devices + device_count &&
+           !text_same(record_part((struct text){place->record, place->length}, 0, 0, 0),
+                      record_part(found, 0, 0, 0))) {
+        place++;
+    }
+    if (place == devices + most_devices || found.length > sizeof devices[0].record) {
+        return TEXT("Too many devices to keep track of.");
+    }
+    memcpy(place->record, found.bytes, found.length);
+    place->length = found.length;
+    place->driver[0] = 0;
+    device_count += place == devices + device_count ? 1 : 0;
+    return (struct text){};
+}
+
 // device's memory and tells it to drive, passing on what the core said: where the
 // memory went and what the device must be told so its signals arrive (fields 1 to 3
 // of DRIVE). The reply may hold the records of further devices found through this
@@ -260,21 +280,7 @@ static struct text give(struct device *device, struct text name, struct text mod
         name_set(device->driver, name);
     }
     while (why.length == 0 && set_next(&answer, &found)) {
-        // A device found again has been made ready afresh, so whatever drives it must
-        // be told to drive it again: it is left without a driver for adopt to see to.
-        struct device *place = devices;
-        while (place < devices + device_count &&
-               !text_same(record_part((struct text){place->record, place->length}, 0, 0, 0),
-                          record_part(found, 0, 0, 0))) {
-            place++;
-        }
-        if (place == devices + most_devices || found.length > sizeof devices[0].record) {
-            return TEXT("Too many devices to keep track of.");
-        }
-        memcpy(place->record, found.bytes, found.length);
-        place->length = found.length;
-        place->driver[0] = 0;
-        device_count += place == devices + device_count ? 1 : 0;
+        why = device_keep(found);
     }
     return why;
 }
@@ -1254,6 +1260,53 @@ void do_write(const struct request *request, struct builder *reply) {
         build_text(reply, (struct text){taken_bytes + 4, taken_words.length - 4});
         build_text(reply, TEXT("."));
     }
+}
+
+// FOUND: what a driver posts when the devices found through the one it drives have
+// changed while the system runs (spec section 8, "Finding devices"). Field 1 holds, as
+// values, the identifiers of devices that have gone; the records sent along are those
+// of devices that have come. A device that has gone leaves the list, and its driver is
+// told so (LOST, with the identifier); one that has come is given to the module that
+// drives its kind. An event is recorded for each.
+void do_found(const struct request *request, struct builder *reply) {
+    struct text gone = record_part(request->record, 1, 0, 0);
+    struct text records = request->records;
+    struct text record = {};
+    struct text answer = {};
+    // Only a module of the system's may say so: a driver is one.
+    bool drives = text_same(request->account, account) && running_place(request->module) != nullptr;
+    (void)reply;
+    for (uint64_t value = 1; drives && record_part(gone, 0, value, 0).length > 0; value++) {
+        struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+        struct text name = record_part(gone, 0, value, 0);
+        uint64_t index = 0;
+        while (index < device_count &&
+               !text_same(record_part((struct text){devices[index].record, devices[index].length},
+                                      0, 0, 0),
+                          name)) {
+            index++;
+        }
+        if (index == device_count) {
+            continue;
+        }
+        static uint8_t driver[name_room];
+        memcpy(driver, devices[index].driver, sizeof driver);
+        for (device_count--; index < device_count; index++) {
+            devices[index] = devices[index + 1];
+        }
+        event(event_unplugged, name);
+        if (driver[0] != 0 && running_place(name_of(driver)) != nullptr) {
+            build_record(&ask, TEXT("LOST"));
+            build_field(&ask, name);
+            send(name_of(driver), &ask, &answer);
+        }
+    }
+    while (drives && set_next(&records, &record)) {
+        if (device_keep(record).length == 0) {
+            event(event_plugged, record_part(record, 0, 0, 0));
+        }
+    }
+    adopt();
 }
 
 // Memory for what is too big for the stack: a module's state on its way from the old

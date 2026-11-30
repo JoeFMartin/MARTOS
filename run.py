@@ -22,7 +22,10 @@ def command(*extra, image=IMAGE, stick=None):
     stick = stick or (ROOT / "share.img" if (ROOT / "share.img").is_file() else ROOT / "share")
     if not stick.is_file():
         stick.mkdir(exist_ok=True)
-    held = f"file={stick}" if stick.is_file() else f"read-only=on,file=fat:{stick}"
+    # Named as a block device of its own, the stick's contents outlive the stick: it can
+    # be pulled out and plugged in again while the machine runs (device_del and device_add
+    # stick, in QEMU's monitor).
+    held = f"driver=file,filename={stick}" if stick.is_file() else f"driver=vvfat,read-only=on,dir={stick}"
     qemu = pathlib.Path(tool("qemu-system-x86_64"))
     firmware = qemu.parent / "share" / "edk2-x86_64-code.fd"  # UEFI, shipped with QEMU
     return [
@@ -36,8 +39,8 @@ def command(*extra, image=IMAGE, stick=None):
         *("-device", "qemu-xhci"),
         *("-device", "usb-kbd"),
         *("-device", "usb-mouse"),
-        *("-drive", f"if=none,id=stick,format=raw,{held}"),
-        *("-device", "usb-storage,drive=stick"),
+        *("-blockdev", f"node-name=stick,{held}"),
+        *("-device", "usb-storage,drive=stick,id=stick"),
         *("-device", "intel-iommu"),  # so that devices can be confined to their drivers' memory
         # The serial port's text goes to this terminal and to the log file.
         *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),

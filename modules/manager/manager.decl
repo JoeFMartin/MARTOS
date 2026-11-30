@@ -18,6 +18,8 @@ event: NOTREPLACED CRITICAL
 event: ROLLEDBACK WARNING
 event: COPYFAILED WARNING
 event: UNCONFINED CRITICAL
+event: PLUGGED NOTE
+event: UNPLUGGED NOTE
 operation: START
 operation: WANT
 operation: FAILED
@@ -27,6 +29,7 @@ operation: ACT
 operation: WRITE
 operation: SWITCH
 operation: CHANGED
+operation: FOUND
 operation: POWER
 operation: READ
 operation: SCAN

@@ -13,7 +13,8 @@ Then the whole system, from tests/system.txt: a copy of the built image is start
 QEMU without a window. The serial port must say each of the file's first lines, in
 order. Each line starting "type " is then typed at the terminal, with Enter after it,
 and a line "wait" and a number waits that many seconds. The machine has a USB stick,
-which holds what the folder tests/stick does.
+which holds what the folder tests/stick does; the lines "stick out" and "stick in" pull
+it out and plug it in again.
 The last lines typed shut the system down, so QEMU must end by itself. The rest of the
 file is a test for the storage engine, run on the disk QEMU leaves behind, to see that
 what was typed took effect and was all written before the power went."""
@@ -105,7 +106,7 @@ for declaration in sorted((ROOT / "modules").glob("*/*.decl")) if ALONE else []:
             failed = failed or not same
 
 lines = (ROOT / "tests" / "system.txt").read_text().splitlines()
-typed = [line for line in lines if line.startswith(("type ", "wait "))]
+typed = [line for line in lines if line.startswith(("type ", "wait ", "stick "))]
 check = [line for line in lines if line[:1] in ("=", ">", "<")]
 expected = [line for line in lines if line and line not in typed and line not in check]
 
@@ -137,6 +138,12 @@ if not missing:
         for line in typed:
             if line.startswith("wait "):
                 time.sleep(float(line[5:]))
+                continue
+            if line.startswith("stick "):
+                plug = {"execute": "device_add", "arguments": {"driver": "usb-storage", "drive": "stick", "id": "stick"}}
+                pull = {"execute": "device_del", "arguments": {"id": "stick"}}
+                monitor.write(json.dumps(plug if line == "stick in" else pull) + "\n")
+                monitor.flush()
                 continue
             for character in line[5:]:
                 press(monitor, character)

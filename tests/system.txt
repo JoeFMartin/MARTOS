@@ -4,6 +4,10 @@ type set dict.notes text field to 1
 type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
 type select devices with driver = NVME to found
+stick out
+wait 3
+stick in
+wait 4
 type enter system
 type copy outside hi/ to source
 wait 2

@@ -126,6 +126,19 @@ void do_drive(const struct request *request, struct builder *reply) {
     build_text(reply, module_name);
 }
 
+// LOST: the device has been pulled out. Its blocks have gone with it, and the manager
+// is told so, for whatever was reading them.
+void do_lost(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    ask.length = 0;
+    build_record(&ask, TEXT("FOUND"));
+    build_field(&ask, TEXT("BLOCKS."));
+    build_number(&ask, 0, slot);
+    module_post(TEXT("MANAGER"), built(&ask));
+    slot = in = out = blocks = 0;
+}
+
 // SIZE: the reply's record SIZE holds the number of blocks and the bytes in each.
 void do_size(const struct request *request, struct builder *reply) {
     (void)request;

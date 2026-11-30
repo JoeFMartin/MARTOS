@@ -276,7 +276,15 @@ the one the built form names, whatever the file is called. QEMU's folder stick i
 only; put the image of a stick at `share.img` beside `run.py` and that is the stick
 instead, and can be written.
 
-The stick must be there when the system starts, and must hold a FAT volume (FAT16 or
+A stick can be plugged in and pulled out while the system runs. The controller's
+driver tells the USB layer that a port has changed; that layer looks at every port,
+attaches what is new and forgets what has gone, and tells the manager (its request
+FOUND), which gives a new device to its driver, tells the driver of one that has gone
+(LOST), and records the event PLUGGED or UNPLUGGED. So it is with any USB device. In
+QEMU's monitor, `device_del stick` pulls the stick out and `device_add
+usb-storage,drive=stick,id=stick` plugs it in.
+
+The stick must hold a FAT volume (FAT16 or
 FAT32, with long names; not exFAT); a file of more than 4 megabytes is not served, a
 file written has its name in capitals and the first date the format knows, and one
 storage device is driven at a time. Only QEMU's sticks have been tried, never a real
@@ -392,12 +400,11 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet: sending a request without waiting for the reply; devices coming and
-going while the system runs; sharing an
+Not there yet: sending a request without waiting for the reply; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; removing a module; plugging a stick in while the
-system runs (the rest of spec section 11). One fault is known and not yet
+a long chain's output as it comes; removing a module; getting a USB device going
+again after it has refused a transfer. One fault is known and not yet
 found: once in many runs of the whole-system test the core has faulted while modules
 were being replaced (it now says how it got there).
 

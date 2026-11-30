@@ -3,6 +3,7 @@ job: Reads and writes the files on a storage device from outside, as the files O
 startup: yes
 drives: BLOCKS
 operation: DRIVE
+operation: LOST
 operation: READ
 operation: SCAN
 operation: WRITE
