@@ -46,6 +46,19 @@
 < OK^385
 
 # Sentences joined by THEN: the records of one take the place of the next one's file.
+# BY makes groups of the records: a total, or a count, for each, and one for them all.
+> SENTENCE^SUM ORDERS QUANTITY BY CUSTOMER
+< OK^
+< CUSTOMER  QUANTITY^HEADING
+< C117           370
+< C204            15
+< Total          385
+> SENTENCE^count orders with quantity > 20 by customer by date
+< OK^
+< CUSTOMER  DATE        Records^HEADING
+< C117      2024-03-01        1
+< C117      2024-03-05        1
+< Total                       2
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN COUNT
 < OK^2 records
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN LIST BY QUANTITY QUANTITY

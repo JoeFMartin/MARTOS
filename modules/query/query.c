@@ -789,11 +789,106 @@ void do_select(const struct request *request, struct builder *reply) {
     reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
-// COUNT: says how many records were chosen.
+// Shows a table of the chosen records group by group, for a sentence that counts or
+// totals BY some names: a row for each run of records alike in those names, with how
+// many they are or the total of each name wanted, and a last row for them all. The
+// records come in the order of those names (see choose), so those of a group lie
+// together.
+static void tally(const struct request *request, struct builder *reply, struct text wanted) {
+    static uint8_t rows_bytes[1 << 20];
+    struct builder rows = {.bytes = rows_bytes, .capacity = sizeof rows_bytes};
+    struct text order = record_part(request->record, clause_order, 0, 0);
+    struct meaning columns[32];
+    struct meaning summed[16];
+    // Of the group in hand and of them all: how many records, then the total of each name.
+    int64_t totals[2][17];
+    uint64_t keys = 0;
+    uint64_t sums = 0;
+    uint64_t row_count = 0;
+    memset(totals, 0, sizeof totals);
+    for (; keys < 8 && record_part(order, 0, keys + 1, 0).length > 0; keys++) {
+        if (!meaning_of(record_part(order, 0, keys + 1, 0), &columns[keys])) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    for (; sums < 16 && record_part(wanted, 0, sums + 1, 0).length > 0; sums++) {
+        if (!meaning_of(record_part(wanted, 0, sums + 1, 0), &summed[sums])) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    // What is shown of the tallies: how many, if no name is totalled, else each total.
+    uint64_t first = sums == 0 ? 0 : 1;
+    for (uint64_t record = 0; record <= chosen_count; record++) {
+        bool ends = record == chosen_count;
+        for (uint64_t key = 0; record > 0 && !ends && key < keys; key++) {
+            ends = !text_same(record_part(chosen[record], columns[key].field, 0, 0),
+                              record_part(chosen[record - 1], columns[key].field, 0, 0));
+        }
+        // A group has ended: its row is written; and after the last group, the row
+        // for them all.
+        for (uint64_t all = 0; ends && record > 0 && all <= (record == chosen_count ? 1 : 0);
+             all++) {
+            uint64_t start = rows.length;
+            build_record(&rows, (struct text){});
+            for (uint64_t key = 0; key < keys; key++) {
+                build_field(&rows, all == 0
+                                       ? record_part(chosen[record - 1], columns[key].field, 0, 0)
+                                   : key == 0 ? TEXT("Total")
+                                              : (struct text){});
+            }
+            for (uint64_t tallied = first; tallied <= sums; tallied++) {
+                build_amount(&rows, field_mark,
+                             totals[all][tallied] * (tallied == 0 ? amount_unit : 1));
+            }
+            memset(totals[all], 0, sizeof totals[all]);
+            spare[row_count++] = (struct text){rows.bytes + start + 4, rows.length - start - 4};
+        }
+        for (uint64_t tallied = 0; record < chosen_count && tallied <= sums; tallied++) {
+            int64_t found = tallied == 0 ? 1 : 0;
+            struct text field = tallied == 0
+                                    ? (struct text){}
+                                    : record_part(chosen[record], summed[tallied - 1].field, 0, 0);
+            for (uint64_t value = 1; record_part(field, 0, value, 0).length > 0; value++) {
+                found += text_amount(record_part(field, 0, value, 0));
+            }
+            totals[0][tallied] += found;
+            totals[1][tallied] += found;
+        }
+    }
+    // The table's columns: the names the groups are made by, where the rows have them,
+    // then what was counted or totalled.
+    for (uint64_t key = 0; key < keys; key++) {
+        columns[key].field = key + 1;
+    }
+    for (uint64_t tallied = first; tallied <= sums; tallied++) {
+        columns[keys + tallied - first] = (struct meaning){
+            .field = keys + 1 + tallied - first,
+            .number = true,
+            .heading = tallied == 0 ? TEXT("Records") : summed[tallied - 1].heading,
+        };
+    }
+    if (rows.full || row_count >= most_chosen) {
+        reply_error(reply, TEXT("That is more groups than can be shown at once."));
+        return;
+    }
+    fit(columns, keys + sums + 1 - first, spare, row_count,
+        text_number(record_part(request->record, clause_across, 0, 0)), false);
+    reply_begin(reply);
+    reply_carry(reply, carried + chosen_count, (struct text){});
+    lines(reply, columns, keys + sums + 1 - first, spare, row_count, true);
+}
+
+// COUNT: says how many records were chosen; or BY some names, how many in each group.
 void do_count(const struct request *request, struct builder *reply) {
     struct file file = file_from(record_part(request->record, clause_file, 0, 0));
     if (!choose(request, file)) {
         reply_error(reply, why);
+        return;
+    }
+    if (record_part(request->record, clause_order, 0, 0).length > 0) {
+        tally(request, reply, (struct text){});
         return;
     }
     reply_begin(reply);
@@ -801,12 +896,17 @@ void do_count(const struct request *request, struct builder *reply) {
     reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
-// SUM: totals each name of the names clause over the chosen records.
+// SUM: totals each name of the names clause over the chosen records; or BY some names,
+// over each group of them.
 void do_sum(const struct request *request, struct builder *reply) {
     struct file file = file_from(record_part(request->record, clause_file, 0, 0));
     struct text wanted = record_part(request->record, clause_names, 0, 0);
     if (!choose(request, file)) {
         reply_error(reply, why);
+        return;
+    }
+    if (record_part(request->record, clause_order, 0, 0).length > 0) {
+        tally(request, reply, wanted);
         return;
     }
     // In a stream, each name's total so far is carried from portion to portion.
