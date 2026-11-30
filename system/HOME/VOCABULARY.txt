@@ -1,3 +1,3 @@
 #! STRUCTURED
-# The words of the account the system starts in: the verb of its one program.
-SKETCH^VERB^SKETCH^OPEN
+# The words of the account the system starts in. Installing its program SKETCH adds
+# the verb.

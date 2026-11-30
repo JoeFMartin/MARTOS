@@ -12,3 +12,4 @@ operation: POINTER
 operation: RESIZED
 operation: CLOSED
 operation: CLOSING
+verb: EDIT OPEN

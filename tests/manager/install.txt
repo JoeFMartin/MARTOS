@@ -88,3 +88,31 @@ restart storage
 = SYSTEM
 > READ^MODULES^PET
 < OK^
+
+# A declaration's verbs go into the vocabulary of the account the module is installed
+# for. A word already in use is left as it was, and the reply names it; a word that is
+# this module's verb already is not spoken of.
+restart manager
+= SYSTEM
+> WRITE^CODE
+> TOP^%08%00%00%00name^TOP%0A%00%00%00job^Spins.%0C%00%00%00operation^GO%0C%00%00%00verb^SPIN^GO%0C%00%00%00verb^LIST^GO%10%00%00%00library^ABCD1234%08%00%00%00CODE^top
+< OK^Already in use, and left as they were: LIST.
+> WRITE^CODE
+> TOP^%08%00%00%00name^TOP%0A%00%00%00job^Spins.%0C%00%00%00operation^GO%0C%00%00%00verb^SPIN^GO%10%00%00%00library^ABCD1234%08%00%00%00CODE^top
+< OK
+restart storage
+= SYSTEM
+> READ^VOCABULARY^SPIN]LIST
+< OK^1]1
+< SPIN^VERB^TOP^GO
+< LIST^VERB^QUERY^LIST
+restart manager
+= HOME
+> WRITE^CODE
+> PUP^%08%00%00%00name^PUP%10%00%00%00job^Keeps a pup.%0E%00%00%00operation^WALK%0E%00%00%00verb^WALK^WALK%0E%00%00%00verb^SPIN^WALK%10%00%00%00library^ABCD1234%08%00%00%00CODE^pup
+< OK^Already in use, and left as they were: SPIN.
+restart storage
+= HOME
+> READ^VOCABULARY^WALK]SPIN
+< OK^1
+< WALK^VERB^PUP^WALK

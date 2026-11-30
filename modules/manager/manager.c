@@ -999,6 +999,57 @@ static struct text install_settings(struct text name, struct text module, bool k
     return why;
 }
 
+// The words a module's declaration gives verbs for that were already in use, a space
+// between them: what the reply to the write that installed it says.
+static uint8_t taken_bytes[256];
+static struct builder taken_words = {.bytes = taken_bytes, .capacity = sizeof taken_bytes};
+
+// Gives the vocabulary the verbs a module's declaration names (spec section 11, "Verbs
+// in the declaration"): each line is a word and the operation it runs. A word that
+// the account's vocabulary or the system's already has for something else is left as
+// it is, and added to taken_words.
+static struct text install_verbs(struct text name, struct text module) {
+    static uint8_t write_bytes[1 << 12];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct builder write = {.bytes = write_bytes, .capacity = sizeof write_bytes};
+    struct text line = {};
+    struct text answer = {};
+    write_begin(&write, TEXT("VOCABULARY"));
+    uint64_t empty = write.length;
+    while (set_next(&module, &line)) {
+        struct text word = record_part(line, 1, 0, 0);
+        struct text had = {};
+        if (!text_same(record_part(line, 0, 0, 0), TEXT("verb"))) {
+            continue;
+        }
+        for (int layer = 0; layer < 2 && had.length == 0; layer++) {
+            ask.length = 0;
+            build_record(&ask, TEXT("READ"));
+            build_field(&ask, TEXT("VOCABULARY"));
+            build_part(&ask, layer == 1 ? value_mark : 0, layer == 1 ? account : (struct text){});
+            build_field(&ask, word);
+            if (send(TEXT("STORAGE"), &ask, &answer).length == 0) {
+                set_next(&answer, &had);
+            }
+        }
+        if (had.length == 0) {
+            build_record(&write, word);
+            build_field(&write, TEXT("VERB"));
+            build_field(&write, name);
+            build_field(&write, record_part(line, 2, 0, 0));
+        } else if (!text_same(record_part(had, 1, 0, 0), TEXT("VERB")) ||
+                   !text_same(record_part(had, 2, 0, 0), name) ||
+                   !text_same(record_part(had, 3, 0, 0), record_part(line, 2, 0, 0))) {
+            if (taken_words.length == 0) {
+                build_record(&taken_words, word);
+            } else {
+                build_part(&taken_words, ' ', word);
+            }
+        }
+    }
+    return write.length > empty ? send(TEXT("STORAGE"), &write, &answer) : (struct text){};
+}
+
 // Installs a module from its built form: writes its records and keeps its old code.
 // Reports the size of the code that was there before, or 0.
 static struct text install(struct text name, struct text module, uint64_t *old_size) {
@@ -1037,6 +1088,7 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
     // A setting whose kept value the new limits refuse goes back to its default.
     why = why.length > 0 ? why : install_settings(name, module, true);
     why = why.length > 0 ? install_settings(name, module, false) : why;
+    why = why.length > 0 ? why : install_verbs(name, module);
     if (why.length > 0) {
         return why;
     }
@@ -1111,8 +1163,9 @@ static struct text dropped(struct text name, struct text module) {
 }
 
 // WRITE: installs each record sent, a module's name and then its built form, in the
-// file CODE. Only the system account may. If the module is running, the manager then
-// posts itself SWITCH, to bring the new version in once this request is out of the way.
+// file CODE. If the module is running, the manager then posts itself SWITCH, to bring
+// the new version in once this request is out of the way. The reply's line names any
+// word the module has a verb for that was already in use, and so was left as it was.
 // A write to the file POWER shuts the system down (spec section 8, "Shutting down"):
 // its one record, MACHINE, is given OFF or RESTART in field 1. The manager posts
 // itself POWER, for the same reason.
@@ -1142,6 +1195,7 @@ void do_write(const struct request *request, struct builder *reply) {
         module_post(module_name, built(&ask));
         return;
     }
+    taken_words.length = 0;
     while (why.length == 0 && set_next(&records, &record)) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
         struct text name = record_part(record, 0, 0, 0);
@@ -1185,6 +1239,11 @@ void do_write(const struct request *request, struct builder *reply) {
     }
     if (why.length > 0) {
         reply_error(reply, why);
+    } else if (taken_words.length > 0) {
+        build_record(reply, TEXT("OK"));
+        build_field(reply, TEXT("Already in use, and left as they were: "));
+        build_text(reply, (struct text){taken_bytes + 4, taken_words.length - 4});
+        build_text(reply, TEXT("."));
     }
 }
 

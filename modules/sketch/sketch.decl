@@ -10,3 +10,4 @@ operation: KEY
 operation: RESIZED
 operation: CLOSED
 operation: CLOSING
+verb: SKETCH OPEN

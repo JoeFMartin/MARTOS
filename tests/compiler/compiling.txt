@@ -55,18 +55,19 @@ restart compiler
 
 # A module the build never saw: its declaration and its source are written to SOURCE,
 # and the compiler makes it and installs it, with its record in the module index and
-# its parameter in PARAMETERS.
+# its parameter in PARAMETERS and its verb in VOCABULARY. A word it would have as a
+# verb that is in use already is left alone.
 restart storage
 = SYSTEM
 > WRITE^SOURCE
-> HELLO/HELLO.DECL^name: HELLO^job: Says hello, to show a module made inside the system.^lifetime: per-run^parameter: GREETING TEXT - - Hello live^operation: SAY RECORDS
+> HELLO/HELLO.DECL^name: HELLO^job: Says hello, to show a module made inside the system.^lifetime: per-run^parameter: GREETING TEXT - - Hello live^operation: SAY RECORDS^verb: HELLO SAY^verb: COUNT SAY
 > HELLO/HELLO.C^#include "declared.h"^^void do_say(const struct request *request, struct builder *reply) %7B^    build_record(reply, TEXT("OK"));^    build_field(reply, parameter_greeting);^    build_text(reply, TEXT(", "));^    build_text(reply, record_part(request->record, clause_records, 1, 0));^    module_end();^%7D
 < OK
 
 restart compiler
 = SYSTEM
 > COMPILE^^hello
-< OK^HELLO compiled: * bytes.
+< OK^HELLO compiled: * bytes. Already in use, and left as they were: COUNT.
 
 restart storage
 = SYSTEM
@@ -76,6 +77,10 @@ restart storage
 > READ^PARAMETERS^HELLO.GREETING
 < OK^*
 < HELLO.GREETING^Hello^Hello^TEXT^^^LIVE
+> READ^VOCABULARY^HELLO]COUNT
+< OK^*
+< HELLO^VERB^HELLO^SAY
+< COUNT^VERB^QUERY^COUNT
 
 # A declaration that cannot be used is said to be so.
 restart storage

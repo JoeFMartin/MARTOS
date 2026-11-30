@@ -2,3 +2,4 @@ name: CALC
 job: Works out a sum typed at the terminal.
 lifetime: per-run
 operation: WORK RECORDS! TYPED
+verb: CALC WORK

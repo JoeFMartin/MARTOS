@@ -240,8 +240,11 @@ It reads the module's declaration too, the record CLOCK/CLOCK.DECL, with the sam
 the build uses (`modules/compiler/declare.c`, which the build runs as `tools/declare.c`),
 so a declaration means one thing. A new operation or parameter, or a whole new module,
 therefore needs nothing but source records: write HELLO/HELLO.DECL and HELLO/HELLO.C
-with the editor, COMPILE HELLO, and give the vocabulary a verb for it (SET VOCABULARY
-HELLO KIND TO VERB, MEANS TO HELLO, DETAIL TO SAY). A module owned by an account is
+with the editor and COMPILE HELLO. A declaration's line `verb: HELLO SAY` makes the word
+HELLO run the operation SAY: installing the module puts the word in the vocabulary of the
+account it is installed for, unless that account or the system already uses the word,
+which is then left as it was and named in the reply (spec section 11). The standard verbs
+are such lines too, in the declarations of QUERY, READER, TERMINAL and the programs. A module owned by an account is
 compiled from that account (COMPILE SKETCH in HOME). The core is not compiled inside
 the system yet.
 
@@ -300,8 +303,8 @@ which are made if need be; a name a system module has is refused. The reader loo
 verb's module up in the account's index and then the system's. When the account calls
 the module, the manager starts it from the account's code, for that account and with
 its settings: a standing one runs as NAME@ACCOUNT, which only that account's callers
-reach by the plain name. SKETCH is HOME's (its declaration says `owner: HOME`, and its
-verb is in HOME's vocabulary): the system account does not know the word. Not done:
+reach by the plain name. SKETCH is HOME's (its declaration says `owner: HOME`, so its
+verb goes into HOME's vocabulary): the system account does not know the word. Not done:
 sharing such a module with other accounts, changing its settings through the
 parameters module, and replacing it while it runs.
 

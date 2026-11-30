@@ -1,19 +1,7 @@
 #! STRUCTURED ALL
 # The standard words (spec section 3). Field 1 is the kind of word.
-# VERB: the module and the operation it runs.
-LIST^VERB^QUERY^LIST
-SELECT^VERB^QUERY^SELECT
-COUNT^VERB^QUERY^COUNT
-SUM^VERB^QUERY^SUM
-CREATE^VERB^QUERY^CREATE
-SET^VERB^QUERY^SET
-COPY^VERB^QUERY^COPY
-DELETE^VERB^QUERY^DELETE
-EXPLAIN^VERB^READER^EXPLAIN
-ENTER^VERB^TERMINAL^ENTER
-EDIT^VERB^EDIT^OPEN
-COMPILE^VERB^COMPILER^COMPILE
-CALC^VERB^CALC^WORK
+# VERB: the module and the operation it runs. Verbs are not listed here: installing a
+# module adds those its declaration names (its lines "verb:").
 # CONNECTIVE: its role in a sentence.
 WITH^CONNECTIVE^SELECTION
 BY^CONNECTIVE^ORDER

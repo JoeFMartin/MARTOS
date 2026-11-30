@@ -115,4 +115,7 @@ void do_compile(const struct request *request, struct builder *reply) {
     build_text(reply, TEXT(" compiled: "));
     build_number(reply, 0, form.length);
     build_text(reply, TEXT(" bytes."));
+    // What the manager had to say of the install: words already in use.
+    build_text(reply, why.length > 0 ? TEXT(" ") : (struct text){});
+    build_text(reply, why);
 }
