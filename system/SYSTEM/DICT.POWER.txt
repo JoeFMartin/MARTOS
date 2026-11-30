@@ -1,0 +1,3 @@
+#! STRUCTURED ALL
+# The manager serves the file POWER: one record, MACHINE.
+STATE^1^TEXT^State^8

@@ -134,6 +134,16 @@
 > SENTENCE^COUNT ORDERS WITH CUSTOMER = NOBODY
 < OK^0 records
 
+# Shutting down is a write to the power record, and is always agreed to first.
+> SENTENCE^SHUTDOWN
+< ASK^That affects everyone using the system. Go ahead?^SHUTDOWN^CONFIRM
+> SENTENCE^SHUTDOWN^CONFIRMED
+< ERROR^Only the system account may write to the manager's files.
+> SENTENCE^LIST POWER
+< OK^
+< ID       State
+< MACHINE  ON
+
 # A time is kept as a number and shown as a date and a time of day.
 > SENTENCE^CLOCK
 < OK^

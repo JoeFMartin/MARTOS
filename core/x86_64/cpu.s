@@ -30,6 +30,15 @@ port_write8:
     out dx, al
     ret
 
+# void port_write16(uint16_t port, uint16_t value)
+# Why not C: as port_write8; the power registers take two bytes at once.
+.global port_write16
+port_write16:
+    mov dx, di
+    mov ax, si
+    out dx, ax
+    ret
+
 # void cpu_rest(void), never returns; an interrupt is the only way out of it.
 # Why not C: resting the processor until the next interrupt is the HLT instruction.
 .global cpu_rest

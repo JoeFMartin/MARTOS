@@ -201,6 +201,16 @@ crash while writing costs nothing. The boot loader waits a second for a key: its
 offers a recovery start, in which no module is given settings, so all run with their
 defaults.
 
+Shutting down and restarting are writes to the record MACHINE of the manager's file
+POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
+may, and the reader always asks first: a file's word in the vocabulary can say that
+giving it a new value needs agreement. The manager stops the standing modules in the
+reverse of the order they depend on each other, asking each that has the operation
+GIVE to write out what it holds, the storage engine and the disk driver last; the core
+then turns the machine off or restarts it, as the device finder read how from the
+firmware's fixed tables. Programs are not yet told first, since there are no per-run
+modules yet.
+
 A module that fails is contained: the core stops it, whoever was waiting on it gets
 an error reply, and the manager starts it again fresh, with the devices it drove. One
 that fails more than the manager's RESTARTS in its PERIOD seconds is left stopped and

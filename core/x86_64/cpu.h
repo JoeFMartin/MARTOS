@@ -7,6 +7,7 @@
 
 uint8_t port_read8(uint16_t port);
 void port_write8(uint16_t port, uint8_t value);
+void port_write16(uint16_t port, uint16_t value);
 void cpu_rest(void);
 uint64_t cpu_space(void);
 void cpu_enter_space(uint64_t space);

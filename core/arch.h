@@ -25,6 +25,11 @@ void arch_signal(uint64_t line, uint64_t *address, uint64_t *data);
 // Reads a byte from, or writes one to, an I/O port, where devices have such ports.
 uint8_t arch_port(uint64_t port, uint8_t value, bool writing);
 
+// Turns the machine off, or restarts it, by writing a value of one or two bytes to
+// the I/O port the firmware's tables name for that; with no port, or if the machine
+// carries on regardless, restarts it the PC's old way if asked to, and stops.
+[[noreturn]] void arch_power(bool restart, uint64_t port, uint64_t value, uint64_t bytes);
+
 // Lets the core itself reach one page of a device, and returns where.
 void *arch_device(uint64_t physical);
 

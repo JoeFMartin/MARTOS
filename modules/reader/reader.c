@@ -324,7 +324,12 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
     // The file is the first file word; a sentence after THEN keeps the file before it.
     uint64_t at = first + 1;
     struct text named = at < end ? file_reference(&words[at]) : (struct text){};
+    bool grave = false;
     if (named.length > 0 && accepts(TEXT("FILE"), false)) {
+        // A file whose word says CONFIRM affects everyone (spec section 8, "Shutting
+        // down"): a sentence that gives it a new value needs the user's agreement,
+        // whatever CONFIRMOVER is.
+        grave = text_same(record_part(words[at].meaning, 5, 0, 0), TEXT("CONFIRM"));
         *file = named;
         at++;
     }
@@ -425,6 +430,14 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         for (uint64_t clause = clause_file; clause <= clause_text; clause++) {
             build_field(reply, gathered(&clauses[clause]));
         }
+        return false;
+    }
+    if (grave && !confirmed && clauses[clause_target].length > 0) {
+        reply->length = 0;
+        build_record(reply, TEXT("ASK"));
+        build_field(reply, TEXT("That affects everyone using the system. Go ahead?"));
+        build_field(reply, line);
+        build_field(reply, TEXT("CONFIRM"));
         return false;
     }
     // A verb that destroys is first asked what it would do. More records than the

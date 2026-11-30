@@ -14,6 +14,20 @@ uint8_t arch_port(uint64_t port, uint8_t value, bool writing) {
     return port_read8((uint16_t)port);
 }
 
+void arch_power(bool restart, uint64_t port, uint64_t value, uint64_t bytes) {
+    constexpr uint16_t keyboard_controller = 0x64;
+    constexpr uint8_t pulse_reset = 0xfe; // the PC's oldest way to restart
+    if (port != 0 && bytes == 2) {
+        port_write16((uint16_t)port, (uint16_t)value);
+    } else if (port != 0) {
+        port_write8((uint16_t)port, (uint8_t)value);
+    }
+    if (restart) {
+        port_write8(keyboard_controller, pulse_reset);
+    }
+    arch_halt();
+}
+
 void arch_serial_write(struct text text) {
     for (uint64_t at = 0; at < text.length; at++) {
         while ((port_read8(com1_line_status) & transmit_empty) == 0) {

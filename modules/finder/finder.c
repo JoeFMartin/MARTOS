@@ -72,6 +72,49 @@ static bool read_tables(struct text device, uint64_t granted_at, struct builder 
                 build_number(reply, field_mark, told ? table[century_at] : 0);
             }
         }
+        if (text_same((struct text){table, 4}, TEXT("FACP"))) {
+            // FACP also says how the machine is turned off and restarted: the record
+            // POWER holds, as values of field 5, the I/O port and the value to write
+            // for each. Turning off takes a number kept in another table, in a
+            // program this system cannot run (spec section 8, "Finding devices"): it
+            // is picked out where that program names it, _S5_, if it is written there
+            // in the usual plain way.
+            constexpr uint64_t control_at = 64;
+            constexpr uint64_t flags_at = 112;
+            constexpr uint64_t reset_at = 116;
+            constexpr uint64_t can_reset = 1 << 10;
+            uint64_t length = number(table + 4, 4);
+            const uint8_t *programs =
+                table_at(memory, granted_at,
+                         length >= 148 && number(table + 140, 8) != 0 ? number(table + 140, 8)
+                                                                      : number(table + 40, 4));
+            uint64_t sleep = UINT64_MAX;
+            for (uint64_t at = heading; programs != nullptr && at + 12 < number(programs + 4, 4);
+                 at++) {
+                const uint8_t *named = programs + at;
+                if (text_same((struct text){named, 4}, TEXT("_S5_")) && named[4] == 0x12) {
+                    // A package: its length, in one to four bytes, how many values it
+                    // has, then the first value: a byte after 0x0A, or 0 or 1 itself.
+                    const uint8_t *value = named + 6 + (named[5] >> 6) + 1;
+                    sleep = value[0] == 0x0a ? value[1] : value[0] <= 1 ? value[0] : sleep;
+                    break;
+                }
+            }
+            build_record(reply, TEXT("POWER"));
+            build_field(reply, TEXT("POWER"));
+            build_text(reply, TEXT("\xfe\xfe\xfe\xfe"));
+            if (sleep != UINT64_MAX) {
+                build_number(reply, 0, number(table + control_at, 4));
+                build_number(reply, subvalue_mark, sleep << 10 | 1 << 13);
+                build_number(reply, subvalue_mark, 2);
+            }
+            if (length >= reset_at + 13 && (number(table + flags_at, 4) & can_reset) != 0 &&
+                table[reset_at] == 1) {
+                build_number(reply, value_mark, number(table + reset_at + 4, 8));
+                build_number(reply, subvalue_mark, table[reset_at + 12]);
+                build_number(reply, subvalue_mark, 1);
+            }
+        }
         // MCFG lists each PCI bus group: where its devices' registers are in memory,
         // its group number and its first and last bus.
         bool buses_listed = text_same((struct text){table, 4}, TEXT("MCFG"));

@@ -12,6 +12,11 @@ type set parameters storage.writewait value to 1
 type set parameters reader.confirmover value to 7
 type enter home
 type set parameters reader.confirmover value to 9
+type enter system
+type set parameters storage.writewait value to 600
+type set parameters reader.confirmover value to 8
+type shutdown
+type y
 = HOME
 > READ^NOTES^1]2
 < OK^1]1
@@ -23,8 +28,8 @@ type set parameters reader.confirmover value to 9
 = SYSTEM
 > READ^PARAMETERS^READER.CONFIRMOVER]STORAGE.WRITEWAIT
 < OK^*
-< READER.CONFIRMOVER^7^1^NUMBER^0^1000000^LIVE
-< STORAGE.WRITEWAIT^1^0^NUMBER^0^3600^LIVE
+< READER.CONFIRMOVER^8^1^NUMBER^0^1000000^LIVE
+< STORAGE.WRITEWAIT^600^0^NUMBER^0^3600^LIVE
 > READ^OLDCODE^TERMINAL]STORAGE]DISPLAY
 < OK^1]1]1
 < TERMINAL^*

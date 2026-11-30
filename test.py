@@ -8,8 +8,9 @@ A line "restart" in such a file starts the module afresh, with the disk as it wa
 Then the whole system, from tests/system.txt: a copy of the built image is started in
 QEMU without a window. The serial port must say each of the file's first lines, in
 order. Each line starting "type " is then typed at the terminal, with Enter after it.
-The rest of the file is a test for the storage engine, run on the disk QEMU leaves
-behind, to see that what was typed took effect."""
+The last lines typed shut the system down, so QEMU must end by itself. The rest of the
+file is a test for the storage engine, run on the disk QEMU leaves behind, to see that
+what was typed took effect and was all written before the power went."""
 
 import json
 import re
@@ -89,9 +90,11 @@ if not missing:
                 press(monitor, character)
             press(monitor, "ret")
             time.sleep(1)
-        monitor.write('{"execute": "quit"}\n')
-        monitor.flush()
-    qemu.wait(timeout=20)
+    try:
+        qemu.wait(timeout=20)
+    except subprocess.TimeoutExpired:
+        qemu.kill()
+        sys.exit(f"FAILED: the system did not shut itself down\nSee {SERIAL_LOG}")
 else:
     qemu.kill()
     sys.exit(f"FAILED: the system never said: {missing[0]}\nSee {SERIAL_LOG}")

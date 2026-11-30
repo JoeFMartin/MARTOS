@@ -3,7 +3,7 @@
 = HOME
 > WRITE^CODE
 > TOY^%08%00%00%00name^TOY%05%00%00%00CODE^
-< ERROR^Only the system account installs modules, by writing to CODE.
+< ERROR^Only the system account may write to the manager's files.
 = SYSTEM
 > WRITE^CODE
 > TOY^%09%00%00%00name^ELSE%09%00%00%00CODE^code
@@ -60,3 +60,15 @@ restart manager
 > WRITE^CODE
 > TOY^%08%00%00%00name^TOY%14%00%00%00job^Plays and spins.%0C%00%00%00operation^GO%0E%00%00%00operation^SPIN%10%00%00%00library^ABCD1234%0A%00%00%00CODE^spins
 < OK
+
+# Shutting down is a write to the power record, MACHINE, for the system account only.
+> WRITE^POWER
+> MACHINE^SLEEP
+< ERROR^The record MACHINE of POWER can be set to OFF or to RESTART.
+= HOME
+> WRITE^POWER
+> MACHINE^OFF
+< ERROR^Only the system account may write to the manager's files.
+> READ^POWER^MACHINE
+< OK
+< MACHINE^ON

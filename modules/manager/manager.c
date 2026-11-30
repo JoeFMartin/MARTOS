@@ -850,13 +850,33 @@ static struct text dropped(struct text name, struct text module) {
 // WRITE: installs each record sent, a module's name and then its built form, in the
 // file CODE. Only the system account may. If the module is running, the manager then
 // posts itself SWITCH, to bring the new version in once this request is out of the way.
+// A write to the file POWER shuts the system down (spec section 8, "Shutting down"):
+// its one record, MACHINE, is given OFF or RESTART in field 1. The manager posts
+// itself POWER, for the same reason.
 void do_write(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text record = {};
-    struct text why = text_same(record_part(request->record, 1, 1, 0), TEXT("CODE")) &&
+    bool power = text_same(record_part(request->record, 1, 1, 0), TEXT("POWER"));
+    struct text why = (power || text_same(record_part(request->record, 1, 1, 0), TEXT("CODE"))) &&
                               text_same(request->account, account)
                           ? (struct text){}
-                          : TEXT("Only the system account installs modules, by writing to CODE.");
+                          : TEXT("Only the system account may write to the manager's files.");
+    if (power && why.length == 0) {
+        struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+        set_next(&records, &record);
+        struct text state = record_part(record, 1, 0, 0);
+        bool off = state.length == 3 && (state.bytes[1] | 0x20) == 'f';
+        bool restart = state.length == 7 && (state.bytes[0] | 0x20) == 'r';
+        if (!text_same(record_part(record, 0, 0, 0), TEXT("MACHINE")) || (!off && !restart)) {
+            reply_error(reply,
+                        TEXT("The record MACHINE of POWER can be set to OFF or to RESTART."));
+            return;
+        }
+        build_record(&ask, TEXT("POWER"));
+        build_field(&ask, off ? TEXT("OFF") : TEXT("RESTART"));
+        module_post(module_name, built(&ask));
+        return;
+    }
     while (why.length == 0 && set_next(&records, &record)) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
         struct text name = record_part(record, 0, 0, 0);
@@ -962,6 +982,81 @@ void do_bundle(const struct request *request, struct builder *reply) {
     if (bundled(&name, none).length > 0) {
         bundle_keep();
     }
+}
+
+// Says whether a running module, other than the manager and the one asked about,
+// says in its declaration that it uses the module asked about.
+static bool in_use(struct text index, struct text name) {
+    struct text entry = {};
+    while (set_next(&index, &entry)) {
+        struct text user = record_part(entry, 0, 0, 0);
+        struct text uses = record_part(entry, 5, 0, 0);
+        if (text_same(user, name) || text_same(user, module_name) ||
+            running_place(user) == nullptr) {
+            continue;
+        }
+        for (uint64_t value = 1; record_part(uses, 0, value, 0).length > 0; value++) {
+            struct text words = record_part(uses, 0, value, 0);
+            if (words.length > name.length && words.bytes[name.length] == ' ' &&
+                text_same((struct text){words.bytes, name.length}, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void stop(struct text name);
+
+// POWER: what the manager posts itself when the power record is written (spec section
+// 8, "Shutting down"). Field 1 is OFF or RESTART. The standing modules are stopped in
+// the reverse of the order they depend on each other: each time, one that no module
+// still running uses. Before it stops, a module that has the operation GIVE is asked
+// it, which is how the storage engine and others write out what they hold; the
+// storage engine uses only the disk driver, so those two go last. Then the core
+// turns the machine off or restarts it, as the device record POWER says how.
+void do_power(const struct request *request, struct builder *reply) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text index = {};
+    struct text answer = {};
+    struct text how = {};
+    bool restart = text_same(record_part(request->record, 1, 0, 0), TEXT("RESTART"));
+    (void)reply;
+    if (!text_same(request->module, module_name)) {
+        return;
+    }
+    index_read(&index);
+    for (;;) {
+        uint8_t *next = nullptr;
+        for (uint64_t place = 0; place < most_modules; place++) {
+            // Failing one that nothing uses, any will do: modules may use each other.
+            if (running[place][0] != 0 && !text_same(name_of(running[place]), module_name) &&
+                (next == nullptr || !in_use(index, name_of(running[place])))) {
+                next = running[place];
+            }
+        }
+        if (next == nullptr) {
+            break;
+        }
+        ask.length = 0;
+        build_record(&ask, TEXT("GIVE"));
+        send(name_of(next), &ask, &answer);
+        stop(name_of(next));
+        next[0] = 0;
+    }
+    for (uint64_t index_of = 0; index_of < device_count; index_of++) {
+        struct text device = {devices[index_of].record, devices[index_of].length};
+        if (text_same(record_part(device, 0, 0, 0), TEXT("POWER"))) {
+            how = record_part(device, 5, restart ? 2 : 1, 0);
+        }
+    }
+    ask.length = 0;
+    build_record(&ask, TEXT("POWER"));
+    build_field(&ask, restart ? TEXT("RESTART") : TEXT("OFF"));
+    for (uint64_t part = 1; part <= 3; part++) {
+        build_field(&ask, record_part(how, 0, 0, part));
+    }
+    send(TEXT("CORE"), &ask, &answer);
 }
 
 // Asks the core to hold the calls to a module, or to let them go ahead again.
@@ -1095,13 +1190,14 @@ void do_switch(const struct request *request, struct builder *reply) {
     event(event_notreplaced, about(name, why));
 }
 
-// The manager serves two system files, which are not on disk but are what it and the
+// The manager serves system files, which are not on disk but are what it and the
 // core know (spec section 6, "How long a module runs", and section 4, "Hardware
 // access for driver modules"):
 //     TASKS    a record for each running copy: its number, then its module, its
 //              account, when it started, what it is doing and its pages of memory.
 //              An account sees its own copies; deleting a record stops the copy.
 //     DEVICES  a record for each device, with the module that drives it in field 2.
+//     POWER    one record, MACHINE: ON. Writing OFF or RESTART to it shuts the system down.
 
 // Says whether a record is one of those a request asks for: any, for SCAN, or for
 // READ and DELETE those whose identifiers are the values of field 2.
@@ -1158,6 +1254,9 @@ static void serve(const struct request *request, struct builder *reply) {
         struct text answer = module_call(TEXT("STORAGE"), built(&ask));
         memcpy(reply_bytes, answer.bytes, answer.length < sizeof reply_bytes ? answer.length : 0);
         reply->length = answer.length < sizeof reply_bytes ? answer.length : reply->length;
+    } else if (text_same(file, TEXT("POWER")) && !stopping) {
+        build_record(reply, TEXT("MACHINE"));
+        build_field(reply, TEXT("ON"));
     } else if (text_same(file, TEXT("DEVICES")) && !stopping) {
         for (uint64_t index = 0; index < device_count; index++) {
             record = (struct text){devices[index].record, devices[index].length};
