@@ -22,5 +22,7 @@ extern const uint8_t interrupt_entries[];
 void interrupt_arrived(struct context *context);
 // controller.c: tells the interrupt controller an interrupt has been dealt with.
 void interrupt_acknowledge(void);
+// controller.c: readies another processor's interrupt controller and clock.
+void controller_join(uint64_t which);
 
 #endif

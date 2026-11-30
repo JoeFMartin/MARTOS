@@ -8,6 +8,11 @@
 // Starts the manager from the bundle, hands it the bundle and runs modules from then on.
 [[noreturn]] void copies_start(const struct handover *handover);
 
+// Every way into the core from a module or an interrupt begins with copy_enter and
+// ends with copy_leave: only one processor is in the core at a time.
+void copy_enter(void);
+void copy_leave(void);
+
 // A module trapped into the core. The context is the module's and is live: what it
 // holds on return is what runs next.
 void copy_trap(struct context *live);

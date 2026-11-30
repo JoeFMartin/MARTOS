@@ -23,6 +23,7 @@ static volatile struct request memory_map = REQUEST(0x67cf3d9d378a806f, 0xe304ac
 static volatile struct request direct_map = REQUEST(0x48dcf1cb8ad2b852, 0x63984e959a98244b);
 static volatile struct request tables = REQUEST(0xc5e77b6b397e7b43, 0x27637845accdcf3c);
 static volatile struct request files = REQUEST(0x3e7e279702be32af, 0xca1c4f3bd1280cee);
+static volatile struct request others = REQUEST(0x95a67b819a1b857e, 0xa0b61b723b6a73e0);
 
 // Limine's answers. Only the leading fields the core reads are listed.
 struct list {
@@ -73,6 +74,45 @@ struct limine_direct_map {
     uint64_t offset;
 };
 
+// A processor, as Limine lists it. Writing where to go starts it there, with this
+// very structure as its argument.
+struct limine_processor {
+    uint32_t number;
+    uint32_t controller;
+    uint64_t reserved;
+    void (*volatile go)(struct limine_processor *); // the loader watches for this to be written
+    uint64_t extra;
+};
+struct limine_processors {
+    uint64_t revision;
+    uint32_t flags;
+    uint32_t first_controller; // the controller of the processor that is running now
+    uint64_t count;
+    struct limine_processor **items;
+};
+static void (*processor_entries[most_processors])(uint64_t);
+
+// Where another processor begins: it finds its number and goes to the core's entry.
+static void processor_begin(struct limine_processor *processor) {
+    void (*entry)(uint64_t) = processor_entries[processor->extra];
+    entry(processor->extra);
+}
+
+// Starts the processor the core numbers so: the which-th other than this one.
+static void processor_start(uint64_t which, void (*entry)(uint64_t)) {
+    const struct limine_processors *listed = others.response;
+    uint64_t found = 0;
+    for (uint64_t item = 0; listed != nullptr && item < listed->count; item++) {
+        struct limine_processor *processor = listed->items[item];
+        if (processor->controller != listed->first_controller && ++found == which &&
+            which < most_processors) {
+            processor_entries[which] = entry;
+            processor->extra = which;
+            processor->go = processor_begin;
+        }
+    }
+}
+
 constexpr uint64_t most_regions = 64;
 static struct memory_region regions[most_regions];
 
@@ -91,10 +131,13 @@ static struct memory_region regions[most_regions];
         arch_halt();
     }
     const struct limine_tables *firmware = tables.response;
+    const struct limine_processors *listed = others.response;
     struct handover handover = {
         .memory = regions,
         .direct_map = map->offset,
         .firmware_tables = firmware == nullptr ? 0 : firmware->address - map->offset,
+        .processors = listed == nullptr ? 1 : listed->count,
+        .processor_start = processor_start,
     };
     for (uint64_t item = 0; item < loaded->count; item++) {
         const struct limine_file *file = loaded->items[item];

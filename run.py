@@ -17,6 +17,7 @@ def command(*extra, image=IMAGE):
         qemu,
         *("-machine", "q35"),
         *("-m", "256M"),
+        *("-smp", "2"),
         *("-drive", f"if=pflash,format=raw,readonly=on,file={firmware}"),
         *("-drive", f"if=none,id=disk,format=raw,file={image}"),
         *("-device", "nvme,drive=disk,serial=martinos"),

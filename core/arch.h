@@ -9,6 +9,13 @@
 // Readies this processor: its tables and its interrupt entry.
 void arch_start(void);
 
+// Says which processor this is: 0 for the one the machine started on.
+uint64_t arch_processor(void);
+
+// Readies another processor, the one of this number, which is running this: its
+// tables, its interrupt entry and its clock.
+void arch_join(uint64_t which);
+
 // Stops this processor for good.
 [[noreturn]] void arch_halt(void);
 

@@ -3,6 +3,7 @@
 #include "declared.h"
 #include "image.h"
 #include "memory.h"
+#include <stdatomic.h>
 
 constexpr uint64_t most_copies = 64;
 constexpr uint64_t name_bytes = 32;
@@ -58,6 +59,9 @@ struct copy {
     uint64_t limit;           // the most pages of memory it may have; 0 for no limit
     uint64_t domain;          // the memory its device may reach (see confine_domain); 0 if none
     bool stays;               // its memory is never moved to disk
+    uint64_t on;              // the processor it is running on, counted from 1; 0 if none
+    bool doomed;              // it is to be stopped, by the processor it is running on
+    uint64_t last_on;         // the processor it ran on last, counted from 1
     uint64_t out_pages;       // how many of its pages are on disk
     uint64_t missing;         // the address of the page it is waiting to have back
     bool bring_asked;         // the keeper has been asked for that page
@@ -85,6 +89,18 @@ struct post {
     struct name module;
     uint8_t bytes[];
 };
+
+// More than one processor (spec section 6, "Scheduling and time"). Only one is in
+// the core at a time: each takes the lock on the way in and gives it up on the way
+// out. What follows is true of the processor that is in: its number, the copy whose
+// registers are live on it, and what is left of that copy's turn; the other
+// processors' are kept beside.
+static atomic_flag lock = ATOMIC_FLAG_INIT;
+static uint64_t me;
+static struct {
+    struct copy *current;
+    uint64_t turn_left;
+} theirs[most_processors];
 
 static struct copy copies[most_copies];
 static struct copy *current; // the copy whose registers are live; null when none is
@@ -136,7 +152,7 @@ static struct text manager_start(bool again);
 
 static struct copy *find(struct text module) {
     for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
-        if (copy->state != unused && text_same(name_text(&copy->module), module)) {
+        if (copy->state != unused && !copy->doomed && text_same(name_text(&copy->module), module)) {
             return copy;
         }
     }
@@ -230,6 +246,11 @@ static void take(struct copy *target) {
 // Stops a copy for good. Everything waiting on it gets an answer (spec section 4).
 static void stop(struct copy *copy) {
     const struct text why = TEXT("The module stopped.");
+    if (copy->on != 0 && copy->on != me + 1) {
+        // It is running on another processor, which stops it when it next comes in.
+        copy->doomed = true;
+        return;
+    }
     if (copy->serving == &the_core && !started_up) {
         arch_serial_write(TEXT("MartinOS: start-up failed, a module stopped\n"));
     } else if (copy->serving != nullptr && copy->serving != &the_core) {
@@ -577,8 +598,9 @@ static void core_operation(struct copy *caller, struct span request) {
         for (uint64_t rank = level_count;
              rank-- > 0 && pages_free() < parameter_reserve + shortage;) {
             for (struct copy *copy = copies; copy < copies + most_copies && most > 0; copy++) {
-                // Not a copy that stays, nor a driver, whose device uses its memory.
-                if (copy->state == unused || copy->level != rank || copy->stays ||
+                // Not a copy that stays, nor a driver, whose device uses its memory,
+                // nor one that is running on a processor just now.
+                if (copy->state == unused || copy->level != rank || copy->stays || copy->on != 0 ||
                     copy->granted_end != device_base || copy->port_count > 0) {
                     continue;
                 }
@@ -685,7 +707,8 @@ static void core_operation(struct copy *caller, struct span request) {
     } else if (text_same(operation, TEXT("TASKS"))) {
         // TASKS: replies with a record for each running copy: its number, then its
         // module, its account, when it started in seconds since 1970, what it is
-        // doing, how many pages of memory it holds and how many more are on disk.
+        // doing, how many pages of memory it holds, how many more are on disk, and
+        // which processor it last ran on.
         static const struct text doing[] = {
             [ready] = {(const uint8_t *)"READY", 5},
             [receiving] = {(const uint8_t *)"IDLE", 4},
@@ -705,6 +728,7 @@ static void core_operation(struct copy *caller, struct span request) {
                 build_field(&reply, doing[copy->state]);
                 build_number(&reply, field_mark, space_pages(copy->space));
                 build_number(&reply, field_mark, copy->out_pages);
+                build_number(&reply, field_mark, copy->last_on);
             }
         }
     } else if (text_same(operation, TEXT("STOP"))) {
@@ -1254,7 +1278,7 @@ static struct copy *choose(void) {
         uint64_t level = spare ? level_count - 1 - rank : rank;
         for (uint64_t step = 1; step <= most_copies; step++) {
             struct copy *copy = &copies[(last + step) % most_copies];
-            if (copy->state == ready && copy->level == level) {
+            if (copy->state == ready && copy->level == level && copy->on == 0) {
                 last = (last + step) % most_copies;
                 return copy;
             }
@@ -1307,7 +1331,55 @@ static void timers(void) {
     }
 }
 
+void copy_enter(void) {
+    while (atomic_flag_test_and_set(&lock)) {
+    }
+    me = arch_processor();
+    current = theirs[me].current;
+    turn_left = theirs[me].turn_left;
+    if (current != nullptr && current->doomed) {
+        // Another processor wanted this copy stopped while it ran here.
+        current->doomed = false;
+        stop(current);
+    }
+}
+
+void copy_leave(void) {
+    for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+        copy->on = copy == current ? me + 1 : copy->on == me + 1 ? 0 : copy->on;
+    }
+    if (current != nullptr) {
+        current->last_on = me + 1;
+    }
+    theirs[me].current = current;
+    theirs[me].turn_left = turn_left;
+    atomic_flag_clear(&lock);
+}
+
+// Where each processor after the first begins, once the first has the system going:
+// it readies itself and takes up whatever there is to run.
+[[noreturn]] static void join(uint64_t which) {
+    struct context first;
+    arch_join(which);
+    copy_enter();
+    run(&first);
+    copy_leave();
+    arch_resume(&first);
+}
+
 void copy_tick(struct context *live) {
+    // Time is counted on the first processor only.
+    if (me != 0) {
+        if (current != nullptr) {
+            if (--turn_left > 0) {
+                return;
+            }
+            current->context = *live;
+            current = nullptr;
+        }
+        run(live);
+        return;
+    }
     ticks++;
     timers();
     if (ticks % ticks_per_second == 0) {
@@ -1390,7 +1462,7 @@ void copy_signal(struct context *live, uint64_t line) {
     } else if (copy->state == receiving) {
         offer(copy);
     }
-    if (copy->state == ready && current != copy) {
+    if (copy->state == ready && current != copy && copy->on == 0) {
         // Its device is waiting on it, so it runs at once.
         if (current != nullptr) {
             current->context = *live;
@@ -1429,7 +1501,12 @@ void copy_fault(struct context *live) {
         arch_halt();
     }
     arch_clock_start(ticks_per_second);
+    for (uint64_t which = 1; which < handed->processors && which < most_processors; which++) {
+        handed->processor_start(which, join);
+    }
     struct context first;
+    copy_enter();
     run(&first);
+    copy_leave();
     arch_resume(&first);
 }

@@ -279,6 +279,14 @@ how many pages of each copy are on disk, and heavy bringing back records a warni
 module called when there is not the memory to start it is started as soon as the
 keeper has made room, while its caller waits.
 
+The core uses every processor the machine has, up to eight (`py run.py` gives QEMU
+two). The boot loader starts the others where the core says; each has its own stack,
+tables and clock. Only one processor is in the core at a time: every way in takes one
+lock, so the core's own code stays as it was. A copy runs on one processor at a time;
+a copy that is to be stopped while it runs on another processor is stopped by that
+one when it next comes in. Time is counted on the first processor. LIST TASKS shows the
+processor each copy last ran on.
+
 Devices are confined. The device finder reports the machine's hardware for it (Intel's
 VT-d, from the firmware's DMAR table; QEMU has it with `-device intel-iommu`, which
 `py run.py` passes) and each PCI device's place on the bus. The core turns the
@@ -307,5 +315,8 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet: more than one processor; sending a request without waiting for the reply;
-devices coming and going while the system runs; a module asking to be told of an event.
+Not there yet: sending a request without waiting for the reply; devices coming and
+going while the system runs; a module asking to be told of an event; sharing an
+account's module with other accounts and changing its settings through the parameters
+module; AMD's device confinement; replacing the manager itself while it runs; showing
+a long chain's output as it comes; setting the clock.

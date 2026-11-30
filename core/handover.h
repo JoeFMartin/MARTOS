@@ -38,6 +38,10 @@ struct handover {
     const uint8_t *bundle;    // the start-up bundle: a set of records (see bundle_choose)
     uint64_t bundle_bytes;
     bool recovery; // a recovery start was chosen: every module keeps its default settings
+    // How many processors the machine has, and how to start another: it then runs the
+    // function given, which gets its number (the starting one is 0) and never returns.
+    uint64_t processors;
+    void (*processor_start)(uint64_t which, void (*entry)(uint64_t which));
 };
 
 // The bundle is kept twice, so that it can be written anew while the system runs and

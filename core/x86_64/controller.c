@@ -15,6 +15,30 @@ enum {
     timer_divide = 0x3e0 / 4,
 };
 static volatile uint32_t *controller;
+// Each processor has a controller of its own at the same address, told apart by its
+// identity; and all count time at the rate measured on the first.
+static uint32_t identities[most_processors];
+static uint64_t processors = 1;
+static uint32_t timer_count;
+
+uint64_t arch_processor(void) {
+    uint32_t mine = controller == nullptr ? 0 : controller[identity] >> 24;
+    for (uint64_t which = 1; which < processors; which++) {
+        if (identities[which] == mine) {
+            return which;
+        }
+    }
+    return 0;
+}
+
+void controller_join(uint64_t which) {
+    controller[spurious] = 0x100 | spurious_vector;
+    controller[timer_divide] = 3;
+    identities[which] = controller[identity] >> 24;
+    processors = which + 1 > processors ? which + 1 : processors;
+    controller[timer] = clock_vector | 1 << 17;
+    controller[timer_start] = timer_count;
+}
 
 // The PC's interval timer: it counts at a known rate, so the processor's timer, whose
 // rate differs from machine to machine, is measured against it.
@@ -40,8 +64,9 @@ void arch_clock_start(uint64_t ticks_per_second) {
     }
     uint64_t counted = UINT32_MAX - controller[timer_now];
 
+    timer_count = (uint32_t)(counted * fraction / ticks_per_second);
     controller[timer] = clock_vector | 1 << 17; // bit 17: start again each time it ends
-    controller[timer_start] = (uint32_t)(counted * fraction / ticks_per_second);
+    controller[timer_start] = timer_count;
 }
 
 void interrupt_acknowledge(void) { controller[acknowledge] = 0; }

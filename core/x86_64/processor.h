@@ -7,6 +7,7 @@
 constexpr uint64_t page_size = 4096;          // bytes in the processor's unit of memory
 constexpr uint64_t module_limit = 1ull << 47; // modules' addresses are below this
 constexpr uint16_t image_machine = 0x3e;      // how a module's built code names this processor
+constexpr uint64_t most_processors = 8;       // how many of the machine's processors are used
 
 // Interrupt vectors. Those below first_device_vector are the processor's own faults.
 constexpr uint64_t first_device_vector = 32;

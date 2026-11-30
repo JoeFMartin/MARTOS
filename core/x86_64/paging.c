@@ -17,7 +17,8 @@ constexpr uint64_t entries = 512;
 constexpr int top_level = 3;
 
 static uint64_t core_space; // the boot loader's tables, which hold the core and no module
-static uint64_t entered;
+static uint64_t entered_by[most_processors]; // the space each processor is in
+#define entered entered_by[arch_processor()]
 
 // Returns the lowest-level entry for an address, making the tables on the way if asked.
 static uint64_t *entry_for(uint64_t space, uint64_t address, bool create) {
