@@ -1,0 +1,5 @@
+name: FONT
+job: Turns a character of an outline font into a picture of how much of each pixel it covers.
+uses: STORAGE READ
+operation: METRICS
+operation: GLYPH

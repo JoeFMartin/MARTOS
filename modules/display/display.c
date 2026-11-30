@@ -43,10 +43,32 @@ static void take_colours(void) {
     dimmed = shade(parameter_dim);
 }
 
-// The font: glyph width and height, then for each character its code point as four
-// bytes and its rows, a byte each (see system/SYSTEM/FONTS).
+// The font (spec section 7, "Appearance", and section 12, "Scalable fonts"): the
+// record of FONTS that the parameter FONT names. If that is an outline font, the font
+// engine draws its characters at the size the parameter SIZE gives, in pixels, and the
+// pictures it makes of them are kept here. Else, or if the engine cannot be reached,
+// the font is one of small ready-made pictures: glyph width and height, then for each
+// character its code point as four bytes and its rows, a byte each (see
+// system/SYSTEM/FONTS), each pixel of which is SCALE screen pixels wide and high.
 static uint8_t font_bytes[1 << 16];
-static struct text font;
+static struct text font;             // the font of ready-made pictures, if one is in use
+static bool font_sought;             // the font has been looked for
+static bool outlined;                // an outline font is in use
+static bool fixed_width;             // and each of its characters moves the pen as far
+static int64_t cell_wide, cell_high; // the room a character is given: 0 while there is no font
+static int64_t line_above;           // an outline font: from a line's top to where letters stand
+
+// The pictures the font engine has made of characters: for each pixel, how much of it
+// the character covers. Each is asked for once, and kept until the font changes.
+constexpr uint64_t most_glyphs = 1024;
+static struct glyph {
+    bool kept;
+    uint32_t character;
+    int64_t advance, left, top, wide, high;
+    uint64_t at; // where in covers its picture is
+} glyphs[most_glyphs];
+static uint8_t covers[1 << 20];
+static uint64_t glyph_used;
 
 constexpr uint64_t most_windows = 16;
 constexpr uint64_t frame_room = 1 << 18;
@@ -185,8 +207,82 @@ static const uint8_t *glyph(uint32_t character) {
     return found;
 }
 
+static int64_t number(struct text record, uint64_t field);
+
+// Returns the picture of a character of the outline font, from the font engine if it
+// has not been asked for before; null if the engine has none to give.
+static const struct glyph *glyph_of(uint32_t character) {
+    uint8_t bytes[96];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    struct text measures = {};
+    struct text pixels = {};
+    uint64_t place = character % most_glyphs;
+    uint64_t tried = 0;
+    for (; tried < most_glyphs && glyphs[place].kept; tried++, place = (place + 1) % most_glyphs) {
+        if (glyphs[place].character == character) {
+            return &glyphs[place];
+        }
+    }
+    build_record(&ask, TEXT("GLYPH"));
+    build_field(&ask, parameter_font);
+    build_number(&ask, field_mark, parameter_size);
+    build_number(&ask, field_mark, character);
+    struct text answer = module_call(TEXT("FONT"), built(&ask));
+    if (reply_failed(&answer, &why) || !set_next(&answer, &measures) ||
+        !set_next(&answer, &pixels)) {
+        return nullptr;
+    }
+    pixels = record_raw(pixels);
+    if (tried == most_glyphs || glyph_used + pixels.length > sizeof covers) {
+        memset(glyphs, 0, sizeof glyphs); // no more room: all are forgotten, to be asked for again
+        glyph_used = 0;
+        place = character % most_glyphs;
+    }
+    struct glyph *glyph = &glyphs[place];
+    glyph->kept = true;
+    glyph->character = character;
+    glyph->advance = number(measures, 1);
+    glyph->left = number(measures, 2);
+    glyph->top = number(measures, 3);
+    glyph->wide = number(measures, 4);
+    glyph->high = number(measures, 5);
+    glyph->at = glyph_used;
+    if (pixels.length != (uint64_t)(glyph->wide * glyph->high) || pixels.length > sizeof covers) {
+        glyph->wide = glyph->high = 0;
+        return glyph;
+    }
+    memcpy(covers + glyph_used, pixels.bytes, pixels.length);
+    glyph_used += pixels.length;
+    return glyph;
+}
+
+// Writes text, its first character's room beginning at a place. A character of an
+// outline font is mixed in by how much of each pixel it covers.
 static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
-    if (font.length < 2) {
+    while (outlined && text.length > 0) {
+        const struct glyph *glyph = glyph_of(text_character(&text));
+        int64_t left = x + (glyph == nullptr ? 0 : glyph->left);
+        int64_t top = y + line_above - (glyph == nullptr ? 0 : glyph->top);
+        for (int64_t row = 0; glyph != nullptr && row < glyph->high; row++) {
+            if (top + row < clip.top || top + row >= clip.bottom) {
+                continue;
+            }
+            const uint8_t *covered = covers + glyph->at + row * glyph->wide;
+            uint32_t *pixels = clip.pixels + (top + row) * clip.wide;
+            for (int64_t column = 0; column < glyph->wide; column++) {
+                uint32_t solid = covered[column] * (255 - (colour >> 24)) / 255;
+                if (solid != 0 && left + column >= clip.left && left + column < clip.right) {
+                    pixels[left + column] = solid == 255
+                                                ? colour
+                                                : blend(pixels[left + column],
+                                                        (colour & 0xffffff) | (255 - solid) << 24);
+                }
+            }
+        }
+        x += fixed_width || glyph == nullptr ? cell_wide : glyph->advance;
+    }
+    if (outlined || font.length < 2) {
         return;
     }
     int64_t glyph_wide = font.bytes[0];
@@ -409,11 +505,11 @@ static void mend(void) {
             newest = index;
         }
     }
-    if (shown > 0 && font.length >= 2) {
+    if (shown > 0 && cell_high > 0) {
         // The newest alert, on the line above the input line, in front of everything.
         uint8_t bytes[200];
         struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
-        int64_t at = terminal != nullptr ? height - kept_clear : height - font.bytes[1] * scale;
+        int64_t at = terminal != nullptr ? height - kept_clear : height - cell_high;
         build_record(&line, (struct text){alerts[newest].text, alerts[newest].length});
         if (alerts[newest].times > 1) {
             build_text(&line, TEXT(" (x"));
@@ -426,7 +522,7 @@ static void mend(void) {
             build_text(&line, TEXT(" more)"));
         }
         draw_on(picture, width, left, top, right, bottom);
-        fill(0, at, width, font.bytes[1] * scale, background);
+        fill(0, at, width, cell_high, background);
         write(8, at, alert, (struct text){line.bytes + 4, line.length - 4});
     }
     for (int64_t row = top; row < bottom; row++) {
@@ -536,8 +632,8 @@ static void tell(const struct window *window, struct text what) {
     build_number(&told, field_mark, window->number);
     build_number(&told, field_mark, (uint64_t)window->wide);
     build_number(&told, field_mark, (uint64_t)window->high);
-    build_number(&told, field_mark, font.length < 2 ? 0 : font.bytes[0] * (uint64_t)scale);
-    build_number(&told, field_mark, font.length < 2 ? 0 : font.bytes[1] * (uint64_t)scale);
+    build_number(&told, field_mark, (uint64_t)cell_wide);
+    build_number(&told, field_mark, (uint64_t)cell_high);
     module_post((struct text){window->owner, window->owner_length}, built(&told));
 }
 
@@ -594,26 +690,50 @@ void do_drive(const struct request *request, struct builder *reply) {
     mend();
 }
 
-// The font is read when it is first needed, by when the storage engine is running.
+// The font is found when it is first needed, by when the storage engine is running:
+// the font engine is asked what the font the parameter names measures; if it has no
+// such outline font, the record of that name is read as a font of ready-made
+// pictures, and failing that the one such font the system always has.
 static void load_font(void) {
-    uint8_t bytes[64];
+    uint8_t bytes[96];
     struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
     struct text why = {};
     struct text record = {};
-    if (font.length > 0) {
+    if (font_sought) {
         return;
     }
-    build_record(&ask, TEXT("READ"));
-    build_field(&ask, TEXT("FONTS"));
-    build_part(&ask, value_mark, TEXT("SYSTEM"));
+    font_sought = true;
+    font.length = 0;
+    memset(glyphs, 0, sizeof glyphs);
+    glyph_used = 0;
+    build_record(&ask, TEXT("METRICS"));
     build_field(&ask, parameter_font);
-    struct text answer = module_call(TEXT("STORAGE"), built(&ask));
-    if (!reply_failed(&answer, &why) && set_next(&answer, &record) &&
-        record_raw(record).length <= sizeof font_bytes) {
-        record = record_raw(record);
-        memcpy(font_bytes, record.bytes, record.length);
-        font = (struct text){font_bytes, record.length};
+    build_number(&ask, field_mark, parameter_size);
+    struct text answer = module_call(TEXT("FONT"), built(&ask));
+    outlined = !reply_failed(&answer, &why) && set_next(&answer, &record);
+    if (outlined) {
+        line_above = number(record, 1);
+        cell_high = number(record, 3);
+        cell_wide = number(record, 4);
+        fixed_width = text_same(record_part(record, 5, 0, 0), TEXT("FIXED"));
+        return;
     }
+    for (int tries = 0; tries < 2 && font.length == 0; tries++) {
+        ask.length = 0;
+        build_record(&ask, TEXT("READ"));
+        build_field(&ask, TEXT("FONTS"));
+        build_part(&ask, value_mark, TEXT("SYSTEM"));
+        build_field(&ask, tries == 0 ? parameter_font : TEXT("PLAIN8"));
+        answer = module_call(TEXT("STORAGE"), built(&ask));
+        if (!reply_failed(&answer, &why) && set_next(&answer, &record) &&
+            record_raw(record).length >= 2 && record_raw(record).length <= sizeof font_bytes) {
+            record = record_raw(record);
+            memcpy(font_bytes, record.bytes, record.length);
+            font = (struct text){font_bytes, record.length};
+        }
+    }
+    cell_wide = font.length < 2 ? 0 : font.bytes[0] * scale;
+    cell_high = font.length < 2 ? 0 : font.bytes[1] * scale;
 }
 
 static void confine(struct window *window);
@@ -681,7 +801,7 @@ void do_open(const struct request *request, struct builder *reply) {
         terminal = window;
         window->wide = width;
         window->high = height;
-        kept_clear = font.length < 2 ? 0 : number(request->record, 4) * font.bytes[1] * scale + 8;
+        kept_clear = cell_high == 0 ? 0 : number(request->record, 4) * cell_high + 8;
     } else {
         // Where a window first appears is the parameter PLACEMENT: CENTRE, or else
         // each a little down and right of the one before.
@@ -711,8 +831,8 @@ void do_open(const struct request *request, struct builder *reply) {
     build_number(reply, field_mark, window->number);
     build_number(reply, field_mark, (uint64_t)window->wide);
     build_number(reply, field_mark, (uint64_t)window->high);
-    build_number(reply, field_mark, font.length < 2 ? 0 : font.bytes[0] * (uint64_t)scale);
-    build_number(reply, field_mark, font.length < 2 ? 0 : font.bytes[1] * (uint64_t)scale);
+    build_number(reply, field_mark, (uint64_t)cell_wide);
+    build_number(reply, field_mark, (uint64_t)cell_high);
     mend();
 }
 
@@ -777,7 +897,7 @@ void do_settings(const struct request *request, struct builder *reply) {
     (void)request;
     (void)reply;
     take_colours();
-    font.length = 0;
+    font_sought = false;
     load_font();
     for (struct window *window = windows; window < windows + most_windows; window++) {
         if (window->number != 0) {

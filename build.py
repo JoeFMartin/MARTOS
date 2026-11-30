@@ -123,6 +123,16 @@ def font(source):
     )
 
 
+def outline_fonts():
+    """Returns the outline fonts that go in the FONTS file as they are, each with the
+    name of its record (spec section 12): the fixed-width font MONO and the font SANS,
+    which are in fonts/liberation with their licence; and any font put in fonts/private,
+    which is not part of the repository, under its file's name in capitals."""
+    fonts = ROOT / "fonts"
+    kept = [("MONO", fonts / "liberation" / "LiberationMono-Regular.ttf"), ("SANS", fonts / "liberation" / "LiberationSans-Regular.ttf")]
+    return kept + [(path.stem.upper(), path) for path in sorted((fonts / "private").glob("*.ttf"))]
+
+
 def system_record(file, name):
     """Returns a record of one of the system account's raw files, built from system/SYSTEM/."""
     converters = {"FONTS": font}
@@ -290,6 +300,8 @@ def fill_storage(image, modules):
                     test_line(">", path.stem.encode() + FIELD + system_record(source.name, path.stem))
                     for path in sorted(source.iterdir())
                 ]
+                if source.name == "FONTS":
+                    records += [test_line(">", name.encode() + FIELD + path.read_bytes()) for name, path in outline_fonts()]
                 add_file(source.name, ["RAW", "ALL"], records)
             else:
                 text = source.read_text().splitlines()

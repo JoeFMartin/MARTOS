@@ -316,7 +316,7 @@ keyboard back to the terminal. Windows are records of the display module's file
 WINDOWS: LIST WINDOWS shows an account its own, SET WINDOWS 2 WIDTH TO 600 changes one
 and DELETE WINDOWS 2 closes it. A program can send a picture once (IMAGE) and then draw
 it by name. SKETCH is a first graphical program: the pointer draws in its window. The
-font, the scale of its characters, the strip's height, where a new window appears and
+font and its size, the strip's height, where a new window appears and
 whose alerts are shown are parameters of the display module, and the keyboard layout
 is a parameter of the keyboard driver (the US layout is built in; others are records
 of KEYBOARDS, such as DVORAK). If the display module is left stopped, the text-only
@@ -333,6 +333,21 @@ the mixing. A window's picture takes memory by the window's size (in pieces that
 a power of two of pixels, kept for the next window when one closes, since the core does
 not take memory back), and one account's windows may take as much as the display's
 parameter PICTURES says, in megabytes.
+
+Text is drawn from outline fonts, at any size, with smooth edges. The font engine
+(`modules/font`) reads a TrueType font, a record of FONTS, and turns one character at one
+size into a small picture saying how much of each pixel the character covers, in
+whole-number arithmetic throughout: it follows the outline's lines and curves along
+eight lines through each row of pixels. The display asks it for a character once, keeps
+the picture, and mixes it in the text's colour. The display's parameter FONT names the
+font and SIZE its size in pixels: SET PARAMETERS DISPLAY.SIZE VALUE TO 20 changes every
+window at once. MONO, the fixed-width font of the terminal and the editor, and SANS are
+the Liberation fonts, in `fonts/liberation` with their licence; a font put in
+`fonts/private`, which is not part of the repository, is added under its file's name
+(HELVETICA, say). If the engine cannot be reached, or the font named is not an outline
+font, text is drawn from the font of ready-made pictures, PLAIN8, as before. Small text
+is a little soft, since the outlines are not fitted to the pixels; and letters are not
+moved closer in pairs.
 
 The system starts at the resolution the screen itself prefers: the firmware and the boot
 loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's

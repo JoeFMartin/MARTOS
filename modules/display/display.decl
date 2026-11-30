@@ -5,6 +5,7 @@ priority: interactive
 memory: 262144
 drives: DISPLAY
 uses: STORAGE READ
+uses: FONT METRICS GLYPH
 uses: CORE MEMORY
 parameter: BACKGROUND TEXT - - 0C0F14 live
 parameter: TEXT TEXT - - D8DEE9 live
@@ -12,7 +13,8 @@ parameter: HIGHLIGHT TEXT - - 5E81AC live
 parameter: ALERT TEXT - - BF616A live
 parameter: DIM TEXT - - 3B4252 live
 parameter: RESERVEDKEY TEXT - - ESCAPE live
-parameter: FONT TEXT - - PLAIN8 live
+parameter: FONT TEXT - - MONO live
+parameter: SIZE NUMBER 6 200 16 live
 parameter: SCALE NUMBER 1 8 2 live
 parameter: STRIP NUMBER 0 64 22 live
 parameter: PLACEMENT TEXT - - CASCADE live

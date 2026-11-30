@@ -2,3 +2,4 @@ build*/
 share/
 share.img
 __pycache__/
+fonts/private/
