@@ -1166,13 +1166,14 @@ static struct text dropped(struct text name, struct text module) {
     return said.length > 0 ? (struct text){bytes + 4, said.length - 4} : (struct text){};
 }
 
-// WRITE: installs each record sent, a module's name and then its built form, in the
-// file CODE. If the module is running, the manager then posts itself SWITCH, to bring
-// the new version in once this request is out of the way. The reply's line names any
-// word the module has a verb for that was already in use, and so was left as it was.
-// A write to the file POWER shuts the system down (spec section 8, "Shutting down"):
-// its one record, MACHINE, is given OFF or RESTART in field 1. The manager posts
-// itself POWER, for the same reason.
+// WRITE: installs each record sent, a module's built form, in the file CODE. The module
+// is the one the declaration inside the built form names, whatever identifier the
+// record came under: a built module brought in from outside comes under its file's
+// name there (spec section 11, "What is shared"). If the module is running, the manager then posts
+// itself SWITCH, to bring the new version in once this request is out of the way. The reply's line
+// names any word the module has a verb for that was already in use, and so was left as it was. A
+// write to the file POWER shuts the system down (spec section 8, "Shutting down"): its one record,
+// MACHINE, is given OFF or RESTART in field 1. The manager posts itself POWER, for the same reason.
 void do_write(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text record = {};
@@ -1202,9 +1203,13 @@ void do_write(const struct request *request, struct builder *reply) {
     taken_words.length = 0;
     while (why.length == 0 && set_next(&records, &record)) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-        struct text name = record_part(record, 0, 0, 0);
+        struct text name = record_part(set_find(record_raw(record), TEXT("name")), 1, 0, 0);
         struct text taken = {};
         uint64_t old_size = 0;
+        if (name.length == 0) {
+            why = TEXT("That is not the built form of a module.");
+            break;
+        }
         if (!system) {
             // An account's module goes in the account's own index, code and
             // parameters, which are made if they are not there; and its name must not

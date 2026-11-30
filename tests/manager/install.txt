@@ -2,8 +2,8 @@
 # the module's records from the declaration inside it, and keeps the code it replaces.
 = SYSTEM
 > WRITE^CODE
-> TOY^%09%00%00%00name^ELSE%09%00%00%00CODE^code
-< ERROR^That is not the built form of a module of that name.
+> TOY^%09%00%00%00CODE^code
+< ERROR^That is not the built form of a module.
 > WRITE^CODE
 > TOY^%08%00%00%00name^TOY%13%00%00%00job^Plays a little.%0C%00%00%00operation^GO%1A%00%00%00operation^STOP^FILE!^SHOWS%16%00%00%00uses^STORAGE^READ^SCAN%21%00%00%00parameter^SPEED^NUMBER^1^9^5^live%22%00%00%00parameter^COLOUR^TEXT^-^-^RED^load%10%00%00%00library^ABCD1234%09%00%00%00CODE^code
 < OK
@@ -116,3 +116,19 @@ restart storage
 > READ^VOCABULARY^WALK]SPIN
 < OK^1
 < WALK^VERB^PUP^WALK
+
+# The module installed is the one the built form names, whatever the record is called:
+# a built module from outside comes under the name its file has there.
+restart manager
+= SYSTEM
+> WRITE^CODE
+> BUILT/ANY.NAME^%09%00%00%00name^SPUN%09%00%00%00job^Spun.%10%00%00%00library^ABCD1234%09%00%00%00CODE^spun
+< OK
+restart storage
+= SYSTEM
+> READ^MODULES^SPUN]BUILT/ANY.NAME
+< OK^1
+< SPUN^Spun.^*
+> READ^CODE^SPUN]BUILT/ANY.NAME
+< OK^1
+< SPUN^*

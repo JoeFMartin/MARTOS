@@ -1,0 +1,59 @@
+# Writing to a storage device from outside. A record written to OUTSIDE becomes a text
+# file, a line for each field, in the folders its path names, which are made; a name
+# too long for a short one is kept as a long one.
+= HOME
+> WRITE^OUTSIDE
+> NOTE.TXT^one
+< ERROR^There is no storage device from outside.
+> DRIVE
+> BLOCKS.0^BLOCKS^^^^NVME
+< OK
+> WRITE^OUTSIDE
+> NEW/DEEPER/A LONG NAME.DECL^name: THING^job: Is written.
+> NEW/DEEPER/THING.C^// Nothing.
+> NOTE.TXT^one^two
+< OK
+> READ^OUTSIDE^NEW/]NOTE.TXT
+< OK^1]1
+< NEW/DEEPER/A LONG NAME.DECL^name: THING^job: Is written.
+< NEW/DEEPER/THING.C^// Nothing.
+< NOTE.TXT^one^two
+> READ^OUTSIDE.RAW^NOTE.TXT
+< OK^1
+< NOTE.TXT^one%0Atwo%0A
+
+# Written again, a file is replaced. A record of OUTSIDE.RAW is written as its bytes.
+> WRITE^OUTSIDE.RAW
+> NOTE.TXT^%00%01%02
+< OK
+> READ^OUTSIDE.RAW^NOTE.TXT
+< OK^1
+< NOTE.TXT^%00%01%02
+> READ^OUTSIDE^NOTE.TXT
+< OK^0
+
+# A file cannot take a folder's name, nor a folder a file's.
+> WRITE^OUTSIDE
+> EFI^x
+< ERROR^That is no name for a file, or a folder has it.
+> WRITE^OUTSIDE
+> CORE.ELF/X^x
+< ERROR^A file has the name of a folder the path needs.
+
+# Deleting a record removes the file. What was written is on the device: it is there
+# for a copy of the module started afresh.
+> DELETE^OUTSIDE^NOTE.TXT
+< OK
+restart
+= HOME
+> DRIVE
+> BLOCKS.0^BLOCKS^^^^NVME
+< OK
+> READ^OUTSIDE^NOTE.TXT]NEW/DEEPER/THING.C
+< OK^0]1
+< NEW/DEEPER/THING.C^// Nothing.
+> SCAN^OUTSIDE
+< OK^3
+< EFI/BOOT/LIMINE.CONF^*
+< NEW/DEEPER/A LONG NAME.DECL^name: THING^job: Is written.
+< NEW/DEEPER/THING.C^// Nothing.

@@ -1,7 +1,9 @@
 name: FAT
-job: Reads the files on a storage device from outside, and serves them as OUTSIDE and OUTSIDE.RAW.
+job: Reads and writes the files on a storage device from outside, as the files OUTSIDE and OUTSIDE.RAW.
 startup: yes
 drives: BLOCKS
 operation: DRIVE
 operation: READ
 operation: SCAN
+operation: WRITE
+operation: DELETE

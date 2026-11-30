@@ -265,10 +265,22 @@ brings a module in, builds it and installs it with its verbs, for every account.
 other account brings one in for itself: CREATE SOURCE gives it a file SOURCE of its own,
 which the word then means there, and COMPILE builds a module from the account's SOURCE
 if it has the module's source, with the runtime library from the system's, and installs
-it for that account alone. The stick must be there
-when the system starts, is only read, and must hold a FAT volume (FAT16 or FAT32, with
-long names; not exFAT); a file of more than 4 megabytes is not served. Only QEMU's
-stick has been tried, never a real one.
+it for that account alone.
+
+Modules go out the same way. A record written to OUTSIDE becomes a text file, in the
+folders its path names, and one written to OUTSIDE.RAW a file of its bytes; deleting a
+record removes the file. So COPY SOURCE CALC/CALC.DECL CALC/CALC.C TO OUTSIDE puts a
+module's source on the stick, and COPY CODE CLOCK TO OUTSIDE.RAW its built form, which
+another system installs with COPY OUTSIDE.RAW CLOCK TO CODE: the module installed is
+the one the built form names, whatever the file is called. QEMU's folder stick is read
+only; put the image of a stick at `share.img` beside `run.py` and that is the stick
+instead, and can be written.
+
+The stick must be there when the system starts, and must hold a FAT volume (FAT16 or
+FAT32, with long names; not exFAT); a file of more than 4 megabytes is not served, a
+file written has its name in capitals and the first date the format knows, and one
+storage device is driven at a time. Only QEMU's sticks have been tried, never a real
+one, and of the two formats only FAT16.
 
 `py test.py` holds the compiler to the modules' own tests: it has it build every module
 and runs each module's tests again on the result, and it has the compiler as built by
@@ -384,8 +396,8 @@ Not there yet: sending a request without waiting for the reply; devices coming a
 going while the system runs; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; removing a module; writing to a stick, plugging one
-in while the system runs (the rest of spec section 11). One fault is known and not yet
+a long chain's output as it comes; removing a module; plugging a stick in while the
+system runs (the rest of spec section 11). One fault is known and not yet
 found: once in many runs of the whole-system test the core has faulted while modules
 were being replaced (it now says how it got there).
 
