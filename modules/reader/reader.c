@@ -317,6 +317,36 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
 }
 
 static struct text sender; // the module that sent the sentence being read
+static struct text acting; // and the account it was sent for
+
+// Carries out a verb of the reader's own, such as EXPLAIN. A module cannot call itself
+// and wait for its own reply, so the operation is run here: on a copy of the request,
+// because it writes requests of its own where this one was written.
+static struct text own_verb(struct text operation) {
+    static uint8_t request_bytes[1 << 16];
+    static uint8_t reply_room[1 << 12];
+    struct builder own_reply = {.bytes = reply_room, .capacity = sizeof reply_room};
+    struct text whole = built(&ask);
+    struct text first = {};
+    if (whole.length > sizeof request_bytes) {
+        reply_error(&own_reply, TEXT("That is more than one request can hold."));
+        return built(&own_reply);
+    }
+    memcpy(request_bytes, whole.bytes, whole.length);
+    struct text rest = {request_bytes, whole.length};
+    set_next(&rest, &first);
+    const struct request own = {
+        .account = acting, .module = sender, .record = first, .records = rest};
+    for (uint64_t index = 0; index < module_operation_count; index++) {
+        if (text_same(module_operations[index].name, operation)) {
+            module_operations[index].run(&own, &own_reply);
+        }
+    }
+    if (own_reply.length == 0) {
+        build_record(&own_reply, TEXT("OK"));
+    }
+    return built(&own_reply);
+}
 
 // Reads one sentence, words first to end, into a request and sends it. incoming is
 // the records the sentence before passed on, and file the file it named. Returns
@@ -495,7 +525,9 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         for (struct text rest = incoming; set_next(&rest, status);) {
             build_record(&ask, *status);
         }
-        *answer = module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
+        *answer = text_same(record_part(verb->meaning, 2, 0, 0), module_name)
+                      ? own_verb(record_part(verb->meaning, 3, 0, 0))
+                      : module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
         struct text all = *answer;
         set_next(&all, status);
         if (ask.full || reply_failed(answer, &why)) {
@@ -533,6 +565,7 @@ void do_sentence(const struct request *request, struct builder *reply) {
     struct text answer = {};
     *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
     sender = request->module;
+    acting = request->account;
     // Each is copied first: the words found in it must outlast the requests sent below.
     for (uint64_t which = 0; which < 2; which++) {
         struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);

@@ -1,4 +1,5 @@
 MartinOS started
+type explain list
 type create notes
 type set dict.notes text field to 1
 type set notes 1 text to Hello

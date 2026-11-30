@@ -124,6 +124,8 @@ static struct text copy_for; // the account the module being started is a copy f
 static uint64_t copies_made;
 static struct text last_copy;  // the name of the copy made last
 static struct text copy_known; // the module the one being started is a new version of; else nothing
+static bool copy_held;         // the copy to make is held until it has been told its settings
+static bool settle_by_call;    // the settings are told by a call, which reaches a copy that is held
 static bool copy_standing;     // the copy to make is the standing one of a module its account owns
 static bool disk_ready;        // the system's files can be read: storage and its disk are running
 
@@ -141,8 +143,10 @@ static struct text start_module(struct text name, struct text module, struct tex
     struct text copy_of = {};
     bool standing = copy_standing;
     struct text known = copy_known;
+    bool held = copy_held;
     copy_for = (struct text){};
     copy_known = (struct text){};
+    copy_held = false;
     copy_standing = false;
     if (made_for.length > 0) {
         // A copy for one call is the module's name, # and a number; the one running
@@ -197,6 +201,7 @@ static struct text start_module(struct text name, struct text module, struct tex
                               ? TEXT("STAYS")
                               : (struct text){});
     build_field(&request, known);
+    build_field(&request, held ? TEXT("HELD") : (struct text){});
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -374,9 +379,12 @@ static void settle_as(struct text name, struct text to, bool tell) {
             }
         }
     }
-    if (tell) {
+    if (tell && settle_by_call) {
+        send(to, &settings, &all);
+    } else if (tell) {
         module_post(to, built(&settings));
     }
+    settle_by_call = false;
     // Two settings are the core's to act on: the module's priority level and the
     // most memory it may have (spec section 6).
     for (uint64_t index = 0; index < 2; index++) {
@@ -706,6 +714,8 @@ static void tick(bool on) {
 
 // Starts a module something has called: the system's, or one of the caller's
 // account's own, as a standing module or as a copy for the one call.
+static void hold(struct text name, bool on);
+
 static struct text start_wanted(struct text name, struct text for_account) {
     struct text module = {};
     struct text answer = {};
@@ -721,10 +731,15 @@ static struct text start_wanted(struct text name, struct text for_account) {
         copy_for = for_account;
         copy_standing = !declares(module, TEXT("lifetime"), TEXT("per-run"));
         bool begins = copy_standing && declares(module, TEXT("operation"), TEXT("BEGIN"));
+        // The copy is held until it has been told its settings: else the call it was
+        // made for, which is waiting, would reach it first and find the defaults.
+        copy_held = true;
         why = start_module(name, module, (struct text){}, &answer);
         if (why.length == 0) {
             settings_of = owned ? for_account : (struct text){};
+            settle_by_call = true;
             settle_as(name, last_copy, true);
+            hold(last_copy, false);
             if (begins) {
                 struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
                 build_record(&ask, TEXT("BEGIN"));

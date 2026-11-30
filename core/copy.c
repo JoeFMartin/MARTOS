@@ -42,6 +42,7 @@ struct copy {
     uint64_t space;
     uint64_t level;           // its priority: an index into levels
     struct name module;       // the name requests reach it by
+    struct name copy_of;      // the module it is a copy of, if it was made for callers of that
     struct name known;        // the name its requests are stamped with: its module's, also
                               // while it runs beside the version it is to replace
     struct name account;      // the account it runs for
@@ -378,14 +379,38 @@ static bool account_over(struct text account, uint64_t more) {
            pages > parameter_accountmemory * 1024 / page_size;
 }
 
+// Lines up at a copy the callers that wait for it: those waiting for a module of its
+// name; and, if it is a copy made for one call (spec section 6, "How long a module
+// runs"), the one caller that has waited longest for the module it is a copy of; or, if
+// it is the one copy of a module an account owns, whose name has an @, every caller of
+// that account that waits for the module.
+static void meet(struct copy *copy) {
+    struct text module = name_text(&copy->module);
+    struct text copy_of = name_text(&copy->copy_of);
+    bool owned = false;
+    for (uint64_t at = 0; at < module.length; at++) {
+        owned = owned || module.bytes[at] == '@';
+    }
+    for (struct copy *other = copies; copy_of.length > 0 && other < copies + most_copies; other++) {
+        const struct name *acting = other->serving != nullptr ? &other->acting : &other->account;
+        if (other->state == calling && text_same(name_text(&other->wanted), copy_of) &&
+            (!owned || text_same(name_text(acting), name_text(&copy->account)))) {
+            line_up(other, copy);
+            if (!owned) {
+                break;
+            }
+        }
+    }
+    release(copy);
+}
+
 // Starts a running copy of a module from its built code, with the device memory it is
-// granted, if any. The callers waiting for a module of its name line up at it; or, if
-// it is a copy made for one call (spec section 6, "How long a module runs"), the one
-// caller that has waited longest for the module it is a copy of. Returns why not, or
-// nothing.
+// granted, if any. The callers that wait for it line up at it (see meet), unless it is
+// started held: then they wait until the manager lets it go (HOLD), having first told
+// it its settings. Returns why not, or nothing.
 static struct text start(struct text module, struct text account, struct span image,
                          struct text device_memory, struct text level, struct text copy_of,
-                         uint64_t limit, bool stays, struct text known) {
+                         uint64_t limit, bool stays, struct text known, bool held) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -436,23 +461,11 @@ static struct text start(struct text module, struct text account, struct span im
     name_set(&copy->known, known.length > 0 ? known : module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
-    // A copy made for one call takes one caller; a module an account owns, whose name
-    // has an @, takes every caller of its account that waits for it.
-    bool owned = false;
-    for (uint64_t at = 0; at < module.length; at++) {
-        owned = owned || module.bytes[at] == '@';
+    name_set(&copy->copy_of, copy_of);
+    copy->held = held;
+    if (!held) {
+        meet(copy);
     }
-    for (struct copy *other = copies; copy_of.length > 0 && other < copies + most_copies; other++) {
-        const struct name *acting = other->serving != nullptr ? &other->acting : &other->account;
-        if (other->state == calling && text_same(name_text(&other->wanted), copy_of) &&
-            (!owned || text_same(name_text(acting), account))) {
-            line_up(other, copy);
-            if (!owned) {
-                break;
-            }
-        }
-    }
-    release(copy);
     return (struct text){};
 }
 
@@ -671,8 +684,10 @@ static void core_operation(struct copy *caller, struct span request) {
         // most memory it may have, in kilobytes, and field 7 STAYS if its memory is
         // never to be moved to disk, and field 8 the module it is a new version of, if
         // it is started beside the old one: what it asks for while it is made ready is
-        // asked in that module's name, which it will have (see SWAP). The record after
-        // it is raw: the built code. The reply holds the record AT (see build_at).
+        // asked in that module's name, which it will have (see SWAP). Field 9 is HELD
+        // if nothing but the manager's calls is to reach it until the manager lets it
+        // go (see HOLD). The record after it is raw: the built code. The reply holds
+        // the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -683,7 +698,8 @@ static void core_operation(struct copy *caller, struct span request) {
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0),
                           record_part(record, 5, 0, 0),
                           text_number(record_part(record, 6, 0, 0)) * 1024 / page_size,
-                          record_part(record, 7, 0, 0).length > 0, record_part(record, 8, 0, 0));
+                          record_part(record, 7, 0, 0).length > 0, record_part(record, 8, 0, 0),
+                          record_part(record, 9, 0, 0).length > 0);
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
@@ -758,7 +774,7 @@ static void core_operation(struct copy *caller, struct span request) {
         if (copy != nullptr) {
             copy->held = !text_same(record_part(record, 2, 0, 0), TEXT("OFF"));
             if (!copy->held) {
-                release(copy);
+                meet(copy);
                 if (copy->state == receiving) {
                     offer(copy);
                 }
@@ -905,7 +921,7 @@ static struct text manager_start(bool again) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
                         (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){}, (struct text){}, 0, true, (struct text){});
+                        (struct text){}, (struct text){}, 0, true, (struct text){}, false);
         }
     }
     if (why.length == 0) {
