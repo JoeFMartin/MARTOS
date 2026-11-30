@@ -104,9 +104,10 @@ static bool ask_send(struct file file, struct text *status, struct text *answer)
     return true;
 }
 
-// Loads the dictionary of a file: its own account's first, then the system's. Every
-// dictionary shares one dictionary, the system's DICT.DICT.
-static void names_load(struct file file) {
+// Returns the dictionary of a file, read into room the caller owns: its own account's
+// if that has one, else the system's. Every dictionary shares one dictionary, the
+// system's DICT.DICT.
+static struct text dictionary_of(struct file file, uint8_t *bytes, uint64_t room) {
     static uint8_t name_bytes[80];
     struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
     struct text record = {};
@@ -119,27 +120,59 @@ static void names_load(struct file file) {
     struct text set = built(&name);
     set_next(&set, &record);
     struct file dictionary = {record, file.owner, storage};
-    names = (struct text){};
-    for (int layer = is_dictionary ? 1 : 0; layer < 2 && names.length == 0; layer++) {
+    struct text found = {};
+    for (int layer = is_dictionary ? 1 : 0; layer < 2 && found.length == 0; layer++) {
         dictionary.owner = layer == 0 ? file.owner : system_account;
         ask_begin(TEXT("SCAN"), dictionary);
-        if (ask_send(dictionary, &status, &answer) && answer.length <= sizeof names_bytes) {
-            memcpy(names_bytes, answer.bytes, answer.length);
-            names = (struct text){names_bytes, answer.length};
+        if (ask_send(dictionary, &status, &answer) && answer.length <= room) {
+            memcpy(bytes, answer.bytes, answer.length);
+            found = (struct text){bytes, answer.length};
         }
     }
+    return found;
 }
 
 // What a name stands for: its field in a record, whether it is a number, and whether
-// that number is a time.
+// that number is a time. A derived name stands for no field: it is worked out from
+// other data each time it is wanted, as its text in the dictionary says (see derive).
 struct meaning {
     uint64_t field;
+    struct text derived;
     bool number;
     bool time;
     bool indexed; // the storage engine keeps an index of the field
     struct text heading;
     uint64_t width;
 };
+
+// Says whether a derived name's text is a lookup, of the form "NAME IN FILE FOR NAME",
+// and if so returns its three names.
+static bool lookup_parts(struct text derived, struct text parts[3]) {
+    struct text words[5];
+    uint64_t count = 0;
+    for (uint64_t start = 0, at = 0; at <= derived.length; at++) {
+        if (at < derived.length && derived.bytes[at] != ' ') {
+            continue;
+        }
+        if (at > start && count == 5) {
+            return false;
+        }
+        if (at > start) {
+            words[count++] = (struct text){derived.bytes + start, at - start};
+        }
+        start = at + 1;
+    }
+    uint8_t in[8];
+    uint8_t for_[8];
+    if (count != 5 || !text_same(text_capitals(words[1], in, sizeof in), TEXT("IN")) ||
+        !text_same(text_capitals(words[3], for_, sizeof for_), TEXT("FOR"))) {
+        return false;
+    }
+    parts[0] = words[0];
+    parts[1] = words[2];
+    parts[2] = words[4];
+    return true;
+}
 
 static bool meaning_of(struct text name, struct meaning *meaning) {
     struct text record = set_find(names, name);
@@ -155,8 +188,146 @@ static bool meaning_of(struct text name, struct meaning *meaning) {
                   text_same(record_part(record, 2, 0, 0), TEXT("TIME")),
         .heading = heading.length > 0 ? heading : name,
         .width = text_number(record_part(record, 4, 0, 0)),
+        .derived = record_part(record, 9, 0, 0),
     };
+    // A calculation gives a number, unless the dictionary says how else to read it.
+    struct text parts[3];
+    meaning->number = meaning->number ||
+                      (meaning->derived.length > 0 && record_part(record, 2, 0, 0).length == 0 &&
+                       !lookup_parts(meaning->derived, parts));
     return true;
+}
+
+// The file a request is about, and the records it has to choose from: what a derived
+// name is worked out for.
+static struct file in_hand;
+static struct text candidates;
+
+// What a lookup has brought from another file, for one derived name of the file in
+// hand: the records there that the records here point to, read in one request, and
+// the field of them that is wanted.
+static struct {
+    const uint8_t *name; // the derived name's text in the dictionary, which is its own
+    struct text records;
+    uint64_t field;
+} looked[8];
+static uint64_t looked_count;
+static uint8_t looked_bytes[4 << 20];
+static struct builder looked_pool = {.bytes = looked_bytes, .capacity = sizeof looked_bytes};
+
+static struct text value_of(struct text record, const struct meaning *meaning);
+
+// Looks a record's value of a derived name up in another file: there, the record
+// whose identifier is this record's value of the name parts[2], and of that record
+// what the other file's dictionary calls parts[0]. The first time, every record the
+// candidates point to is read at once (spec section 4: few messages, each doing much).
+static struct text looked_up(struct text record, const struct meaning *meaning,
+                             struct text parts[3]) {
+    static uint8_t other_names[1 << 16];
+    uint8_t bytes[3][64];
+    struct meaning key;
+    struct text status = {};
+    struct text answer = {};
+    uint64_t entry = 0;
+    while (entry < looked_count && looked[entry].name != meaning->derived.bytes) {
+        entry++;
+    }
+    if (!meaning_of(text_capitals(parts[2], bytes[2], sizeof bytes[2]), &key) || entry == 8) {
+        return (struct text){};
+    }
+    if (entry == looked_count) {
+        struct file other = {text_capitals(parts[1], bytes[1], sizeof bytes[1]), in_hand.owner,
+                             storage};
+        struct text wanted = set_find(dictionary_of(other, other_names, sizeof other_names),
+                                      text_capitals(parts[0], bytes[0], sizeof bytes[0]));
+        struct text last = {};
+        struct text one = {};
+        uint64_t start = looked_pool.length;
+        looked[looked_count++] = (typeof(looked[0])){.name = meaning->derived.bytes};
+        if (wanted.length == 0 || record_part(wanted, 9, 0, 0).length > 0) {
+            return (struct text){}; // the other file has no such name, or works it out
+        }
+        ask_begin(TEXT("READ"), other);
+        build_field(&ask, (struct text){});
+        for (struct text rest = candidates; set_next(&rest, &one);) {
+            struct text points_to = record_part(value_of(one, &key), 0, 1, 0);
+            if (points_to.length > 0 && !text_same(points_to, last)) {
+                build_part(&ask, last.length > 0 ? value_mark : 0, points_to);
+                last = points_to;
+            }
+        }
+        if (last.length > 0 && ask_send(other, &status, &answer)) {
+            while (set_next(&answer, &one)) {
+                build_record(&looked_pool, one);
+            }
+        }
+        looked[entry].field = text_number(record_part(wanted, 1, 0, 0));
+        looked[entry].records =
+            (struct text){looked_pool.bytes + start, looked_pool.length - start};
+    }
+    struct text found =
+        set_find(looked[entry].records, record_part(value_of(record, &key), 0, 1, 0));
+    return found.length == 0 ? found : record_part(found, looked[entry].field, 0, 0);
+}
+
+// The record a calculation is being worked out for, and whether a name in it was not
+// one the dictionary has.
+static struct text deriving;
+static bool deriving_bad;
+
+// The amount a name stands for in that record: of several values, the first.
+static int64_t amount_named(struct text name) {
+    uint8_t bytes[64];
+    struct meaning meaning;
+    if (!meaning_of(text_capitals(name, bytes, sizeof bytes), &meaning)) {
+        deriving_bad = true;
+        return 0;
+    }
+    return text_amount(record_part(value_of(deriving, &meaning), 0, 1, 0));
+}
+
+// Works out a record's value of a derived name (spec section 2, "Dictionary"). The
+// name's text in the dictionary is a lookup, "NAME IN CUSTOMERS FOR CUSTOMER": what
+// the file CUSTOMERS calls NAME, of the record there that this record's CUSTOMER
+// names. Or it is a calculation, "PRICE * QUANTITY": a sum over this record's values
+// of other names, which may be derived themselves. Nothing of it is kept. A value that
+// cannot be worked out is empty.
+static struct text derive(struct text record, const struct meaning *meaning) {
+    static uint8_t worked[8][40]; // the last few, for those who hold more than one at a time
+    static uint64_t turn;
+    static uint64_t depth;
+    struct text parts[3];
+    struct text result = {};
+    if (depth >= 6) {
+        return result; // names worked out from each other without end
+    }
+    depth++;
+    if (lookup_parts(meaning->derived, parts)) {
+        result = looked_up(record, meaning, parts);
+    } else {
+        struct text outer = deriving;
+        bool outer_bad = deriving_bad;
+        bool wrong = false;
+        deriving = record;
+        deriving_bad = false;
+        int64_t amount = text_sum(meaning->derived, amount_named, &wrong);
+        if (!wrong && !deriving_bad) {
+            struct builder shown = {.bytes = worked[turn++ % 8], .capacity = sizeof worked[0]};
+            build_record(&shown, (struct text){});
+            build_amount(&shown, 0, amount);
+            result = (struct text){shown.bytes + 4, shown.length - 4};
+        }
+        deriving = outer;
+        deriving_bad = outer_bad;
+    }
+    depth--;
+    return result;
+}
+
+// A record's value of a name: the field the name stands for, or what it is derived as.
+static struct text value_of(struct text record, const struct meaning *meaning) {
+    return meaning->derived.length > 0 ? derive(record, meaning)
+                                       : record_part(record, meaning->field, 0, 0);
 }
 
 // A time is kept as the seconds since the start of 1970, and shown as a date and a
@@ -234,7 +405,7 @@ static bool selected(struct text record, struct text selection, bool *bad) {
             *bad = true;
             return false;
         }
-        struct text field = record_part(record, meaning.field, 0, 0);
+        struct text field = value_of(record, &meaning);
         bool met = false;
         for (uint64_t value = 1; !met; value++) {
             struct text part = record_part(field, 0, value, 0);
@@ -276,9 +447,8 @@ static bool sort(struct text order) {
                 int64_t difference = 0;
                 for (uint64_t key = 0;
                      key < key_count && difference == 0 && left < middle && right < end; key++) {
-                    difference = compare(record_part(chosen[left], keys[key].field, 0, 0),
-                                         record_part(chosen[right], keys[key].field, 0, 0),
-                                         keys[key].number);
+                    difference = compare(value_of(chosen[left], &keys[key]),
+                                         value_of(chosen[right], &keys[key]), keys[key].number);
                 }
                 spare[to] = left < middle && (right >= end || difference <= 0) ? chosen[left++]
                                                                                : chosen[right++];
@@ -308,7 +478,7 @@ static bool from_index(struct file file, struct text selection, struct text *ide
         struct meaning meaning;
         if (!text_same(record_part(selection, 0, index, 3), TEXT("EQ")) ||
             !meaning_of(record_part(selection, 0, index, 2), &meaning) || !meaning.indexed ||
-            meaning.number || !text_same(file.server, storage)) {
+            meaning.number || meaning.derived.length > 0 || !text_same(file.server, storage)) {
             continue;
         }
         build_record(&name, TEXT("INDEX."));
@@ -346,7 +516,10 @@ static bool choose(const struct request *request, struct file file) {
     memcpy(change_bytes, joining ? earlier.bytes : (const uint8_t *)"NEW",
            joining ? earlier.length : 3);
     joined.length = joining ? earlier.length : 3;
-    names_load(file);
+    names = dictionary_of(file, names_bytes, sizeof names_bytes);
+    in_hand = file;
+    looked_count = 0;
+    looked_pool.length = 0;
     work.length = 0;
     work.full = false;
     bool given = text_same(record_part(stream, 0, 5, 0), TEXT("GIVEN"));
@@ -394,6 +567,7 @@ static bool choose(const struct request *request, struct file file) {
         records = built(&work);
     }
     chosen_count = 0;
+    candidates = records;
     while (set_next(&records, &record)) {
         if (selected(record, selection, &bad) && chosen_count < most_chosen) {
             chosen[chosen_count++] = record;
@@ -496,7 +670,8 @@ static bool create(struct text name, struct text kind) {
 void do_names(const struct request *request, struct builder *reply) {
     struct text wanted = record_part(request->record, 2, 0, 0);
     struct text entry = {};
-    names_load(file_from(record_part(request->record, 1, 0, 0)));
+    names = dictionary_of(file_from(record_part(request->record, 1, 0, 0)), names_bytes,
+                          sizeof names_bytes);
     reply_begin(reply);
     for (struct text rest = names; set_next(&rest, &entry);) {
         if (text_number(record_part(entry, 1, 0, 0)) == 0 &&
@@ -525,7 +700,7 @@ static uint64_t values_in(struct text field) {
 // What a column of a table shows of a row: one value of the field its name stands
 // for, as it is shown.
 static struct text cell_of(struct text row, const struct meaning *column, uint64_t value) {
-    struct text cell = record_part(record_part(row, column->field, 0, 0), 0, value, 0);
+    struct text cell = record_part(value_of(row, column), 0, value, 0);
     return column->time && cell.length > 0 ? time_shown(cell) : cell;
 }
 
@@ -540,7 +715,7 @@ static void fit(struct meaning *columns, uint64_t column_count, const struct tex
         struct meaning *meaning = &columns[column];
         bool given = meaning->width != 0;
         for (uint64_t row = 0; !given && row < row_count; row++) {
-            uint64_t values = values_in(record_part(rows[row], meaning->field, 0, 0));
+            uint64_t values = values_in(value_of(rows[row], meaning));
             for (uint64_t value = 1; value <= values; value++) {
                 uint64_t length = cell_of(rows[row], meaning, value).length;
                 meaning->width = length > meaning->width ? length : meaning->width;
@@ -574,7 +749,7 @@ static void lines(struct builder *reply, const struct meaning *columns, uint64_t
     for (uint64_t row = headings ? 0 : 1; row <= row_count; row++) {
         uint64_t deep = 1;
         for (uint64_t column = 0; row > 0 && column < column_count; column++) {
-            uint64_t values = values_in(record_part(rows[row - 1], columns[column].field, 0, 0));
+            uint64_t values = values_in(value_of(rows[row - 1], &columns[column]));
             deep = values > deep ? values : deep;
         }
         for (uint64_t value = 1; value <= deep; value++) {
@@ -635,13 +810,22 @@ void do_list(const struct request *request, struct builder *reply) {
             // order of their fields, for as far as the fields have names.
             struct text rest = names;
             while (set_next(&rest, &entry) && name.length == 0) {
-                if (text_number(record_part(entry, 1, 0, 0)) == column_count) {
+                if (text_number(record_part(entry, 1, 0, 0)) == column_count &&
+                    record_part(entry, 9, 0, 0).length == 0) {
                     name = record_part(entry, 0, 0, 0);
                 }
             }
             if (name.length == 0 && column_count == 0) {
                 columns[column_count++] = (struct meaning){.heading = TEXT("ID")};
                 continue;
+            }
+        }
+        if (name.length == 0 && wanted.length == 0) {
+            // And after them the derived names, as the dictionary has them.
+            for (struct text rest = names; set_next(&rest, &entry) && column_count < 32;) {
+                if (record_part(entry, 9, 0, 0).length > 0) {
+                    meaning_of(record_part(entry, 0, 0, 0), &columns[column_count++]);
+                }
             }
         }
         if (name.length == 0) {
@@ -707,6 +891,21 @@ void do_read(const struct request *request, struct builder *reply) {
             bool holds = record_part(record, field, 0, 0).length > 0;
             wide = holds && labels[field].length > wide ? labels[field].length : wide;
         }
+        // And what the dictionary's derived names come to for it, after its fields.
+        struct text derived_names[16];
+        struct meaning derived[16];
+        uint64_t derived_count = 0;
+        struct text entry = {};
+        for (struct text rest = names; set_next(&rest, &entry) && derived_count < 16;) {
+            if (record_part(entry, 9, 0, 0).length > 0 &&
+                meaning_of(record_part(entry, 0, 0, 0), &derived[derived_count])) {
+                derived_names[derived_count] = record_part(entry, 0, 0, 0);
+                wide = derived_names[derived_count].length > wide
+                           ? derived_names[derived_count].length
+                           : wide;
+                derived_count++;
+            }
+        }
         if (index > 0) {
             build_record(reply, (struct text){});
         }
@@ -714,12 +913,14 @@ void do_read(const struct request *request, struct builder *reply) {
         build_text(reply, TEXT(" "));
         build_text(reply, record_part(record, 0, 0, 0));
         build_field(reply, TEXT("HEADING"));
-        for (uint64_t field = 1; field < fields; field++) {
-            struct text held = record_part(record, field, 0, 0);
+        for (uint64_t line = 1; line < fields + derived_count; line++) {
+            struct text label = line < fields ? labels[line] : derived_names[line - fields];
+            struct text held = line < fields ? record_part(record, line, 0, 0)
+                                             : value_of(record, &derived[line - fields]);
             for (uint64_t value = 1; held.length > 0 && value <= values_in(held); value++) {
                 struct text part = record_part(held, 0, value, 0);
-                build_record(reply, value == 1 ? labels[field] : (struct text){});
-                for (uint64_t pad = value == 1 ? labels[field].length : 0; pad < wide + 2; pad++) {
+                build_record(reply, value == 1 ? label : (struct text){});
+                for (uint64_t pad = value == 1 ? label.length : 0; pad < wide + 2; pad++) {
                     build_text(reply, TEXT(" "));
                 }
                 for (uint64_t at = 0; at < part.length; at++) {
@@ -823,8 +1024,8 @@ static void tally(const struct request *request, struct builder *reply, struct t
     for (uint64_t record = 0; record <= chosen_count; record++) {
         bool ends = record == chosen_count;
         for (uint64_t key = 0; record > 0 && !ends && key < keys; key++) {
-            ends = !text_same(record_part(chosen[record], columns[key].field, 0, 0),
-                              record_part(chosen[record - 1], columns[key].field, 0, 0));
+            ends = !text_same(value_of(chosen[record], &columns[key]),
+                              value_of(chosen[record - 1], &columns[key]));
         }
         // A group has ended: its row is written; and after the last group, the row
         // for them all.
@@ -833,8 +1034,7 @@ static void tally(const struct request *request, struct builder *reply, struct t
             uint64_t start = rows.length;
             build_record(&rows, (struct text){});
             for (uint64_t key = 0; key < keys; key++) {
-                build_field(&rows, all == 0
-                                       ? record_part(chosen[record - 1], columns[key].field, 0, 0)
+                build_field(&rows, all == 0   ? value_of(chosen[record - 1], &columns[key])
                                    : key == 0 ? TEXT("Total")
                                               : (struct text){});
             }
@@ -847,9 +1047,8 @@ static void tally(const struct request *request, struct builder *reply, struct t
         }
         for (uint64_t tallied = 0; record < chosen_count && tallied <= sums; tallied++) {
             int64_t found = tallied == 0 ? 1 : 0;
-            struct text field = tallied == 0
-                                    ? (struct text){}
-                                    : record_part(chosen[record], summed[tallied - 1].field, 0, 0);
+            struct text field =
+                tallied == 0 ? (struct text){} : value_of(chosen[record], &summed[tallied - 1]);
             for (uint64_t value = 1; record_part(field, 0, value, 0).length > 0; value++) {
                 found += text_amount(record_part(field, 0, value, 0));
             }
@@ -861,6 +1060,7 @@ static void tally(const struct request *request, struct builder *reply, struct t
     // then what was counted or totalled.
     for (uint64_t key = 0; key < keys; key++) {
         columns[key].field = key + 1;
+        columns[key].derived = (struct text){};
     }
     for (uint64_t tallied = first; tallied <= sums; tallied++) {
         columns[keys + tallied - first] = (struct meaning){
@@ -922,7 +1122,7 @@ void do_sum(const struct request *request, struct builder *reply) {
             return;
         }
         for (uint64_t record = 0; record < chosen_count; record++) {
-            struct text field = record_part(chosen[record], meaning.field, 0, 0);
+            struct text field = value_of(chosen[record], &meaning);
             for (uint64_t value = 1; record_part(field, 0, value, 0).length > 0; value++) {
                 total += text_amount(record_part(field, 0, value, 0));
             }
@@ -982,9 +1182,15 @@ void do_set(const struct request *request, struct builder *reply) {
     }
     for (uint64_t index = 1; record_part(names_wanted, 0, index, 0).length > 0; index++) {
         struct meaning meaning;
-        if (!meaning_of(record_part(names_wanted, 0, index, 0), &meaning) || meaning.field == 0) {
+        if (!meaning_of(record_part(names_wanted, 0, index, 0), &meaning)) {
+            reply_error(reply, why);
+            return;
+        }
+        if (meaning.derived.length > 0 || meaning.field == 0) {
             reply_error(reply,
-                        meaning.field == 0 ? TEXT("A record's identifier cannot be set.") : why);
+                        meaning.derived.length > 0
+                            ? TEXT("That name is worked out from other data: it cannot be set.")
+                            : TEXT("A record's identifier cannot be set."));
             return;
         }
     }

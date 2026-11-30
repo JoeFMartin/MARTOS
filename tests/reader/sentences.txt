@@ -352,6 +352,7 @@ restart reader
 < *
 < *
 < *
+< *
 < Verbs:  *COUNT  *HELP  *LIST  *
 < Stored sentences:  CLOCK  DARK  *
 < Topics:  ACCOUNTS  BACKUP  *START  *
@@ -367,3 +368,69 @@ restart reader
 > COMPLETE^zz
 < OK
 < WORDS^
+
+# A derived name is worked out each time it is wanted, and nothing of it is kept. One
+# is a calculation over the record's other names; it can be listed, compared, put in
+# order and totalled like a name that stands for a field.
+> SENTENCE^LIST ORDERS BY QUANTITY QUANTITY CUSTOMER
+< OK^
+< QUANTITY  CUSTOMER^HEADING
+<       16  C204
+<      120  C117
+<      250  C117
+> SENTENCE^SET DICT.ORDERS DOUBLE DERIVED TO "quantity * 2 + 0.5"
+< OK^1 record set
+> SENTENCE^LIST ORDERS WITH DOUBLE > 100 BY DOUBLE QUANTITY DOUBLE
+< OK^
+< QUANTITY  DOUBLE^HEADING
+<      120   240.5
+<      250   500.5
+> SENTENCE^SUM ORDERS DOUBLE
+< OK^773.5
+# Another is a lookup: what another file calls a name, of the record there that this
+# record's value of a name of its own points to.
+> SENTENCE^CREATE CUSTOMERS
+< OK^1 file created
+# A field may be called what the dictionary calls one of its own, in quotes.
+> SENTENCE^SET DICT.CUSTOMERS "NAME" FIELD TO 1
+< OK^1 record set
+> SENTENCE^SET CUSTOMERS C204 NAME TO Acme
+< OK^1 record set
+> SENTENCE^SET CUSTOMERS C117 NAME TO "Bolt and Co"
+< OK^1 record set
+> SENTENCE^SET DICT.ORDERS WHO DERIVED TO "NAME IN CUSTOMERS FOR CUSTOMER"
+< OK^1 record set
+> SENTENCE^LIST ORDERS BY WHO BY QUANTITY WHO QUANTITY
+< OK^
+< WHO          QUANTITY^HEADING
+< Acme               16
+< Bolt and Co       120
+< Bolt and Co       250
+> SENTENCE^SUM ORDERS QUANTITY BY WHO
+< OK^
+< WHO          QUANTITY^HEADING
+< Acme               16
+< Bolt and Co       370
+< Total             386
+> SENTENCE^COUNT ORDERS WITH WHO STARTS bolt
+< OK^2 records
+> SENTENCE^LIST ORDERS 1001
+< OK^
+< ID    CUSTOMER  DATE        DOUBLE  WHO^HEADING
+< 1001  C204      2024-03-05    32.5  Acme
+> SENTENCE^READ ORDERS 1001
+< OK^
+< ORDERS 1001^HEADING
+< CUSTOMER  C204
+< DATE      2024-03-05
+< QUANTITY  16
+< DOUBLE    32.5
+< WHO       Acme
+> SENTENCE^SET ORDERS 1001 WHO TO Nobody
+< ERROR^That name is worked out from other data: it cannot be set.
+> SENTENCE^SET DICT.ORDERS WRONG DERIVED TO "quantity * nosuch"
+< OK^1 record set
+> SENTENCE^LIST ORDERS 1001 WRONG QUANTITY
+< OK^
+< WRONG  QUANTITY^HEADING
+<              16

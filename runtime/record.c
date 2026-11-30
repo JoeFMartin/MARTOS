@@ -106,6 +106,94 @@ int64_t text_amount(struct text text) {
     return negative ? -value : value;
 }
 
+// A sum being worked out: its text, how far it has been read, whether something in it
+// made no sense, and what gives a name's amount.
+struct sum {
+    struct text text;
+    uint64_t at;
+    bool wrong;
+    int64_t (*named)(struct text name);
+};
+
+static int64_t sum_worked(struct sum *sum, bool products);
+
+// The next byte that is part of the sum, or 0 past its end.
+static uint8_t sum_next(struct sum *sum) {
+    while (sum->at < sum->text.length &&
+           (sum->text.bytes[sum->at] == ' ' || sum->text.bytes[sum->at] == value_mark)) {
+        sum->at++;
+    }
+    return sum->at < sum->text.length ? sum->text.bytes[sum->at] : 0;
+}
+
+// A number, a name, a sum in brackets, or any of them with a minus before it.
+static int64_t sum_value(struct sum *sum) {
+    uint8_t byte = sum_next(sum);
+    uint64_t from = sum->at++;
+    if (byte == '-') {
+        return -sum_value(sum);
+    }
+    if (byte == '(') {
+        int64_t inside = sum_worked(sum, false);
+        sum->wrong |= sum_next(sum) != ')';
+        sum->at++;
+        return inside;
+    }
+    bool name = sum->named != nullptr && ((byte | 0x20) >= 'a' && (byte | 0x20) <= 'z');
+    for (sum->at = from; sum->at < sum->text.length; sum->at++) {
+        uint8_t here = sum->text.bytes[sum->at];
+        bool digit = here >= '0' && here <= '9';
+        bool letter = ((here | 0x20) >= 'a' && (here | 0x20) <= 'z') || here == '_';
+        if (!(digit || (name ? letter : here == '.'))) {
+            break;
+        }
+    }
+    struct text piece = {sum->text.bytes + from, sum->at - from};
+    sum->wrong |= sum->at == from;
+    return name ? sum->named(piece) : text_amount(piece);
+}
+
+// Values multiplied and divided, if products; otherwise those products added and
+// taken away.
+static int64_t sum_worked(struct sum *sum, bool products) {
+    int64_t left = products ? sum_value(sum) : sum_worked(sum, true);
+    for (;;) {
+        uint8_t sign = sum_next(sum);
+        if (products ? sign != '*' && sign != '/' : sign != '+' && sign != '-') {
+            return left;
+        }
+        sum->at++;
+        int64_t right = products ? sum_value(sum) : sum_worked(sum, true);
+        if (sign == '+') {
+            left += right;
+        } else if (sign == '-') {
+            left -= right;
+        } else if (sign == '*') {
+            left = left * right / amount_unit;
+        } else if (right != 0) {
+            left = left * amount_unit / right;
+        } else {
+            sum->wrong = true;
+        }
+    }
+}
+
+int64_t text_sum(struct text text, int64_t (*named)(struct text name), bool *wrong) {
+    struct sum sum = {.text = text, .named = named};
+    int64_t answer = sum_worked(&sum, false);
+    *wrong = sum.wrong || sum_next(&sum) != 0;
+    return answer;
+}
+
+struct text text_capitals(struct text typed, uint8_t *to, uint64_t room) {
+    uint64_t length = typed.length < room ? typed.length : room;
+    for (uint64_t at = 0; at < length; at++) {
+        to[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
+                                                                  : typed.bytes[at];
+    }
+    return (struct text){to, length};
+}
+
 struct text record_raw(struct text record) {
     uint64_t start = piece(record, field_mark, 0).length + 1;
     return start > record.length ? (struct text){}

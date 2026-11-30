@@ -16,3 +16,8 @@ MOST^7^TEXT^Most^8
 # YES to have the storage engine keep an index of the field, so that records are found
 # by its value without reading the whole file.
 INDEX^8^TEXT^Index^5
+# A derived name stands for no field. Its text here says how it is worked out, each
+# time it is wanted: a calculation over other names of the file, PRICE * QUANTITY; or a
+# lookup in another file, NAME IN CUSTOMERS FOR CUSTOMER: what CUSTOMERS calls NAME, of
+# the record there that this record's CUSTOMER names.
+DERIVED^9^TEXT^Derived^24

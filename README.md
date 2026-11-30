@@ -404,6 +404,27 @@ Up and Down bring back the earlier sentences that begin as the line does. The co
 display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
 changing a parameter changes the look at once.
 
+The query module's verbs do more than list. READ NOTES 1 shows a record as it is: a line
+for each field that holds anything, under its name, and a line for each further value;
+in a table a field's several values stand one under another. A condition may ask for
+part of a text, whatever its capitals: LIST NOTES WITH TEXT CONTAINS milk, and STARTS
+and ENDS likewise (they are connectives, as = and > are). SUM ORDERS QUANTITY BY
+CUSTOMER shows a total for each group of records alike in the names after BY, and one
+for them all; COUNT ORDERS BY CUSTOMER counts each group.
+
+A name in a dictionary may be derived (spec section 2, "Dictionary"): it stands for no
+field, and its record's DERIVED says how it is worked out each time it is wanted. SET
+DICT.ORDERS TOTAL DERIVED TO "PRICE * QUANTITY" makes TOTAL a calculation over the
+record's other names, worked out by the runtime library's `text_sum`, which is also
+the whole of the calculator. SET DICT.ORDERS WHO DERIVED TO "TITLE IN CUSTOMERS FOR
+CUSTOMER" makes WHO a lookup: what the file CUSTOMERS calls TITLE, of the record there
+that the order's CUSTOMER names; the records looked up are read in one request the
+first time one is wanted, however many records point to them. A derived name is
+listed, compared, put in order, totalled and grouped by like any other, and cannot be
+set. A lookup of a name that is itself derived in the other file is not followed. A
+word in quotes is never taken for a name, so a field may be called what the dictionary
+calls one of its own: SET DICT.CUSTOMERS "NAME" FIELD TO 1.
+
 A table is made to fit. The terminal tells the shared reader how many characters across
 it has room for, the reader passes that on to the verb (the clause `clause_across` of a
 standard request), and the query module narrows a table wider than that, its widest

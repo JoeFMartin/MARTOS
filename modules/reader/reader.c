@@ -433,7 +433,8 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             return false;
         } else if (word->quoted && accepts(TEXT("TEXT"), false)) {
             add_value(&clauses[clause_text], word->typed);
-        } else if (set_find(names, word->capitals).length > 0) {
+        } else if (!word->quoted && set_find(names, word->capitals).length > 0) {
+            // A word in quotes is never a name: so a record may be called what a name is.
             add_value(&clauses[clause_names], word->capitals);
         } else {
             add_value(&clauses[clause_records], of_words ? word->capitals : word->typed);
@@ -768,16 +769,6 @@ static void gather(struct text file, struct text begins, struct text kind, uint6
     }
 }
 
-// Copies text in capitals, as words are kept.
-static struct text capitals_of(struct text typed, uint8_t *to, uint64_t room) {
-    uint64_t length = typed.length < room ? typed.length : room;
-    for (uint64_t at = 0; at < length; at++) {
-        to[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
-                                                                  : typed.bytes[at];
-    }
-    return (struct text){to, length};
-}
-
 // COMPLETE: the words that begin as field 1 does, for the terminal to finish a word
 // being typed. The reply's record WORDS holds them as values, 32 at most: the words of
 // the account's own vocabulary, then the system's.
@@ -785,7 +776,7 @@ void do_complete(const struct request *request, struct builder *reply) {
     static uint8_t found_room[4096];
     struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
     uint8_t bytes[64];
-    struct text begins = capitals_of(record_part(request->record, 1, 0, 0), bytes, sizeof bytes);
+    struct text begins = text_capitals(record_part(request->record, 1, 0, 0), bytes, sizeof bytes);
     if (begins.length > 0) {
         gather(TEXT("VOCABULARY"), begins, (struct text){}, 32, &found);
     }
@@ -817,7 +808,8 @@ void do_help(const struct request *request, struct builder *reply) {
     uint8_t bytes[64];
     struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
     struct text asked = record_part(request->record, clause_records, 1, 0);
-    struct text topic = asked.length > 0 ? capitals_of(asked, bytes, sizeof bytes) : TEXT("START");
+    struct text topic =
+        asked.length > 0 ? text_capitals(asked, bytes, sizeof bytes) : TEXT("START");
     struct text record = {};
     add_value(&name, topic);
     for (int layer = 0; layer < 2 && record.length == 0; layer++) {

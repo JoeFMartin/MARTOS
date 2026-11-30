@@ -56,6 +56,15 @@ uint64_t text_number(struct text text);
 constexpr int64_t amount_unit = 10000;
 int64_t text_amount(struct text text);
 
+// Works out a sum: numbers joined by + - * and /, with brackets; multiplying and
+// dividing come before adding and taking away. Its pieces may have spaces or value
+// marks between them. A word in it is a name, whose amount named gives; with no named,
+// a word makes no sense. wrong is set if the sum makes no sense, or divides by nothing.
+int64_t text_sum(struct text sum, int64_t (*named)(struct text name), bool *wrong);
+
+// Copies text in capitals, as words are kept, into room the caller owns.
+struct text text_capitals(struct text typed, uint8_t *to, uint64_t room);
+
 // Returns everything after a raw record's identifier.
 struct text record_raw(struct text record);
 
