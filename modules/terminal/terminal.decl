@@ -3,7 +3,7 @@ job: Takes what the user types at the input line and shows the replies above it.
 startup: yes
 account: default
 priority: interactive
-uses: DISPLAY OPEN FRAME
+uses: DISPLAY OPEN FRAME COPY PASTE
 uses: READER SENTENCE WORDS COMPLETE
 uses: ACCOUNTS ENTER WHO
 operation: BEGIN

@@ -91,3 +91,10 @@
 < OK
 > KEY^DOWN^DOWN
 < OK
+
+# Control with C copies the line being typed, or what the last sentence said if none
+# is; Control with V puts what was copied into the line.
+> KEY^DOWN^C^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK

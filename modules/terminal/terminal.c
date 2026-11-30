@@ -498,15 +498,73 @@ static void recall(bool older) {
     }
 }
 
+// Copies to the display module what the user most likely wants: the line being typed,
+// if anything is typed; else what the last sentence said, a line to a line.
+static void copy(void) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    uint64_t held_lines = line_count < most_lines ? line_count : most_lines;
+    uint64_t said_lines = 0;
+    while (said_lines < held_lines &&
+           lines[(line_count - said_lines - 1) % most_lines].tone != typed) {
+        said_lines++;
+    }
+    build_record(&ask, TEXT("COPY"));
+    build_record(&ask, TEXT("TEXT"));
+    build_field(&ask, (struct text){input, input_length});
+    for (uint64_t index = 0; input_length == 0 && index < said_lines; index++) {
+        uint64_t place = (line_count - said_lines + index) % most_lines;
+        build_part(&ask, index > 0 ? field_mark : 0,
+                   (struct text){lines[place].bytes, lines[place].length});
+    }
+    module_call(TEXT("DISPLAY"), built(&ask));
+}
+
+// Puts what was last copied into the line: its lines one after another, a space between.
+static void paste(void) {
+    static uint8_t bytes[sizeof input];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text why = {};
+    build_record(&ask, TEXT("PASTE"));
+    struct text answer = module_call(TEXT("DISPLAY"), built(&ask));
+    struct text text =
+        reply_failed(&answer, &why) ? (struct text){} : record_raw(set_find(answer, TEXT("TEXT")));
+    text.length = text.length < sizeof bytes ? text.length : sizeof bytes;
+    for (uint64_t at = 0; at < text.length; at++) {
+        bytes[at] = text.bytes[at] == field_mark ? ' ' : text.bytes[at];
+    }
+    put_in((struct text){bytes, text.length});
+}
+
+static bool held_with(const struct request *request, struct text which) {
+    struct text with = record_part(request->record, 5, 0, 0);
+    for (uint64_t value = 1; record_part(with, 0, value, 0).length > 0; value++) {
+        if (text_same(record_part(with, 0, value, 0), which)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // KEY: a key, passed on by the display module. Field 1 is DOWN or UP, field 2 the
-// key's name and field 3 the character it makes, if any. The arrow keys, Home and End
-// move within the line, and up and down through earlier sentences; Tab finishes a
-// word; Page Up and Page Down move through earlier lines.
+// key's name, field 3 the character it makes, if any, and field 5 which of CONTROL,
+// SHIFT and ALT are held. The arrow keys, Home and End move within the line, and up
+// and down through earlier sentences; Tab finishes a word; Page Up and Page Down move
+// through earlier lines; Control with C copies and with V pastes.
 void do_key(const struct request *request, struct builder *reply) {
     struct text key = record_part(request->record, 2, 0, 0);
     struct text character = record_part(request->record, 3, 0, 0);
     (void)reply;
     if (!text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"))) {
+        return;
+    }
+    if (held_with(request, TEXT("CONTROL"))) {
+        if (text_same(key, TEXT("C"))) {
+            copy();
+        } else if (text_same(key, TEXT("V")) && !for_password) {
+            recalled = 0;
+            paste();
+            draw();
+        }
         return;
     }
     if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {

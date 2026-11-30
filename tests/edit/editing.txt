@@ -50,9 +50,122 @@ restart edit
 > OPEN^TASKS]SYSTEM]MANAGER^1
 < ERROR^The editor changes records of files the storage engine keeps.
 
+# Shift with a key that moves the cursor selects; Control with C copies what is
+# selected, with V puts it in, with Z takes the last change back, with A selects
+# everything and with X takes out what is selected and keeps it.
+restart edit
+= SYSTEM
+> OPEN^NOTES^3
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^LEFT^^^SHIFT
+< OK
+> KEY^DOWN^C^^^CONTROL
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^Z^^^CONTROL
+< OK
+> KEY^DOWN^A^^^CONTROL
+< OK
+> KEY^DOWN^X^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^C^c
+< OK
+# Control with F asks what to find, and what is found is selected: typing takes
+# its place. Control with G asks which line to go to. Control with S writes.
+> KEY^DOWN^F^^^CONTROL
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^X^X^^SHIFT
+< OK
+> KEY^DOWN^G^^^CONTROL
+< OK
+> KEY^DOWN^2^2
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^D^d
+< OK
+> KEY^DOWN^F^^^CONTROL
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^F3
+< OK
+> KEY^DOWN^F3
+< OK
+> KEY^DOWN^DELETE
+< OK
+> KEY^DOWN^S^^^CONTROL
+< OK
+> KEY^DOWN^Z^z
+< OK
+# One field of a record, named as the file's dictionary names it: its values are
+# the lines, and the record's other fields stay as they are.
 restart storage
 = SYSTEM
-> READ^NOTES^1]2
-< OK^2]1
+> CREATE^DICT.NOTES^STRUCTURED
+< OK
+> WRITE^DICT.NOTES
+> TEXT^2
+< OK
+> WRITE^NOTES
+> 4^kept^one]two^kept too
+< OK
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4]BODY
+< ERROR^The editor opens one record, or one field of it that the file's dictionary names.
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4^^^NONE
+< ERROR^The file's dictionary has no such name for a field.
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4^^^TEXT
+< OK
+> KEY^DOWN^DOWN
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^3^3
+< OK
+> CLOSED
+< OK
+
+restart storage
+= SYSTEM
+> READ^NOTES^1]2]3]4
+< OK^2]1]1]2
 < 1^first!^^secon
 < 2^n   w
+< 3^abX^dc
+< 4^kept^one]two]3^kept too

@@ -40,6 +40,26 @@ from GAME
 < OK
 < 2^Sketch^SKETCH^HOME^48^70^480^320^4^YES
 
+# The window with the keyboard copies text and is given it back to paste; no other is,
+# so that a program in the background cannot read what the user copies. A key reaches
+# that window with the keys held with it.
+from SKETCH
+> COPY
+> TEXT^a line^another
+< OK
+> PASTE
+< OK
+< TEXT^a line^another
+from GAME
+> PASTE
+< ERROR^Only the window with the keyboard pastes.
+> COPY
+> TEXT^mine
+< ERROR^Only the window with the keyboard copies, and 64 kilobytes at most.
+from HID
+> KEY^DOWN^C^^CONTROL]SHIFT
+< OK
+
 # Dragging the strip moves it; dragging an edge resizes it.
 from HID
 > POINTER^-300^-240^0

@@ -888,7 +888,8 @@ void do_close(const struct request *request, struct builder *reply) {
 
 // KEY: what a keyboard driver posts for each key (field 1 DOWN or UP, field 2 the
 // key's name, field 3 the character it makes). It goes on to the module whose window
-// has the keyboard, with the window's number added as field 4. The reserved key never
+// has the keyboard, with the window's number added as field 4 and the keys held with
+// it (CONTROL, SHIFT, ALT) as field 5. The reserved key never
 // goes on: it gives the keyboard back to the terminal.
 void do_key(const struct request *request, struct builder *reply) {
     uint8_t bytes[128];
@@ -904,8 +905,49 @@ void do_key(const struct request *request, struct builder *reply) {
         build_field(&key, record_part(request->record, 2, 0, 0));
         build_field(&key, record_part(request->record, 3, 0, 0));
         build_number(&key, field_mark, focus->number);
+        build_field(&key, record_part(request->record, 4, 0, 0));
         module_post((struct text){focus->owner, focus->owner_length}, built(&key));
     }
+}
+
+// What was last copied, for pasting: text, with a field mark between its lines. Only
+// the module whose window has the keyboard may copy or paste, so that a program in the
+// background cannot read what the user copies (spec section 7, "Programs cannot
+// eavesdrop").
+static uint8_t copied[1 << 16];
+static uint64_t copied_length;
+
+static bool has_keyboard(const struct request *request) {
+    return focus != nullptr &&
+           text_same(request->module, (struct text){focus->owner, focus->owner_length});
+}
+
+// COPY: keeps the text in the raw record sent along. PASTE: the reply's raw record
+// TEXT is what was last kept.
+void do_copy(const struct request *request, struct builder *reply) {
+    struct text records = request->records;
+    struct text record = {};
+    set_next(&records, &record);
+    record = record_raw(record);
+    if (!has_keyboard(request) || record.length > sizeof copied) {
+        reply_error(reply,
+                    TEXT("Only the window with the keyboard copies, and 64 kilobytes at most."));
+        return;
+    }
+    memcpy(copied, record.bytes, record.length);
+    copied_length = record.length;
+}
+
+void do_paste(const struct request *request, struct builder *reply) {
+    static uint8_t reply_bytes[sizeof copied + 64];
+    if (!has_keyboard(request)) {
+        reply_error(reply, TEXT("Only the window with the keyboard pastes."));
+        return;
+    }
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("TEXT"));
+    build_field(reply, (struct text){copied, copied_length});
 }
 
 // SETTINGS: a parameter has changed, so the screen is put together again. The font may

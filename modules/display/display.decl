@@ -28,6 +28,8 @@ operation: OPEN
 operation: FRAME
 operation: CLOSE
 operation: KEY
+operation: COPY
+operation: PASTE
 operation: ALERT
 operation: SETTINGS
 operation: IMAGE
