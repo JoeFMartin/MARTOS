@@ -318,6 +318,7 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
 
 static struct text sender; // the module that sent the sentence being read
 static struct text acting; // and the account it was sent for
+static uint64_t across;    // and how many characters across the sender has room for, or 0
 
 // Carries out a verb of the reader's own, such as EXPLAIN. A module cannot call itself
 // and wait for its own reply, so the operation is run here: on a copy of the request,
@@ -522,6 +523,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
                                                                   : gathered(&clauses[clause]));
         }
         build_field(&ask, stream);
+        build_number(&ask, field_mark, across);
         for (struct text rest = incoming; set_next(&rest, status);) {
             build_record(&ask, *status);
         }
@@ -546,37 +548,16 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
     return true;
 }
 
-// SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
-// user has agreed to what the line destroys. The reply is the last verb's: a line of
-// message in field 1 and then lines to show. Or its first record is DO, when the verb
-// is the sending module's own: the record after it is the request for the sender to
-// carry out itself. Or its first record is ASK: field 1 is a
-// question; the answer is to be put after field 2 and before field 4 and sent again, or
-// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED. A line
-// made of an answer comes with the answer alone in field 3: if that begins with a verb
-// it is a new sentence, and is read instead, the one asked about being left.
-void do_sentence(const struct request *request, struct builder *reply) {
-    static uint8_t typed[2][line_room];
-    struct text lines[2];
-    bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
+// Reads and carries out one line, for SENTENCE: the line, or the answer alone if that
+// is a new sentence.
+static void carry_line(struct text line, struct text alone, bool confirmed, struct builder *reply) {
     struct text file = {};
     struct text incoming = {};
     struct text status = {};
     struct text answer = {};
-    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
-    sender = request->module;
-    acting = request->account;
-    // Each is copied first: the words found in it must outlast the requests sent below.
-    for (uint64_t which = 0; which < 2; which++) {
-        struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);
-        given.length = given.length < line_room ? given.length : line_room;
-        memcpy(typed[which], given.bytes, given.length);
-        lines[which] = (struct text){typed[which], given.length};
-    }
-    struct text line = lines[0];
-    if (lines[1].length > 0 && understand(lines[1]) && word_count > 0 &&
+    if (alone.length > 0 && understand(alone) && word_count > 0 &&
         is_kind(&words[0], TEXT("VERB"))) {
-        line = lines[1];
+        line = alone;
     } else if (!understand(line)) {
         reply_error(reply, TEXT("Some of those words stand for each other without end."));
         return;
@@ -676,6 +657,56 @@ void do_sentence(const struct request *request, struct builder *reply) {
     }
     if (shown.full) {
         reply_error(reply, TEXT("That is more than one reply can hold."));
+    }
+}
+
+// SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
+// user has agreed to what the line destroys. Field 4 is how many characters across the
+// sender has room to show the reply in, if it says. The reply is the last verb's: a line of
+// message in field 1 and then lines to show. Or its first record is DO, when the verb
+// is the sending module's own: the record after it is the request for the sender to
+// carry out itself. Or its first record is ASK: field 1 is a
+// question; the answer is to be put after field 2 and before field 4 and sent again, or
+// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED. A line
+// made of an answer comes with the answer alone in field 3: if that begins with a verb
+// it is a new sentence, and is read instead, the one asked about being left.
+void do_sentence(const struct request *request, struct builder *reply) {
+    static uint8_t typed[2][line_room];
+    struct text lines[2];
+    bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    sender = request->module;
+    acting = request->account;
+    across = text_number(record_part(request->record, 4, 0, 0));
+    // Each is copied first: the words found in it must outlast the requests sent below.
+    for (uint64_t which = 0; which < 2; which++) {
+        struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);
+        given.length = given.length < line_room ? given.length : line_room;
+        memcpy(typed[which], given.bytes, given.length);
+        lines[which] = (struct text){typed[which], given.length};
+    }
+    // A stored sentence may hold several sentences, as values. Typed alone, each is
+    // carried out in turn until one fails or asks, and the reply is the last one's.
+    static uint8_t several_bytes[line_room];
+    split(lines[0]);
+    look_up();
+    struct text several = word_count == 1 && is_kind(&words[0], TEXT("SENTENCE"))
+                              ? record_part(words[0].meaning, 2, 0, 0)
+                              : (struct text){};
+    if (record_part(several, 0, 2, 0).length == 0 || several.length > sizeof several_bytes) {
+        carry_line(lines[0], lines[1], confirmed, reply);
+        return;
+    }
+    memcpy(several_bytes, several.bytes, several.length);
+    several.bytes = several_bytes;
+    for (uint64_t value = 1; record_part(several, 0, value, 0).length > 0; value++) {
+        struct text status = {};
+        *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+        carry_line(record_part(several, 0, value, 0), (struct text){}, confirmed, reply);
+        struct text all = built(reply);
+        if (set_next(&all, &status) && !text_same(record_part(status, 0, 0, 0), TEXT("OK"))) {
+            return;
+        }
     }
 }
 

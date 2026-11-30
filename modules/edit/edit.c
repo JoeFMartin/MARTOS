@@ -464,14 +464,19 @@ void do_open(const struct request *request, struct builder *reply) {
     bool failed = false;
     if (field_name.length > 0) {
         // Which field the name is, the file's dictionary says: its record of that name.
-        build_record(&ask, TEXT("READ"));
-        build_field(&ask, TEXT("DICT."));
-        build_text(&ask, record_part(file, 0, 1, 0));
-        build_part(&ask, record_part(file, 0, 2, 0).length > 0 ? value_mark : 0,
-                   record_part(file, 0, 2, 0));
-        build_field(&ask, field_name);
-        answer = module_call_own(TEXT("STORAGE"), built(&ask));
-        failed = reply_failed(&answer, &why) || !set_next(&answer, &record);
+        // The dictionary is looked for in the file's own account, then the system's.
+        failed = true;
+        for (int layer = 0; layer < 2 && failed; layer++) {
+            struct text owner = layer == 0 ? record_part(file, 0, 2, 0) : TEXT("SYSTEM");
+            ask.length = 0;
+            build_record(&ask, TEXT("READ"));
+            build_field(&ask, TEXT("DICT."));
+            build_text(&ask, record_part(file, 0, 1, 0));
+            build_part(&ask, owner.length > 0 ? value_mark : 0, owner);
+            build_field(&ask, field_name);
+            answer = module_call_own(TEXT("STORAGE"), built(&ask));
+            failed = reply_failed(&answer, &why) || !set_next(&answer, &record);
+        }
         one_field = failed ? 0 : text_number(record_part(record, 1, 0, 0));
         failed = failed || one_field == 0;
         why = failed ? TEXT("The file's dictionary has no such name for a field.") : why;

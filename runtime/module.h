@@ -36,6 +36,8 @@ enum clause {
                       // and GIVEN if its records are those sent along, even if none are.
                       // The reply's first record has what to carry in field 3 and, if
                       // there is more of the file to read, where to carry on in field 4.
+    clause_across,    // how many characters across whoever shows the reply has room
+                      // for, or 0 if it did not say: a table is made to fit
 };
 
 // An operation writes its reply as a set (see record.h). One that writes nothing has

@@ -553,11 +553,29 @@ void do_list(const struct request *request, struct builder *reply) {
     struct builder widths = {.bytes = widths_bytes, .capacity = sizeof widths_bytes};
     struct text position = record_part(stream, 0, 1, 0);
     bool later = text_same(position, TEXT("MORE")) || text_same(position, TEXT("LAST"));
-    build_record(&widths, (struct text){});
+    uint64_t across = text_number(record_part(request->record, clause_across, 0, 0));
+    uint64_t total = 2 * (column_count - 1);
     for (uint64_t column = 0; column < column_count; column++) {
         uint64_t before = text_number(record_part(stream, 0, 2, 3 + column));
         columns[column].width =
             later && before > columns[column].width ? before : columns[column].width;
+        total += columns[column].width;
+    }
+    // A table wider than whoever shows it has room for is narrowed, its widest column
+    // giving way first, down to a few characters each.
+    while (across > 0 && total > across) {
+        struct meaning *widest = &columns[0];
+        for (uint64_t column = 1; column < column_count; column++) {
+            widest = columns[column].width > widest->width ? &columns[column] : widest;
+        }
+        if (widest->width <= 4) {
+            break;
+        }
+        widest->width--;
+        total--;
+    }
+    build_record(&widths, (struct text){});
+    for (uint64_t column = 0; column < column_count; column++) {
         build_number(&widths, subvalue_mark, columns[column].width);
     }
     reply_begin(reply);
@@ -569,7 +587,9 @@ void do_list(const struct request *request, struct builder *reply) {
             struct text cell =
                 row == 0 ? meaning->heading : record_part(chosen[row - 1], meaning->field, 0, 0);
             cell = meaning->time && row > 0 ? time_shown(cell) : cell;
-            uint64_t length = cell.length < meaning->width ? cell.length : meaning->width;
+            // An entry too long for its column is cut, and ends in a mark that says so.
+            bool cut = cell.length > meaning->width && meaning->width > 0;
+            uint64_t length = cut ? meaning->width - 1 : cell.length;
             bool right = meaning->number && row > 0;
             build_text(reply, column > 0 ? TEXT("  ") : (struct text){});
             for (uint64_t pad = length; right && pad < meaning->width; pad++) {
@@ -580,7 +600,8 @@ void do_list(const struct request *request, struct builder *reply) {
                 uint8_t byte = cell.bytes[at] >= subvalue_mark ? ',' : cell.bytes[at];
                 build_text(reply, (struct text){&byte, 1});
             }
-            for (uint64_t pad = length; !right && pad < meaning->width; pad++) {
+            build_text(reply, cut ? TEXT("~") : (struct text){});
+            for (uint64_t pad = length + (cut ? 1 : 0); !right && pad < meaning->width; pad++) {
                 build_text(reply, TEXT(" "));
             }
         }

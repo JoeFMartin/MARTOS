@@ -280,6 +280,29 @@ repeat 300
 < OK
 < WORDS
 
+restart storage
+= HOME
+> WRITE^VOCABULARY
+> RESTOCK^SENTENCE^SET ORDERS 1001 QUANTITY TO 16]COUNT ORDERS WITH QUANTITY = 16
+> MISTAKE^SENTENCE^COUNT FROBS]SET ORDERS 1001 QUANTITY TO 17
+< OK
+
+restart reader
+= HOME
+# A stored sentence may hold several sentences, as values: typed alone, each is carried
+# out in turn, and the reply is the last one's. One that fails ends it there. A reply
+# is made to fit the room across that the sender says it has.
+> SENTENCE^restock
+< OK^1 record
+> SENTENCE^mistake
+< ASK^I do not know the file FROBS. Count which file?^COUNT *
+> SENTENCE^COUNT ORDERS WITH QUANTITY = 17
+< OK^0 records
+> SENTENCE^LIST ORDERS 1001 QUANTITY CUSTOMER^^^12
+< OK^
+< QUAN~  CUST~^HEADING
+<    16  C204
+
 # COMPLETE: the words that begin as the letters given do, for the terminal to finish a
 # word being typed: the account's own words first, then the system's.
 > COMPLETE^dev

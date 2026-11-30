@@ -115,4 +115,10 @@
 < OK^
 < ID  TEXT^HEADING
 < 1   Buy milk
-< 2   Call the ban
+< 2   Call the ba~
+# A table is narrowed to the room whoever shows it has across, its widest column first.
+> LIST^JOTTINGS^^^^^^^^^^10
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy m~
+< 2   Call ~

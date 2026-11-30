@@ -53,10 +53,15 @@ constexpr uint64_t kept_lines = 2; // the input line and the line above it, for 
 
 static uint8_t request_bytes[1 << 18];
 
+// How many characters across the window has room for.
+static uint64_t across(void) {
+    uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * margin) / cell_wide;
+    return columns < line_room ? columns : line_room;
+}
+
 // Adds a line above the input line, wrapped to the window's width.
 static void say(struct text text, enum tone tone) {
-    uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * margin) / cell_wide;
-    columns = columns < line_room ? columns : line_room;
+    uint64_t columns = across();
     back = 0; // something new is to be seen
     do {
         uint64_t part = text.length < columns ? text.length : columns;
@@ -277,6 +282,7 @@ static void read(struct text line, bool confirmed, struct text alone) {
     build_field(&sentence, line);
     build_field(&sentence, confirmed ? TEXT("CONFIRMED") : (struct text){});
     build_field(&sentence, alone);
+    build_number(&sentence, field_mark, across());
     struct text reply = module_call(TEXT("READER"), built(&sentence));
     set_next(&reply, &status);
     struct text kind = record_part(status, 0, 0, 0);
