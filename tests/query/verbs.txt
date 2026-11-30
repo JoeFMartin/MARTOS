@@ -93,3 +93,26 @@
 
 > LIST^ORDERS^^^^NOSUCH
 < ERROR^The file's dictionary has no such name.
+
+# A column whose name has no width in the dictionary is as wide as its widest entry,
+# wherever in the file that entry is; one given a width is that wide.
+> CREATE^^JOTTINGS
+< OK^1 file created
+> SET^DICT.JOTTINGS^TEXT^^^FIELD^1
+< OK^1 record set
+> SET^JOTTINGS^1^^^TEXT^Buy milk
+< OK^1 record set
+> SET^JOTTINGS^2^^^TEXT^Call the bank about the card
+< OK^1 record set
+> LIST^JOTTINGS
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 2   Call the bank about the card
+> SET^DICT.JOTTINGS^TEXT^^^WIDTH^12
+< OK^1 record set
+> LIST^JOTTINGS
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 2   Call the ban

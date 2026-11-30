@@ -539,7 +539,8 @@ void do_list(const struct request *request, struct builder *reply) {
     // A column is as wide as its dictionary says, or else as its widest entry.
     for (uint64_t column = 0; column < column_count; column++) {
         struct meaning *meaning = &columns[column];
-        for (uint64_t index = 0; meaning->width == 0 && index < chosen_count; index++) {
+        bool given = meaning->width != 0;
+        for (uint64_t index = 0; !given && index < chosen_count; index++) {
             uint64_t length = record_part(chosen[index], meaning->field, 0, 0).length;
             meaning->width = length > meaning->width ? length : meaning->width;
         }
