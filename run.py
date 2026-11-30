@@ -68,4 +68,6 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["window"]:
         sys.exit(subprocess.run(command(*sys.argv[2:])).returncode)
-    sys.exit(subprocess.run(command("-full-screen", *sys.argv[1:], screen=screen_size())).returncode)
+    # QEMU's other kind of window (GTK) shows a full screen a few rows too low, which
+    # hides the input line; this kind shows it pixel for pixel.
+    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *sys.argv[1:], screen=screen_size())).returncode)
