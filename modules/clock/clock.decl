@@ -6,3 +6,4 @@ uses: CORE TIME CLOCK
 operation: DRIVE
 operation: READ
 operation: SCAN
+operation: WRITE

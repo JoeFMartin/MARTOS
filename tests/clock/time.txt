@@ -11,3 +11,18 @@
 < NOW^978310863^0
 > READ^TIME^THEN
 < OK
+
+# Setting the clock is a write to the record NOW, for the system account only.
+> WRITE^TIME
+> NOW^2024-03-05 14:07:09
+< OK
+> READ^TIME^NOW
+< OK
+< NOW^17096476*^0
+> WRITE^TIME
+> NOW^tomorrow
+< ERROR^The system account sets the clock: the record NOW, to a date and time like 2024-03-05 14:07:09.
+= HOME
+> WRITE^TIME
+> NOW^2024-03-05 14:07:09
+< ERROR^The system account sets the clock: the record NOW, to a date and time like 2024-03-05 14:07:09.

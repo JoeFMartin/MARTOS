@@ -1,4 +1,6 @@
 #! STRUCTURED ALL
 # The clock driver serves the file TIME: one record, NOW.
-TIME^1^TIME^Date and time^19
+RECORD^0^WORD^ID^3
+# The name is WHEN, not TIME, which is the file's own word.
+WHEN^1^TIME^Date and time^19
 RUNNING^2^NUMBER^Seconds running^15

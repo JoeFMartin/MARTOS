@@ -196,7 +196,8 @@ for in the file's own account's dictionary, and holds values of up to 1024 bytes
 
 The date and time work: the device finder reports the PC's battery-backed clock, the
 clock driver reads it, and CLOCK (a stored sentence, LIST TIME) shows the time. Events,
-changes and tasks carry real dates. The clock cannot be set from the system yet.
+changes and tasks carry real dates. The system account sets the clock by a write to
+the same record: SET TIME NOW WHEN TO "2030-01-02 03:04:05".
 
 A module can be replaced while it runs, by writing its new built form to CODE (from
 the terminal, COPY OLDCODE name TO CODE puts the previous version back, and COPY CODE
@@ -316,7 +317,7 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet: sending a request without waiting for the reply; devices coming and
-going while the system runs; a module asking to be told of an event; sharing an
+going while the system runs; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; setting the clock.
+a long chain's output as it comes.
