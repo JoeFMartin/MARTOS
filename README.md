@@ -233,7 +233,13 @@ been open. Control+F asks what to find and F3 finds it again; Control+G asks whi
 line to go to. EDIT NOTES 1 TEXT opens one field of the record, named as the file's
 dictionary names it, with a line for each of its values, and leaves the record's other
 fields as they are: that is how to write a note of several lines, or to give a field
-several values.
+several values. Control with the left and right keys moves a word at a time, with Home
+and End to the start and the end of it all, and with Backspace takes out the word
+before the cursor; a new line begins as far in as the one before it; and the pointer's
+wheel moves three lines a notch. A record whose name ends .C or .H is shown as C: its
+comments, its text in quotes, its numbers and the words C keeps for itself each in one
+of the display's colours. The editor works that out a line at a time as it draws, and
+keeps nothing of it.
 
 Copying goes through the display module (its operations COPY and PASTE), which keeps
 what was last copied, so it passes between windows: only the window with the keyboard
@@ -241,6 +247,24 @@ may copy or paste, so a program in the background cannot read what is copied. At
 terminal Control+C copies the line being typed, or what the last sentence said if
 nothing is typed, and Control+V puts what was copied into the line. The keyboard
 driver sends which of Control, Shift and Alt are held with every key.
+
+A key held down repeats. The keyboard driver asks the core's timer to tell it when the
+last key to go down has been held long enough, and sends it again and again until it
+comes up: its parameters REPEATWAIT and REPEATEVERY, in hundredths of a second, say
+after how long and how often. The pointer's wheel reaches the window the pointer is
+over (the terminal, if no other) as a pointer record, WHEEL: in the terminal it moves
+back and forward through earlier lines, as Page Up and Page Down do, and Control with
+Home and End shows the oldest lines kept and the newest. Control with the left and
+right keys moves along the line a word at a time.
+
+HELP shows what can be done. It is a verb of the shared reader, and what it shows is
+data: the file GUIDE has a record for each topic, whose fields are the lines (`system/
+SYSTEM/GUIDE.txt`). HELP NOTES shows the topic NOTES; HELP alone shows the topic START
+and then the verbs, the stored sentences and the topics there are, gathered from the
+vocabulary and the guide as they stand, so a module brought in is listed too. A word
+that is no topic is explained, as EXPLAIN would. An account's own GUIDE is looked in
+before the system's: CREATE GUIDE and EDIT GUIDE SHOPPING add a topic. A first word
+that is no verb is answered with a pointer to HELP.
 
 COMPILE builds a module inside the system. The compiler is itself a module, written for
 this system (`modules/compiler`): COMPILE CLOCK reads the module's source records and
@@ -510,8 +534,16 @@ deleting a task's record, stops one; LIST DEVICES shows every device and its dri
 Not there yet: sending a request without waiting for the reply; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; removing a module; getting a USB device going
-again after it has refused a transfer.
+a long chain's output as it comes; getting a USB device going again after it has
+refused a transfer.
+
+A module is removed by deleting its record of CODE, as it is installed by writing one:
+DELETE CODE CALC. The manager takes out its record in the module index, its settings
+and the verbs its declaration gave the vocabulary, and moves its code to OLDCODE, so
+COPY OLDCODE CALC TO CODE installs it again. It refuses if the system cannot start
+without the module, if another module's declaration says it uses it, if a file word
+names it as the module that serves the file, or if it is running. An account removes
+the modules of its own; the system's are the system account's to remove.
 
 A copy that one processor stops while it is running on another is marked, and the other
 processor stops it when it next comes into the core. Whatever brought it in of the

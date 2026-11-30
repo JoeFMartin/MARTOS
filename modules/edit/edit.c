@@ -8,7 +8,14 @@
 // Holding Shift while the cursor moves selects; Control with C copies what is
 // selected, with X takes it out as well, with V puts in what was copied, with A
 // selects everything, with Z takes back the last change, with S writes, with F asks
-// what to find (F3 finds it again), and with G asks which line to go to.
+// what to find (F3 finds it again), and with G asks which line to go to. Control with
+// the left and right keys moves a word at a time, with Home and End to the start and
+// the end of it all, and with Backspace takes out the word before the cursor. The
+// pointer's wheel moves three lines a notch. A new line begins as far in as the one
+// before it.
+//
+// A record whose name ends .C or .H is shown as C: its comments, its text in quotes,
+// its numbers and the words C keeps for itself each in a colour of their own.
 #include "declared.h"
 
 // The record's fields as they are kept: a field mark between one line and the next.
@@ -19,6 +26,7 @@ static uint64_t cursor; // where in text the next character typed goes
 static uint64_t top;    // the first line shown, counting from 0
 static uint64_t left;   // the first column shown
 static bool changed;
+static bool coloured; // the record is C source, shown in colours
 
 // The field that is being edited, a value to a line, if it is one field and not the
 // whole record: its number, or 0.
@@ -333,6 +341,132 @@ static void build_number_at(struct builder *frame, uint64_t column, uint64_t row
     build_number(frame, field_mark, margin + row * cell_high);
 }
 
+// The kinds of thing a line of C is made of, and the display's colour for each.
+enum kind { plain, comment, quoted, numeral, keyword, kinds };
+static const char *const colours[] = {"TEXT", "QUIET", "GOOD", "NOTE", "HIGHLIGHT"};
+
+static bool letter(uint8_t byte) {
+    return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || byte == '_';
+}
+
+static bool digit(uint8_t byte) { return byte >= '0' && byte <= '9'; }
+
+// Says whether a word is one C keeps for itself, or the name of a type that ends _t.
+static bool kept_word(struct text word) {
+    static const char *const words[] = {
+        "auto",    "bool",   "break",    "case",   "char",     "const",  "constexpr", "continue",
+        "default", "do",     "double",   "else",   "enum",     "extern", "false",     "float",
+        "for",     "goto",   "if",       "inline", "int",      "long",   "nullptr",   "return",
+        "short",   "signed", "sizeof",   "static", "struct",   "switch", "true",      "typedef",
+        "typeof",  "union",  "unsigned", "void",   "volatile", "while"};
+    for (uint64_t index = 0; index < sizeof words / sizeof *words; index++) {
+        uint64_t named = 0;
+        while (words[index][named] != 0) {
+            named++;
+        }
+        if (text_same(word, (struct text){(const uint8_t *)words[index], named})) {
+            return true;
+        }
+    }
+    return word.length > 2 && word.bytes[word.length - 2] == '_' &&
+           word.bytes[word.length - 1] == 't';
+}
+
+// Says where the stretch of one kind that begins at a place ends, and what kind it is,
+// in a line that begins at line and ends at end. inside says whether a comment begun
+// earlier is still open, and is kept up to date.
+static uint64_t stretch(uint64_t at, uint64_t line, uint64_t end, bool *inside, enum kind *kind) {
+    uint8_t byte = text[at];
+    uint8_t next = at + 1 < end ? text[at + 1] : 0;
+    uint64_t to = at + 1;
+    *kind = plain;
+    if (*inside || (byte == '/' && next == '*')) {
+        *kind = comment;
+        for (to = *inside ? at : at + 2; to + 1 < end && !(text[to] == '*' && text[to + 1] == '/');
+             to++) {
+        }
+        *inside = to + 1 >= end;
+        return *inside ? end : to + 2;
+    }
+    if (byte == '/' && next == '/') {
+        *kind = comment;
+        return end;
+    }
+    if (byte == '"' || byte == '\'') {
+        *kind = quoted;
+        for (; to < end && text[to] != byte; to++) {
+            to += text[to] == '\\' ? 1 : 0;
+        }
+        return to < end ? to + 1 : end;
+    }
+    if (byte == '#') {
+        // A line's first word, after a #, tells the compiler what to do with the line.
+        bool first = true;
+        for (uint64_t before = line; before < at; before++) {
+            first = first && text[before] == ' ';
+        }
+        if (first) {
+            *kind = keyword;
+            while (to < end && (letter(text[to]) || text[to] == ' ') &&
+                   !(text[to] == ' ' && letter(text[to - 1]))) {
+                to++;
+            }
+            return to;
+        }
+    }
+    if (digit(byte)) {
+        *kind = numeral;
+        while (to < end && (letter(text[to]) || digit(text[to]) || text[to] == '.')) {
+            to++;
+        }
+        return to;
+    }
+    if (letter(byte)) {
+        while (to < end && (letter(text[to]) || digit(text[to]))) {
+            to++;
+        }
+        *kind = kept_word((struct text){text + at, to - at}) ? keyword : plain;
+        return to;
+    }
+    while (to < end && continues(to)) {
+        to++;
+    }
+    return to;
+}
+
+// Adds to a frame one line of the window as text: all in one colour; or, for C, each
+// stretch in the colour of its kind, a run of stretches of one kind together. The line
+// begins at line, and what the window shows of it lies between from and to.
+static void build_line(struct builder *frame, uint64_t row, uint64_t line, uint64_t from,
+                       uint64_t to, bool *inside) {
+    uint64_t end = line_end(line);
+    enum kind run_kind = plain;
+    enum kind kind = plain;
+    uint64_t run = line;
+    for (uint64_t at = line, next = line; at <= end; at = next) {
+        // Past the line's end there is no stretch: the last run is shown, and that is all.
+        next = at == end ? end + 1 : coloured ? stretch(at, line, end, inside, &kind) : end;
+        if (at < end && kind == run_kind) {
+            continue;
+        }
+        // The run so far is shown, as much of it as the window has room for.
+        uint64_t first = run > from ? run : from;
+        uint64_t last = at < to ? at : to;
+        uint64_t named = 0;
+        while (colours[run_kind][named] != 0) {
+            named++;
+        }
+        if (first < last) {
+            build_record(frame, TEXT("TEXT"));
+            build_number_at(frame, characters(from, first), row);
+            build_field(frame, (struct text){(const uint8_t *)colours[run_kind], named});
+            build_field(frame, (struct text){text + first, last - first});
+        }
+        run = at;
+        run_kind = kind;
+    }
+}
+
 // Sends the display module everything the window shows: the lines around the cursor,
 // the cursor, and a last line saying which record this is and where the cursor stands.
 static void draw(void) {
@@ -374,13 +508,21 @@ static void draw(void) {
     build_number(&frame, field_mark, cell_wide);
     build_number(&frame, field_mark, cell_high);
     build_field(&frame, TEXT("HIGHLIGHT"));
-    at = line_at(top);
+    // A comment may have been begun above the first line shown, and not ended.
+    bool inside = false;
+    enum kind kind = plain;
+    uint64_t first_shown = line_at(top);
+    for (uint64_t line_start_at = 0; coloured && line_start_at < first_shown;
+         line_start_at = line_end(line_start_at) + 1) {
+        uint64_t end = line_end(line_start_at);
+        for (uint64_t place = line_start_at; place < end;) {
+            place = stretch(place, line_start_at, end, &inside, &kind);
+        }
+    }
+    at = first_shown;
     for (uint64_t row = 0; row < rows && (row == 0 || at <= length); row++) {
         uint64_t from = along(at, left);
-        build_record(&frame, TEXT("TEXT"));
-        build_number_at(&frame, 0, row);
-        build_field(&frame, TEXT("TEXT"));
-        build_field(&frame, (struct text){text + from, along(from, columns) - from});
+        build_line(&frame, row, at, from, along(from, columns), &inside);
         at = line_end(at) + 1;
     }
     build_record(&frame, TEXT("TEXT"));
@@ -481,6 +623,9 @@ void do_open(const struct request *request, struct builder *reply) {
         failed = failed || one_field == 0;
         why = failed ? TEXT("The file's dictionary has no such name for a field.") : why;
     }
+    coloured = field_name.length == 0 && name.length > 2 && name.bytes[name.length - 2] == '.' &&
+               ((name.bytes[name.length - 1] | 0x20) == 'c' ||
+                (name.bytes[name.length - 1] | 0x20) == 'h');
     if (!failed && load(&record, &why)) {
         struct text fields =
             one_field != 0 ? record_part(record, one_field, 0, 0) : record_raw(record);
@@ -558,7 +703,8 @@ void do_key(const struct request *request, struct builder *reply) {
         draw_soon();
         return;
     }
-    if (held_with(request, TEXT("CONTROL"))) {
+    bool control = held_with(request, TEXT("CONTROL"));
+    if (control && key.length == 1) {
         if (text_same(key, TEXT("C")) || text_same(key, TEXT("X"))) {
             copy();
             if (text_same(key, TEXT("X"))) {
@@ -595,7 +741,9 @@ void do_key(const struct request *request, struct builder *reply) {
         anchor = shift && !selecting ? cursor : anchor;
         selecting = shift;
     }
-    if (text_same(key, TEXT("LEFT"))) {
+    if (control && (text_same(key, TEXT("LEFT")) || text_same(key, TEXT("RIGHT")))) {
+        cursor = text_word((struct text){text, length}, cursor, text_same(key, TEXT("RIGHT")));
+    } else if (text_same(key, TEXT("LEFT"))) {
         while (cursor > 0 && continues(--cursor)) {
         }
     } else if (text_same(key, TEXT("RIGHT"))) {
@@ -610,6 +758,7 @@ void do_key(const struct request *request, struct builder *reply) {
             uint64_t end = cursor;
             while (cursor > 0 && continues(--cursor)) {
             }
+            cursor = control ? text_word((struct text){text, length}, end, false) : cursor;
             take(end);
         } else {
             uint64_t end = cursor < length ? cursor + 1 : cursor;
@@ -624,9 +773,9 @@ void do_key(const struct request *request, struct builder *reply) {
     } else if (text_same(key, TEXT("PAGEUP")) || text_same(key, TEXT("PAGEDOWN"))) {
         move_lines(rows > 2 ? rows - 2 : 1, text_same(key, TEXT("PAGEDOWN")));
     } else if (text_same(key, TEXT("HOME"))) {
-        cursor = line_start(cursor);
+        cursor = control ? 0 : line_start(cursor);
     } else if (text_same(key, TEXT("END"))) {
-        cursor = line_end(cursor);
+        cursor = control ? length : line_end(cursor);
     } else if (text_same(key, TEXT("F2"))) {
         save();
     } else if (text_same(key, TEXT("F3"))) {
@@ -638,7 +787,15 @@ void do_key(const struct request *request, struct builder *reply) {
             selection_take();
         }
         if (text_same(key, TEXT("ENTER"))) {
-            put((struct text){&field_mark, 1});
+            // The new line begins as far in as this one does.
+            uint8_t begun[65];
+            uint64_t spaces = 0;
+            begun[0] = field_mark;
+            for (uint64_t at = line_start(cursor); at < cursor && text[at] == ' ' && spaces < 64;
+                 at++) {
+                begun[1 + spaces++] = ' ';
+            }
+            put((struct text){begun, 1 + spaces});
         } else if (text_same(key, TEXT("TAB"))) {
             put((struct text){(const uint8_t *)"    ",
                               tab - characters(line_start(cursor), cursor) % tab});
@@ -652,9 +809,20 @@ void do_key(const struct request *request, struct builder *reply) {
 }
 
 // POINTER: from the display module, when the pointer does something over the window:
-// the window's number, DOWN, UP or MOVE, and where. Pressing puts the cursor there.
+// the window's number, DOWN, UP, MOVE or WHEEL, and where. Pressing puts the cursor
+// there. The wheel, whose turn is field 5 (below 0 towards the user), moves the cursor
+// three lines a notch, and the lines shown with it.
 void do_pointer(const struct request *request, struct builder *reply) {
+    struct text turned = record_part(request->record, 5, 0, 0);
+    bool towards = turned.length > 0 && turned.bytes[0] == '-';
     (void)reply;
+    if (text_same(record_part(request->record, 2, 0, 0), TEXT("WHEEL"))) {
+        move_lines(3 * text_number((struct text){turned.bytes + (towards ? 1 : 0),
+                                                 turned.length - (towards ? 1 : 0)}),
+                   towards);
+        selecting = false;
+        draw_soon();
+    }
     if (text_same(record_part(request->record, 2, 0, 0), TEXT("DOWN")) && cell_wide > 0) {
         uint64_t x = text_number(record_part(request->record, 3, 0, 0));
         uint64_t y = text_number(record_part(request->record, 4, 0, 0));

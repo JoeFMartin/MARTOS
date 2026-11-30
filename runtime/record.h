@@ -41,6 +41,11 @@ struct text record_part(struct text record, uint64_t field, uint64_t value, uint
 // seeing that bytes kept somewhere are still whole.
 uint64_t text_hash(struct text text);
 
+// Returns where the word after a place in text ends, or with forward false where the
+// word before it begins: for moving over text a word at a time. A word is letters,
+// digits and _, and the bytes of characters beyond ASCII.
+uint64_t text_word(struct text text, uint64_t at, bool forward);
+
 // Takes the next character off the front of text, which is UTF-8 (spec section 7,
 // "Appearance"), and returns its code point.
 uint32_t text_character(struct text *text);

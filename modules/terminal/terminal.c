@@ -564,8 +564,19 @@ void do_key(const struct request *request, struct builder *reply) {
         } else if (text_same(key, TEXT("V")) && !for_password) {
             recalled = 0;
             paste();
-            draw();
+        } else if (text_same(key, TEXT("LEFT")) || text_same(key, TEXT("RIGHT"))) {
+            // A word at a time.
+            cursor = text_word((struct text){input, input_length}, cursor,
+                               text_same(key, TEXT("RIGHT")));
+        } else if (text_same(key, TEXT("BACKSPACE"))) {
+            recalled = 0;
+            take_out(text_word((struct text){input, input_length}, cursor, false), cursor);
+        } else if (text_same(key, TEXT("HOME")) || text_same(key, TEXT("END"))) {
+            // To the oldest line kept, and back to the newest; draw keeps the view
+            // within the lines there are.
+            back = text_same(key, TEXT("HOME")) ? most_lines : 0;
         }
+        draw();
         return;
     }
     if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {
@@ -606,6 +617,22 @@ void do_key(const struct request *request, struct builder *reply) {
         }
     }
     draw();
+}
+
+// POINTER: from the display module, when the pointer does something over the terminal.
+// Only the wheel means anything here: it moves the view three lines a notch, back
+// through earlier lines when turned away from the user.
+void do_pointer(const struct request *request, struct builder *reply) {
+    struct text turned = record_part(request->record, 5, 0, 0);
+    bool towards = turned.length > 0 && turned.bytes[0] == '-';
+    uint64_t lines_moved = 3 * text_number((struct text){turned.bytes + (towards ? 1 : 0),
+                                                         turned.length - (towards ? 1 : 0)});
+    (void)reply;
+    if (text_same(request->module, TEXT("DISPLAY")) &&
+        text_same(record_part(request->record, 2, 0, 0), TEXT("WHEEL"))) {
+        back = towards ? (back > lines_moved ? back - lines_moved : 0) : back + lines_moved;
+        draw();
+    }
 }
 
 // ENTER: declared so that the shared reader knows the verb and what it takes. The

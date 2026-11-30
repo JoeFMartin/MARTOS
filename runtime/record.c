@@ -23,6 +23,23 @@ int64_t text_order(struct text one, struct text other) {
     return (int64_t)one.length - (int64_t)other.length;
 }
 
+uint64_t text_word(struct text text, uint64_t at, bool forward) {
+    for (int in_word = 0; in_word < 2; in_word++) {
+        // First over what lies between words, then over the word.
+        while (forward ? at < text.length : at > 0) {
+            uint8_t byte = text.bytes[forward ? at : at - 1];
+            bool of_word = (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
+                           (byte >= 'a' && byte <= 'z') || byte == '_' ||
+                           (byte >= 0x80 && byte < subvalue_mark);
+            if (of_word != (in_word == 1)) {
+                break;
+            }
+            at = forward ? at + 1 : at - 1;
+        }
+    }
+    return at;
+}
+
 void *memcpy(void *restrict to, const void *restrict from, size_t count) {
     for (size_t at = 0; at < count; at++) {
         ((uint8_t *)to)[at] = ((const uint8_t *)from)[at];

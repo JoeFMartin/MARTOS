@@ -59,6 +59,11 @@ from GAME
 from HID
 > KEY^DOWN^C^^CONTROL]SHIFT
 < OK
+# The wheel turns for the window the pointer is over.
+> POINTER^0^0^0^1
+< OK
+> POINTER^0^0^0^-1
+< OK
 
 # Dragging the strip moves it; dragging an edge resizes it.
 from HID

@@ -1157,7 +1157,7 @@ static void confine(struct window *window) {
 
 // Posts a window's owner what the pointer does over the window's contents: POINTER,
 // then the window's number, DOWN, UP or MOVE, and where, from the window's corner.
-static void pass_pointer(const struct window *window, struct text what) {
+static void pass_pointer(const struct window *window, struct text what, int64_t turned) {
     uint8_t bytes[96];
     struct builder told = {.bytes = bytes, .capacity = sizeof bytes};
     build_record(&told, TEXT("POINTER"));
@@ -1165,12 +1165,17 @@ static void pass_pointer(const struct window *window, struct text what) {
     build_field(&told, what);
     build_number(&told, field_mark, (uint64_t)(pointer_x - window->x));
     build_number(&told, field_mark, (uint64_t)(pointer_y - window->y));
+    if (turned != 0) {
+        build_field(&told, turned < 0 ? TEXT("-") : (struct text){});
+        build_number(&told, 0, (uint64_t)(turned < 0 ? -turned : turned));
+    }
     module_post((struct text){window->owner, window->owner_length}, built(&told));
 }
 
 // POINTER: what a pointer's driver posts each time the pointer moves or its button
-// changes. Fields 1 and 2 are how far it moved, right and down, and field 3 is 1 while
-// its first button is held. Pressing on a window brings it to the front and gives it
+// changes. Fields 1 and 2 are how far it moved, right and down, field 3 is 1 while
+// its first button is held, and field 4 is how far its wheel turned: above 0 away from
+// the user. Pressing on a window brings it to the front and gives it
 // the keyboard; pressing on the terminal gives the keyboard back to it. The strip
 // moves the window, its close mark closes it, an edge resizes it; anything else over
 // a window's contents is passed to the window's owner (spec section 7).
@@ -1222,7 +1227,7 @@ void do_pointer(const struct request *request, struct builder *reply) {
                                          (pointer_y >= over->y + over->high ? 8u : 0);
             taken = on_strip || taken_edges != 0 ? over : nullptr;
             if (inside) {
-                pass_pointer(over, TEXT("DOWN"));
+                pass_pointer(over, TEXT("DOWN"), 0);
             }
         }
     } else if (held && taken != nullptr) {
@@ -1255,11 +1260,16 @@ void do_pointer(const struct request *request, struct builder *reply) {
         if (taken != nullptr && taken_edges != 0) {
             tell(taken, TEXT("RESIZED"));
         } else if (taken == nullptr && inside) {
-            pass_pointer(over, TEXT("UP"));
+            pass_pointer(over, TEXT("UP"), 0);
         }
         taken = nullptr;
     } else if (inside) {
-        pass_pointer(over, TEXT("MOVE"));
+        pass_pointer(over, TEXT("MOVE"), 0);
+    }
+    // The wheel turns for the window the pointer is over: the terminal, if no other.
+    const struct window *under = inside ? over : over == nullptr ? terminal : nullptr;
+    if (number(request->record, 4) != 0 && under != nullptr) {
+        pass_pointer(under, TEXT("WHEEL"), number(request->record, 4));
     }
     pointer_held = held;
     mend();

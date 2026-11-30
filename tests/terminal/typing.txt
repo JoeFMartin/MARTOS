@@ -98,3 +98,20 @@
 < OK
 > KEY^DOWN^V^^^CONTROL
 < OK
+
+# Control with the left and right keys moves a word at a time and with Backspace takes
+# a word out; with Home and End it shows the oldest lines kept and the newest. The
+# pointer's wheel moves the view three lines a notch.
+> KEY^DOWN^LEFT^^^CONTROL
+< OK
+> KEY^DOWN^BACKSPACE^^^CONTROL
+< OK
+> KEY^DOWN^HOME^^^CONTROL
+< OK
+> KEY^DOWN^END^^^CONTROL
+< OK
+from DISPLAY
+> POINTER^1^WHEEL^10^10^2
+< OK
+> POINTER^1^WHEEL^10^10^-5
+< OK

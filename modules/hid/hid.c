@@ -184,6 +184,43 @@ static void build_signed(struct builder *builder, int64_t number) {
     build_number(builder, 0, (uint64_t)(number < 0 ? -number : number));
 }
 
+// A key held down goes down again and again (the parameters REPEATWAIT and REPEATEVERY,
+// in hundredths of a second, say after how long and how often; with REPEATEVERY 0 it
+// does not): the last key to go down, with the keys held with it, until it comes up or
+// another goes down. The core's timer says when.
+static uint8_t repeating;
+static uint8_t repeating_with;
+static bool repeating_begun;
+
+static void repeat(uint8_t key, uint8_t with) {
+    uint8_t bytes[32];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    repeating = parameter_repeatevery == 0 ? 0 : key;
+    repeating_with = with;
+    repeating_begun = false;
+    build_record(&ask, TEXT("TIMER"));
+    build_number(&ask, field_mark, repeating == 0 ? 0 : parameter_repeatwait);
+    module_call(TEXT("CORE"), built(&ask));
+}
+
+// TIMER: the key held has been held long enough to go down again.
+void do_timer(const struct request *request, struct builder *reply) {
+    (void)reply;
+    if (repeating == 0 || !text_same(request->module, TEXT("CORE"))) {
+        return;
+    }
+    post_key(repeating, true, repeating_with);
+    if (!repeating_begun) {
+        uint8_t bytes[32];
+        struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+        repeating_begun = true;
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, parameter_repeatevery);
+        build_field(&ask, TEXT("EVERY"));
+        module_call(TEXT("CORE"), built(&ask));
+    }
+}
+
 // INPUT: a report from a keyboard or a pointer, posted by the controller's driver.
 // Field 1 is the device's slot, and the raw record sent along is the report.
 void do_input(const struct request *request, struct builder *reply) {
@@ -200,6 +237,8 @@ void do_input(const struct request *request, struct builder *reply) {
             build_signed(&moved, (int8_t)data.bytes[1]);
             build_signed(&moved, (int8_t)data.bytes[2]);
             build_number(&moved, field_mark, data.bytes[0]);
+            // A fourth byte is how far the wheel has turned, away from the user or towards.
+            build_signed(&moved, data.length >= 4 ? (int8_t)data.bytes[3] : 0);
             module_post(TEXT("DISPLAY"), built(&moved));
         }
         return;
@@ -210,11 +249,15 @@ void do_input(const struct request *request, struct builder *reply) {
     for (uint64_t index = 2; index < report_bytes; index++) {
         if (held[index] > 3 && !among(data.bytes, held[index])) {
             post_key(held[index], false, data.bytes[0]);
+            if (held[index] == repeating) {
+                repeat(0, 0);
+            }
         }
     }
     for (uint64_t index = 2; index < report_bytes; index++) {
         if (data.bytes[index] > 3 && !among(held, data.bytes[index])) {
             post_key(data.bytes[index], true, data.bytes[0]);
+            repeat(data.bytes[index], data.bytes[0]);
         }
     }
     memcpy(held, data.bytes, report_bytes);
