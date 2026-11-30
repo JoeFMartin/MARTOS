@@ -4,5 +4,6 @@ startup: bundle
 drives: PCI.010802
 operation: DRIVE
 operation: SIZE
+operation: PARTITION
 operation: READ
 operation: WRITE

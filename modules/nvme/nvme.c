@@ -189,6 +189,42 @@ void do_size(const struct request *request, struct builder *reply) {
     build_number(reply, field_mark, block_bytes);
 }
 
+// PARTITION: finds a part of the disk by its type, the 16 bytes in field 1. The
+// disk's partition table (GPT) is in block 1; each of its entries gives a type and,
+// at bytes 32 and 40, the partition's first and last block. The reply's record
+// PARTITION holds the first block and how many blocks there are.
+void do_partition(const struct request *request, struct builder *reply) {
+    const uint8_t *data = shared + data_page * page;
+    struct text type = record_part(request->record, 1, 0, 0);
+    uint64_t entries_at = 0;
+    uint64_t entry_count = 0;
+    uint64_t entry_bytes = 0;
+    if (transfer(0x02, 1, 1) && text_same((struct text){data, 8}, TEXT("EFI PART"))) {
+        memcpy(&entries_at, data + 72, 8);
+        memcpy(&entry_count, data + 80, 4);
+        memcpy(&entry_bytes, data + 84, 4);
+    }
+    uint64_t blocks = (entry_count * entry_bytes + block_bytes - 1) / block_bytes;
+    if (blocks == 0 || blocks * block_bytes > data_bytes || !transfer(0x02, entries_at, blocks)) {
+        reply_error(reply, TEXT("The disk has no partition table that can be read."));
+        return;
+    }
+    for (uint64_t entry = 0; entry < entry_count; entry++, data += entry_bytes) {
+        if (text_same((struct text){data, 16}, type)) {
+            uint64_t first = 0;
+            uint64_t last = 0;
+            memcpy(&first, data + 32, 8);
+            memcpy(&last, data + 40, 8);
+            build_record(reply, TEXT("OK"));
+            build_record(reply, TEXT("PARTITION"));
+            build_number(reply, field_mark, first);
+            build_number(reply, field_mark, last + 1 - first);
+            return;
+        }
+    }
+    reply_error(reply, TEXT("The disk has no such partition."));
+}
+
 // Carries out READ or WRITE. Field 1 holds, as values, the first block of each run of
 // blocks. For READ, field 2 holds the length of each run in blocks, and the reply has
 // a raw record DATA for each. For WRITE, a raw record with the data of each run comes

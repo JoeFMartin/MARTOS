@@ -548,11 +548,13 @@ DISK_SECTORS = 262144  # 128 MiB
 BUNDLE_SECTORS = 2048  # room for each copy of the start-up bundle: 1 MiB
 BOOT_AT = 2048  # the sector the boot partition starts at
 AREA_TYPE = b"MARTINOSSTORAGE1"  # the storage area's partition type; modules/storage/blocks.c has it too
+KEEPER_TYPE = b"MARTINOSKEEPER01"  # where memory moved to disk is kept; modules/keeper/keeper.c has it too
+KEEPER_SECTORS = 65536  # 32 MiB
 
 
 def disk_image(boot):
     """Returns a whole disk: a GPT partition table, the boot partition UEFI firmware
-    starts from, and after it the storage area, empty."""
+    starts from, after it the storage area, empty, and last the keeper's area."""
     last = DISK_SECTORS - 1
     area_at = BOOT_AT + len(boot) // SECTOR
 
@@ -561,7 +563,9 @@ def disk_image(boot):
 
     boot_type = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le  # EFI system partition
     entries = entry(boot_type, b"MartinOS boot   ", BOOT_AT, area_at - 1, "boot")
-    entries += entry(AREA_TYPE, b"MartinOS storage", area_at, last - 33, "storage")
+    keeper_at = last - 33 - KEEPER_SECTORS + 1
+    entries += entry(AREA_TYPE, b"MartinOS storage", area_at, keeper_at - 1, "storage")
+    entries += entry(KEEPER_TYPE, b"MartinOS keeper ", keeper_at, last - 33, "keeper")
     entries = entries.ljust(128 * 128, b"\0")
 
     def header(here, other, entries_at):

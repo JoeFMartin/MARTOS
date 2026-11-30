@@ -458,22 +458,13 @@ bool run_read(uint64_t first, uint64_t bytes, struct builder *to) {
     return true;
 }
 
-// The disk's partition table (GPT) is in disk block 1. Each of its entries gives a
-// type, 16 bytes, and at bytes 32 and 40 the partition's first and last disk block.
 // The storage area is the partition of this type, which build.py also knows.
 static const uint8_t area_type[16] = {'M', 'A', 'R', 'T', 'I', 'N', 'O', 'S',
                                       'S', 'T', 'O', 'R', 'A', 'G', 'E', '1'};
 
-static uint64_t number(const uint8_t *at, uint64_t bytes) {
-    uint64_t value = 0;
-    memcpy(&value, at, bytes);
-    return value;
-}
-
 // Finds the area on the disk, and how many of the disk's blocks make one of ours.
 static struct text find_area(void) {
     struct text answer = {};
-    struct text table = {};
     disk_begin(TEXT("SIZE"));
     if (!disk_send(&answer)) {
         return TEXT("The disk does not answer.");
@@ -483,23 +474,15 @@ static struct text find_area(void) {
         return TEXT("The disk's blocks do not fit the storage engine's.");
     }
     disk_fraction = block_bytes / disk_bytes;
-    if (!disk_read(1, 1, &table) || !text_same((struct text){table.bytes, 8}, TEXT("EFI PART"))) {
-        return TEXT("The disk has no partition table.");
+    disk_begin(TEXT("PARTITION"));
+    build_field(&message, (struct text){area_type, sizeof area_type});
+    if (!disk_send(&answer)) {
+        return TEXT("The disk has no storage area.");
     }
-    uint64_t entries_at = number(table.bytes + 72, 8);
-    uint64_t entry_count = number(table.bytes + 80, 4);
-    uint64_t entry_bytes = number(table.bytes + 84, 4);
-    if (!disk_read(entries_at, (entry_count * entry_bytes + disk_bytes - 1) / disk_bytes, &table)) {
-        return TEXT("The disk's partition table cannot be read.");
-    }
-    for (uint64_t entry = 0; entry < entry_count; entry++, table.bytes += entry_bytes) {
-        if (text_same((struct text){table.bytes, 16}, (struct text){area_type, 16})) {
-            area_at = number(table.bytes + 32, 8);
-            area.blocks = (number(table.bytes + 40, 8) + 1 - area_at) / disk_fraction;
-            return (struct text){};
-        }
-    }
-    return TEXT("The disk has no storage area.");
+    struct text found = set_find(answer, TEXT("PARTITION"));
+    area_at = text_number(record_part(found, 1, 0, 0));
+    area.blocks = text_number(record_part(found, 2, 0, 0)) / disk_fraction;
+    return (struct text){};
 }
 
 struct text blocks_open(void) {

@@ -441,6 +441,29 @@ static void answer_disk(struct text record, struct text request, struct builder 
         build_number(reply, field_mark, (uint64_t)_ftelli64(disk) / disk_block);
         build_number(reply, field_mark, disk_block);
     }
+    if (text_same(operation, TEXT("PARTITION"))) {
+        // As the driver does it: the table in block 1 says where its entries are.
+        static uint8_t entries[128 * 128];
+        uint64_t entries_at = 0;
+        _fseeki64(disk, disk_block + 72, SEEK_SET);
+        fread(&entries_at, 8, 1, disk);
+        _fseeki64(disk, (long long)entries_at * disk_block, SEEK_SET);
+        fread(entries, 1, sizeof entries, disk);
+        for (const uint8_t *entry = entries; entry < entries + sizeof entries; entry += 128) {
+            if (text_same((struct text){entry, 16}, record_part(record, 1, 0, 0))) {
+                uint64_t first = 0;
+                uint64_t last = 0;
+                memcpy(&first, entry + 32, 8);
+                memcpy(&last, entry + 40, 8);
+                build_record(reply, TEXT("PARTITION"));
+                build_number(reply, field_mark, first);
+                build_number(reply, field_mark, last + 1 - first);
+                return;
+            }
+        }
+        reply_error(reply, TEXT("The disk has no such partition."));
+        return;
+    }
     bool write = text_same(operation, TEXT("WRITE"));
     bool read = text_same(operation, TEXT("READ"));
     for (uint64_t run = 1; (read || write) && record_part(record, 1, run, 0).length > 0; run++) {
