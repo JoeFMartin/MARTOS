@@ -23,6 +23,7 @@ def command(*extra, image=IMAGE):
         *("-device", "qemu-xhci"),
         *("-device", "usb-kbd"),
         *("-device", "usb-mouse"),
+        *("-device", "intel-iommu"),  # so that devices can be confined to their drivers' memory
         # The serial port's text goes to this terminal and to the log file.
         *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),
         *("-serial", "chardev:serial"),

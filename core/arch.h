@@ -30,6 +30,19 @@ uint8_t arch_port(uint64_t port, uint8_t value, bool writing);
 // carries on regardless, restarts it the PC's old way if asked to, and stops.
 [[noreturn]] void arch_power(bool restart, uint64_t port, uint64_t value, uint64_t bytes);
 
+// Device confinement (spec section 4, "Hardware access for driver modules"): the
+// machine's own feature that keeps a device to the memory its driver was given.
+// confine_start turns it on, given where the firmware's tables say its registers are;
+// from then on no device on the bus reaches any memory until it is let. A domain is a
+// set of pages: confine_domain makes an empty one (0 if it cannot), confine_let adds
+// a page, confine_device lets the device at a place on the bus reach just that set,
+// and confine_end takes the device's leave away again and gives the domain back.
+bool confine_start(uint64_t registers);
+uint64_t confine_domain(void);
+bool confine_let(uint64_t domain, uint64_t physical);
+void confine_device(uint64_t domain, uint64_t place);
+void confine_end(uint64_t domain, uint64_t place);
+
 // Lets the core itself reach one page of a device, and returns where.
 void *arch_device(uint64_t physical);
 

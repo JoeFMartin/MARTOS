@@ -117,6 +117,10 @@ static void learn_account(void) {
     struct text reply = module_call(TEXT("ACCOUNTS"), built(&who));
     set_next(&reply, &status);
     struct text name = record_part(status, 1, 0, 0);
+    if (!text_same(record_part(status, 0, 0, 0), TEXT("OK"))) {
+        say(name, wrong); // why the account could not be learnt
+        return;
+    }
     account_length = name.length < sizeof account ? name.length : 0;
     memcpy(account, name.bytes, account_length);
 }

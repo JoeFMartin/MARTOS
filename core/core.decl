@@ -5,6 +5,7 @@ parameter: TURN NUMBER 1 100 2 live
 parameter: SPARE NUMBER 2 1000 20 live
 parameter: REPLYLIMIT NUMBER 1 86400 30 live
 parameter: ACCOUNTMEMORY NUMBER 1024 16777216 131072 live
+parameter: UNCONFINED TEXT - - NO load
 event: FAULTED WARNING
 event: OVERDUE WARNING
 operation: TIME
@@ -22,3 +23,4 @@ operation: HANDOVER
 operation: HOLD
 operation: SWAP
 operation: POWER
+operation: CONFINE

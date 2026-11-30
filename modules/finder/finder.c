@@ -115,6 +115,23 @@ static bool read_tables(struct text device, uint64_t granted_at, struct builder 
                 build_number(reply, subvalue_mark, 1);
             }
         }
+        if (text_same((struct text){table, 4}, TEXT("DMAR"))) {
+            // DMAR describes the hardware that confines devices to their drivers'
+            // memory (spec section 4): after 12 more bytes come structures, each with
+            // its kind and length, two bytes each; kind 0 gives, at byte 8, where the
+            // hardware's registers are.
+            for (uint64_t at = heading + 12; at + 16 <= number(table + 4, 4);
+                 at += number(table + at + 2, 2) > 0 ? number(table + at + 2, 2) : 16) {
+                if (number(table + at, 2) == 0) {
+                    build_record(reply, TEXT("CONFINER"));
+                    build_field(reply, TEXT("CONFINER"));
+                    build_field(reply, (struct text){});
+                    build_number(reply, field_mark, number(table + at + 8, 8));
+                    build_number(reply, subvalue_mark, page);
+                    break;
+                }
+            }
+        }
         // MCFG lists each PCI bus group: where its devices' registers are in memory,
         // its group number and its first and last bus.
         bool buses_listed = text_same((struct text){table, 4}, TEXT("MCFG"));
@@ -143,9 +160,9 @@ static void registers_write(uint64_t registers, uint64_t at, uint32_t value) {
     *(volatile uint32_t *)(registers + at) = value;
 }
 
-// Writes the record of one PCI device. Its memory is its page of bus registers and
-// then each stretch of memory it answers at; what else its driver needs is its maker
-// and model.
+// Writes the record of one PCI device. Its memory is its page of bus registers, then
+// each stretch of memory it answers at, and last BUS and its place on the bus (bus,
+// slot and function as one number); what else its driver needs is its maker and model.
 static void describe(struct text bus, uint64_t granted_at, uint64_t place, struct builder *reply) {
     uint64_t registers = granted_at + (place << 12);
     uint32_t identity = registers_read(registers, 0);
@@ -181,6 +198,9 @@ static void describe(struct text bus, uint64_t granted_at, uint64_t place, struc
         }
         stretch += wide ? 1 : 0;
     }
+    // Last, its place on the bus, which the core confines it by.
+    build_part(reply, value_mark, TEXT("BUS"));
+    build_number(reply, subvalue_mark, (text_number(record_part(bus, 5, 0, 0)) << 8) + place);
     build_field(reply, (struct text){});
     build_field(reply, (struct text){});
     build_digits(reply, identity & 0xffff, 16, 4);

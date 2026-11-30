@@ -265,6 +265,16 @@ verb is in HOME's vocabulary): the system account does not know the word. Not do
 sharing such a module with other accounts, changing its settings through the
 parameters module, and replacing it while it runs.
 
+Devices are confined. The device finder reports the machine's hardware for it (Intel's
+VT-d, from the firmware's DMAR table; QEMU has it with `-device intel-iommu`, which
+`py run.py` passes) and each PCI device's place on the bus. The core turns the
+hardware on before any device on the bus is given to a driver; from then on a device
+reaches only the memory its own driver has asked the core for, and nothing once its
+driver stops. A machine without that hardware is refused, with a plain message saying
+so and how to go on: the core's setting UNCONFINED, kept in the bundle, allows
+starting without, and then a critical alert says so at every start-up. AMD's
+equivalent is not driven yet.
+
 Shutting down and restarting are writes to the record MACHINE of the manager's file
 POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
 may, and the reader always asks first: a file's word in the vocabulary can say that
@@ -284,4 +294,4 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: sending a request without waiting for the reply,
-moving memory to disk, device confinement, more than one processor.
+moving memory to disk, more than one processor.

@@ -562,18 +562,54 @@ void do_start(const struct request *request, struct builder *reply) {
             why = start_module(name, module, (struct text){}, &answer);
         }
     }
-    // More devices are found as drivers are given theirs, so the count grows.
+    // More devices are found as drivers are given theirs, so the count grows. Before
+    // the first device on the bus is given to a driver, devices must be confined (spec
+    // section 4): the core turns that on when the finder has found the hardware for
+    // it. If the machine has none, the system goes no further, unless the core's
+    // setting UNCONFINED, which the bundle holds, says YES: then it says so, as a
+    // critical alert, at every start-up (spec section 8, "When device confinement is
+    // missing").
+    bool confined = false;
+    bool unconfined = false;
     for (uint64_t index = 0; why.length == 0 && index < device_count; index++) {
         struct device *device = &devices[index];
+        struct text record = {device->record, device->length};
         struct text name = {};
-        struct text module =
-            bundled(&name, record_part((struct text){device->record, device->length}, 1, 0, 0));
+        struct text module = bundled(&name, record_part(record, 1, 0, 0));
+        if (text_same(record_part(record, 1, 0, 0), TEXT("CONFINER"))) {
+            ask.length = 0;
+            build_record(&ask, TEXT("CONFINE"));
+            build_field(&ask, record_part(record, 3, 1, 1));
+            confined = send(TEXT("CORE"), &ask, &answer).length == 0;
+            name_set(device->driver, confined ? TEXT("CORE") : (struct text){});
+        }
+        bool on_bus = record.length > 4 && text_same((struct text){record.bytes, 4}, TEXT("PCI."));
+        if (on_bus && !confined) {
+            bool allowed = false;
+            for (struct text rest = bundle; set_next(&rest, &entry);) {
+                allowed =
+                    allowed || (text_same(record_part(entry, 0, 0, 0), TEXT("PARAMETERS")) &&
+                                text_same(record_part(entry, 1, 0, 0), TEXT("CORE.UNCONFINED")) &&
+                                text_same(record_part(entry, 2, 0, 0), TEXT("YES")));
+            }
+            if (!allowed) {
+                why = TEXT("This machine does not confine devices to their drivers' memory. In "
+                           "QEMU, add: -device intel-iommu. To start without, set "
+                           "CORE.UNCONFINED to YES.");
+                break;
+            }
+            confined = unconfined = true; // to be said once the system is up
+        }
         if (module.length > 0) {
             why = give(device, name, module);
         }
     }
     if (why.length == 0) {
         why = start_from_disk();
+    }
+    if (why.length == 0 && unconfined) {
+        event(event_unconfined,
+              TEXT("devices are not confined to their drivers' memory on this machine"));
     }
     if (why.length > 0) {
         // Start-up failed: say why in plain text, if the text display is there to say it.

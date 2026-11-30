@@ -55,6 +55,8 @@ struct copy {
     bool timed;               // its timer has run out and it has not yet been told
     bool held;                // it is being replaced: only the manager's calls reach it
     uint64_t limit;           // the most pages of memory it may have; 0 for no limit
+    uint64_t domain;          // the memory its device may reach (see confine_domain); 0 if none
+    uint64_t place;           // where on the bus that device is
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
@@ -228,6 +230,9 @@ static void stop(struct copy *copy) {
         copy->posts = ((const struct post *)memory_at(page))->next;
         page_give(page);
     }
+    if (copy->domain != 0) {
+        confine_end(copy->domain, copy->place); // before its memory goes to anyone else
+    }
     space_destroy(copy->space);
     *copy = (struct copy){};
     if (current == copy) {
@@ -240,7 +245,8 @@ static void stop(struct copy *copy) {
 // then its length. Device registers can be written; the firmware's tables can only be
 // read; nothing else that is the machine's memory can be handed out this way (spec
 // section 4, "Hardware access for driver modules"). A value that begins PORTS is
-// instead the device's I/O ports: the first, then how many.
+// instead the device's I/O ports: the first, then how many; one that begins BUS is the
+// device's place on the bus, by which it is confined.
 static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
     if (first != nullptr) {
         *first = copy->granted_end;
@@ -251,6 +257,16 @@ static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
         if (text_same(record_part(memory, 0, value, 1), TEXT("PORTS"))) {
             copy->ports = length;
             copy->port_count = text_number(record_part(memory, 0, value, 3));
+            continue;
+        }
+        if (text_same(record_part(memory, 0, value, 1), TEXT("BUS"))) {
+            // The device is one that reads and writes memory itself: from now on it
+            // reaches only what its driver asks the core for (spec section 4).
+            copy->place = length;
+            copy->domain = copy->domain != 0 ? copy->domain : confine_domain();
+            if (copy->domain != 0) {
+                confine_device(copy->domain, copy->place);
+            }
             continue;
         }
         enum memory_kind kind = memory_kind(physical, length);
@@ -352,7 +368,7 @@ static struct text start(struct text module, struct text account, struct span im
     for (uint64_t at = 0; at < module.length; at++) {
         owned = owned || module.bytes[at] == '@';
     }
-    for (struct copy *other = copies; other < copies + most_copies; other++) {
+    for (struct copy *other = copies; copy_of.length > 0 && other < copies + most_copies; other++) {
         const struct name *acting = other->serving != nullptr ? &other->acting : &other->account;
         if (other->state == calling && text_same(name_text(&other->wanted), copy_of) &&
             (!owned || text_same(name_text(acting), account))) {
@@ -470,6 +486,9 @@ static void core_operation(struct copy *caller, struct span request) {
                 if (caller->granted_end != device_base) {
                     build_number(&reply, mark, space_find(caller->space, caller->memory_end));
                     mark = value_mark;
+                }
+                if (caller->domain != 0) {
+                    confine_let(caller->domain, space_find(caller->space, caller->memory_end));
                 }
             }
         }
@@ -593,6 +612,13 @@ static void core_operation(struct copy *caller, struct span request) {
                 offer(fresh);
             }
         }
+    } else if (text_same(operation, TEXT("CONFINE"))) {
+        // CONFINE: turns device confinement on. Field 1 is where the registers of
+        // the machine's hardware for it are, as the device finder read from the
+        // firmware's tables.
+        why = confine_start(text_number(record_part(record, 1, 0, 0)))
+                  ? (struct text){}
+                  : TEXT("The machine's device confinement could not be turned on.");
     } else if (text_same(operation, TEXT("POWER"))) {
         // POWER: the end of shutting down (spec section 8). Field 1 is OFF or RESTART;
         // fields 2 to 4 are the I/O port to write to, the value, and how many bytes
