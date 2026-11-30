@@ -122,3 +122,24 @@
 < ID  TEXT^HEADING
 < 1   Buy m~
 < 2   Call ~
+
+# A field's several values are shown one under another. READ shows records as they
+# are: a line for each field that holds anything, under its name, and a line for each
+# further value.
+> SET^JOTTINGS^3^^^TEXT^eggs]flour]milk
+< OK^1 record set
+> LIST^JOTTINGS^3
+< OK^
+< ID  TEXT^HEADING
+< 3   eggs
+<     flour
+<     milk
+> READ^JOTTINGS^3]1
+< OK^
+< JOTTINGS 3^HEADING
+< TEXT  eggs
+<       flour
+<       milk
+< 
+< JOTTINGS 1^HEADING
+< TEXT  Buy milk

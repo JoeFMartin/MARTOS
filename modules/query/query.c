@@ -483,6 +483,109 @@ void do_names(const struct request *request, struct builder *reply) {
     }
 }
 
+// How many values a field holds: one at least.
+static uint64_t values_in(struct text field) {
+    uint64_t count = 1;
+    for (uint64_t at = 0; at < field.length; at++) {
+        count += field.bytes[at] == value_mark ? 1 : 0;
+    }
+    return count;
+}
+
+// What a column of a table shows of a row: one value of the field its name stands
+// for, as it is shown.
+static struct text cell_of(struct text row, const struct meaning *column, uint64_t value) {
+    struct text cell = record_part(record_part(row, column->field, 0, 0), 0, value, 0);
+    return column->time && cell.length > 0 ? time_shown(cell) : cell;
+}
+
+// Makes each column of a table as wide as its dictionary says, or else as its widest
+// value or its heading; in a later portion of a stream, as wide as the first portion
+// made it, if that is wider. A table wider than whoever shows it has room for is then
+// narrowed, its widest column giving way first, down to a few characters each.
+static void fit(struct meaning *columns, uint64_t column_count, const struct text *rows,
+                uint64_t row_count, uint64_t across, bool later) {
+    uint64_t total = 2 * (column_count - 1);
+    for (uint64_t column = 0; column < column_count; column++) {
+        struct meaning *meaning = &columns[column];
+        bool given = meaning->width != 0;
+        for (uint64_t row = 0; !given && row < row_count; row++) {
+            uint64_t values = values_in(record_part(rows[row], meaning->field, 0, 0));
+            for (uint64_t value = 1; value <= values; value++) {
+                uint64_t length = cell_of(rows[row], meaning, value).length;
+                meaning->width = length > meaning->width ? length : meaning->width;
+            }
+        }
+        uint64_t before = later ? text_number(record_part(stream, 0, 2, 3 + column)) : 0;
+        meaning->width =
+            meaning->heading.length > meaning->width ? meaning->heading.length : meaning->width;
+        meaning->width = before > meaning->width ? before : meaning->width;
+        total += meaning->width;
+    }
+    while (across > 0 && total > across) {
+        struct meaning *widest = &columns[0];
+        for (uint64_t column = 1; column < column_count; column++) {
+            widest = columns[column].width > widest->width ? &columns[column] : widest;
+        }
+        if (widest->width <= 4) {
+            break;
+        }
+        widest->width--;
+        total--;
+    }
+}
+
+// Adds a table's lines to a reply: the headings, unless they went with an earlier
+// portion, and then each row. A row whose fields hold several values takes a line for
+// each, the values one under another; numbers stand to the right of their column; an
+// entry too long for its column is cut, and ends in a mark that says so.
+static void lines(struct builder *reply, const struct meaning *columns, uint64_t column_count,
+                  const struct text *rows, uint64_t row_count, bool headings) {
+    for (uint64_t row = headings ? 0 : 1; row <= row_count; row++) {
+        uint64_t deep = 1;
+        for (uint64_t column = 0; row > 0 && column < column_count; column++) {
+            uint64_t values = values_in(record_part(rows[row - 1], columns[column].field, 0, 0));
+            deep = values > deep ? values : deep;
+        }
+        for (uint64_t value = 1; value <= deep; value++) {
+            build_record(reply, (struct text){});
+            for (uint64_t column = 0; column < column_count; column++) {
+                const struct meaning *meaning = &columns[column];
+                struct text cell =
+                    row == 0 ? meaning->heading : cell_of(rows[row - 1], meaning, value);
+                bool cut = cell.length > meaning->width && meaning->width > 0;
+                uint64_t length = cut ? meaning->width - 1 : cell.length;
+                bool right = meaning->number && row > 0;
+                build_text(reply, column > 0 ? TEXT("  ") : (struct text){});
+                for (uint64_t pad = length; right && pad < meaning->width; pad++) {
+                    build_text(reply, TEXT(" "));
+                }
+                for (uint64_t at = 0; at < length; at++) {
+                    // The parts of one value are shown with commas between them.
+                    uint8_t byte = cell.bytes[at] == subvalue_mark ? ',' : cell.bytes[at];
+                    build_text(reply, (struct text){&byte, 1});
+                }
+                build_text(reply, cut ? TEXT("~") : (struct text){});
+                for (uint64_t pad = length + (cut ? 1 : 0); !right && pad < meaning->width; pad++) {
+                    build_text(reply, TEXT(" "));
+                }
+            }
+            // No spaces at the end of a line. Adding nothing brings the record's length
+            // up to date.
+            while (reply->length > 0 && reply->bytes[reply->length - 1] == ' ') {
+                reply->length--;
+            }
+            build_text(reply, (struct text){});
+            if (row == 0) {
+                build_field(reply, TEXT("HEADING")); // the kind of line, for whoever shows it
+            }
+        }
+    }
+    if (reply->full) {
+        reply_error(reply, TEXT("That is more than one reply can hold."));
+    }
+}
+
 // LIST: shows the chosen records as a table: a column for each name of the names
 // clause, or with none, for the identifier and every name in the dictionary.
 void do_list(const struct request *request, struct builder *reply) {
@@ -519,82 +622,81 @@ void do_list(const struct request *request, struct builder *reply) {
             return;
         }
     }
-    // A column is as wide as its dictionary says, or else as its widest entry.
-    for (uint64_t column = 0; column < column_count; column++) {
-        struct meaning *meaning = &columns[column];
-        bool given = meaning->width != 0;
-        for (uint64_t index = 0; !given && index < chosen_count; index++) {
-            uint64_t length = record_part(chosen[index], meaning->field, 0, 0).length;
-            meaning->width = length > meaning->width ? length : meaning->width;
-        }
-        meaning->width =
-            meaning->heading.length > meaning->width ? meaning->heading.length : meaning->width;
-    }
     // In a stream, the headings come with the first portion only, and the columns keep
     // the widths that portion gave them.
     static uint8_t widths_bytes[128];
     struct builder widths = {.bytes = widths_bytes, .capacity = sizeof widths_bytes};
     struct text position = record_part(stream, 0, 1, 0);
     bool later = text_same(position, TEXT("MORE")) || text_same(position, TEXT("LAST"));
-    uint64_t across = text_number(record_part(request->record, clause_across, 0, 0));
-    uint64_t total = 2 * (column_count - 1);
-    for (uint64_t column = 0; column < column_count; column++) {
-        uint64_t before = text_number(record_part(stream, 0, 2, 3 + column));
-        columns[column].width =
-            later && before > columns[column].width ? before : columns[column].width;
-        total += columns[column].width;
-    }
-    // A table wider than whoever shows it has room for is narrowed, its widest column
-    // giving way first, down to a few characters each.
-    while (across > 0 && total > across) {
-        struct meaning *widest = &columns[0];
-        for (uint64_t column = 1; column < column_count; column++) {
-            widest = columns[column].width > widest->width ? &columns[column] : widest;
-        }
-        if (widest->width <= 4) {
-            break;
-        }
-        widest->width--;
-        total--;
-    }
+    fit(columns, column_count, chosen, chosen_count,
+        text_number(record_part(request->record, clause_across, 0, 0)), later);
     build_record(&widths, (struct text){});
     for (uint64_t column = 0; column < column_count; column++) {
         build_number(&widths, subvalue_mark, columns[column].width);
     }
     reply_begin(reply);
     reply_carry(reply, carried + chosen_count, (struct text){widths_bytes + 4, widths.length - 4});
-    for (uint64_t row = later ? 1 : 0; row <= chosen_count; row++) {
-        build_record(reply, (struct text){});
-        for (uint64_t column = 0; column < column_count; column++) {
-            const struct meaning *meaning = &columns[column];
-            struct text cell =
-                row == 0 ? meaning->heading : record_part(chosen[row - 1], meaning->field, 0, 0);
-            cell = meaning->time && row > 0 ? time_shown(cell) : cell;
-            // An entry too long for its column is cut, and ends in a mark that says so.
-            bool cut = cell.length > meaning->width && meaning->width > 0;
-            uint64_t length = cut ? meaning->width - 1 : cell.length;
-            bool right = meaning->number && row > 0;
-            build_text(reply, column > 0 ? TEXT("  ") : (struct text){});
-            for (uint64_t pad = length; right && pad < meaning->width; pad++) {
-                build_text(reply, TEXT(" "));
-            }
-            for (uint64_t at = 0; at < length; at++) {
-                // Several values in one field are shown with commas between them.
-                uint8_t byte = cell.bytes[at] >= subvalue_mark ? ',' : cell.bytes[at];
-                build_text(reply, (struct text){&byte, 1});
-            }
-            build_text(reply, cut ? TEXT("~") : (struct text){});
-            for (uint64_t pad = length + (cut ? 1 : 0); !right && pad < meaning->width; pad++) {
-                build_text(reply, TEXT(" "));
-            }
+    lines(reply, columns, column_count, chosen, chosen_count, !later);
+}
+
+// READ: shows each chosen record as it is: a line for each field that holds anything,
+// under the name the dictionary gives the field, or else its number, and a line for
+// each further value of it.
+void do_read(const struct request *request, struct builder *reply) {
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    reply_carry(reply, carried + chosen_count, (struct text){});
+    for (uint64_t index = 0; index < chosen_count; index++) {
+        struct text record = chosen[index];
+        struct text labels[64];
+        uint8_t numbers[64][8];
+        uint64_t fields = 1;
+        uint64_t wide = 0;
+        for (uint64_t at = 0; at < record.length; at++) {
+            fields += record.bytes[at] == field_mark ? 1 : 0;
         }
-        // No spaces at the end of a line. Adding nothing brings the record's length up to date.
-        while (reply->length > 0 && reply->bytes[reply->length - 1] == ' ') {
-            reply->length--;
+        fields = fields < 64 ? fields : 64;
+        // What each field is called: the dictionary's name for it, or its number.
+        for (uint64_t field = 1; field < fields; field++) {
+            struct text entry = {};
+            struct builder number = {.bytes = numbers[field], .capacity = sizeof numbers[field]};
+            build_record(&number, (struct text){});
+            build_number(&number, 0, field);
+            labels[field] = (struct text){numbers[field] + 4, number.length - 4};
+            for (struct text rest = names; set_next(&rest, &entry);) {
+                if (record_part(entry, 1, 0, 0).length > 0 &&
+                    text_number(record_part(entry, 1, 0, 0)) == field) {
+                    labels[field] = record_part(entry, 0, 0, 0);
+                    break;
+                }
+            }
+            bool holds = record_part(record, field, 0, 0).length > 0;
+            wide = holds && labels[field].length > wide ? labels[field].length : wide;
         }
-        build_text(reply, (struct text){});
-        if (row == 0) {
-            build_field(reply, TEXT("HEADING")); // what kind of line it is, for whoever shows it
+        if (index > 0) {
+            build_record(reply, (struct text){});
+        }
+        build_record(reply, file.name);
+        build_text(reply, TEXT(" "));
+        build_text(reply, record_part(record, 0, 0, 0));
+        build_field(reply, TEXT("HEADING"));
+        for (uint64_t field = 1; field < fields; field++) {
+            struct text held = record_part(record, field, 0, 0);
+            for (uint64_t value = 1; held.length > 0 && value <= values_in(held); value++) {
+                struct text part = record_part(held, 0, value, 0);
+                build_record(reply, value == 1 ? labels[field] : (struct text){});
+                for (uint64_t pad = value == 1 ? labels[field].length : 0; pad < wide + 2; pad++) {
+                    build_text(reply, TEXT(" "));
+                }
+                for (uint64_t at = 0; at < part.length; at++) {
+                    uint8_t byte = part.bytes[at] == subvalue_mark ? ',' : part.bytes[at];
+                    build_text(reply, (struct text){&byte, 1});
+                }
+            }
         }
     }
     if (reply->full) {
