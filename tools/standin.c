@@ -27,6 +27,12 @@
 // name, and stays until the test ends. A module that drives the display gets a screen of 1280 by
 // 800 pixels at device_base; when the environment names a file in MARTINOS_SCREEN, the display
 // module's screen is written there at the end, as a PPM picture.
+//
+// Compiled with BUILT defined, no module is linked in. The module is one the system's
+// own compiler built (spec section 10): the environment names it in MARTINOS_MODULE and
+// the file holding its image in MARTINOS_CODE. And
+//     standin --code MODULE <disk image> <file> ACCOUNT
+// writes the image of a module installed on a disk, for an account, to a file.
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +41,14 @@
 #undef TEXT // Windows has a TEXT of its own; the one meant here is the runtime library's
 
 #include "abi.h"
+#ifdef BUILT
+#define module_name linked_name // no module is linked in, so its name is learnt at the start
+#endif
 #include "module.h"
+#ifdef BUILT
+#undef module_name
+static struct text module_name;
+#endif
 
 uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_t third,
                    uint64_t fourth);
@@ -696,10 +709,109 @@ static void save_screen(void) {
     }
 }
 
+#ifdef BUILT
+// The module's image is entered as the core would enter it. Where it traps into the
+// core the processor stops it, this computer's system not knowing that trap, and the
+// trap is carried out here: the arguments are in rdi, rsi, rdx, rcx and r8, and the
+// result goes in rax (runtime/abi.h).
+static uint64_t image_from, image_to;
+
+static LONG CALLBACK trapped(EXCEPTION_POINTERS *stopped) {
+    CONTEXT *at = stopped->ContextRecord;
+    const uint8_t *instruction = (const uint8_t *)at->Rip;
+    if (at->Rip < image_from || at->Rip >= image_to || instruction[0] != 0xcd ||
+        instruction[1] != 0x80) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    at->Rax = core_trap((enum trap)at->Rdi, at->Rsi, at->Rdx, at->Rcx, at->R8);
+    at->Rip += 2;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+[[noreturn]] void module_entry(void) {
+    // The image is an ELF file: at 24 its entry, at 32 where its programs are, at 56 how
+    // many; of each program, at 0 its type (1: to be loaded), at 8 where it is in the
+    // file, at 16 its address, at 32 its bytes in the file and at 40 its bytes in memory.
+    const char *path = getenv("MARTINOS_CODE");
+    FILE *file = path != NULL ? fopen(path, "rb") : NULL;
+    static uint8_t image[16 << 20];
+    uint64_t length = file != NULL ? fread(image, 1, sizeof image, file) : 0;
+    uint64_t entry = 0, programs = 0;
+    uint16_t program_count = 0;
+    if (length < 64) {
+        stop("MARTINOS_CODE names no image");
+    }
+    memcpy(&entry, image + 24, 8);
+    memcpy(&programs, image + 32, 8);
+    memcpy(&program_count, image + 56, 2);
+    image_from = UINT64_MAX;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint64_t index = 0; index < program_count; index++) {
+            const uint8_t *program = image + programs + index * 56;
+            uint64_t at = 0, address = 0, file_bytes = 0, memory_bytes = 0;
+            memcpy(&at, program + 8, 8);
+            memcpy(&address, program + 16, 8);
+            memcpy(&file_bytes, program + 32, 8);
+            memcpy(&memory_bytes, program + 40, 8);
+            if (program[0] != 1) {
+                continue;
+            }
+            if (pass == 0) {
+                image_from = address < image_from ? address : image_from;
+                image_to = address + memory_bytes > image_to ? address + memory_bytes : image_to;
+            } else {
+                memcpy((void *)address, image + at, file_bytes);
+            }
+        }
+        image_from &= ~(uint64_t)0xffff;
+        if (pass == 0 && VirtualAlloc((void *)image_from, image_to - image_from,
+                                      MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) == NULL) {
+            stop("the image cannot be put where it says");
+        }
+    }
+    AddVectoredExceptionHandler(1, trapped);
+    ((void (*)(void))entry)();
+    exit(0);
+}
+
+// Writes the image of a module installed on the disk to a file.
+static void code_out(const char *name, const char *path) {
+    static uint8_t request[256];
+    struct builder ask = {.bytes = request, .capacity = sizeof request};
+    uint8_t *answered = malloc(region_bytes);
+    struct text record = {};
+    struct text why = {};
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("CODE"));
+    build_field(&ask, (struct text){(const uint8_t *)name, strlen(name)});
+    struct text reply = {answered,
+                         answer(TEXT("TEST"), TEXT("STORAGE"), built(&ask), answered, false)};
+    FILE *file = fopen(path, "wb");
+    if (reply_failed(&reply, &why) || !set_next(&reply, &record) || file == NULL) {
+        stop("the disk has no such module, or the file cannot be written");
+    }
+    struct text code = record_raw(set_find(record_raw(record), TEXT("CODE")));
+    fwrite(code.bytes, 1, code.length, file);
+    fclose(file);
+}
+#endif
+
 int main(int count, char **arguments) {
     serving = count == 2 && strcmp(arguments[1], "--serve") == 0;
     hub_in = GetStdHandle(STD_INPUT_HANDLE);
     hub_out = GetStdHandle(STD_OUTPUT_HANDLE);
+#ifdef BUILT
+    const char *named = getenv("MARTINOS_MODULE");
+    module_name = (struct text){(const uint8_t *)named, named != NULL ? strlen(named) : 0};
+    if (count == 6 && strcmp(arguments[1], "--code") == 0) {
+        if ((disk = fopen(arguments[3], "r+b")) == NULL) {
+            stop("the disk image cannot be opened");
+        }
+        strncpy(acting, arguments[5], sizeof acting - 1);
+        code_out(arguments[2], arguments[4]);
+        return 0;
+    }
+#endif
     if (!serving && (count < 2 || (test = fopen(arguments[1], "rb")) == NULL)) {
         stop("usage: standin <test file> [disk image]");
     }

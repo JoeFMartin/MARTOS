@@ -1,4 +1,7 @@
-"""Builds MartinOS from source into a disk image that QEMU can start:  py build.py"""
+"""Builds MartinOS from source into a disk image that QEMU can start:  py build.py
+
+py build.py self  goes on to make the disk again with every module as the system's own
+compiler builds it (spec section 10), in place of what Clang built; the core stays Clang's."""
 
 import hashlib
 import os
@@ -300,6 +303,18 @@ def build_standin(name):
         # This computer's own C library has these two, so the runtime library's get other names here.
         "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset",
         f"-I{ROOT / 'runtime'}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
+    )  # fmt: skip
+    return program
+
+
+def build_built():
+    """Builds the stand-in with no module linked in: it runs a module's image as the
+    system's own compiler made it (spec section 10), to test that compiler's work."""
+    program = BUILD / "host" / "built.exe"
+    run(
+        tool("clang"), "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-DBUILT",
+        "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset",
+        f"-I{ROOT / 'runtime'}", ROOT / "runtime" / "record.c", ROOT / "tools" / "standin.c", "-o", program,
     )  # fmt: skip
     return program
 
@@ -611,18 +626,37 @@ def disk_image(boot):
     return bytes(disk)
 
 
-def main():
-    shutil.rmtree(BUILD, ignore_errors=True)
-    # One tool formats all source the same way (spec section 9).
-    sources = [
-        path
-        for folder in ("core", "runtime", "modules", "tools")
-        for path in (ROOT / folder).rglob("*.[ch]")
-    ]
-    run(tool("clang-format"), "-i", *sources)
-    core, core_form = build_core()
-    modules = build_modules()
-    modules["CORE"] = core_form
+def records_of(records):
+    """Returns the records of a set (see record_set)."""
+    found = []
+    while records:
+        length = struct.unpack("<I", records[:4])[0]
+        found.append(records[4 : 4 + length])
+        records = records[4 + length :]
+    return found
+
+
+def own_compiled(module, owner, compiler="compiler.exe", environment=None):
+    """Has the system's own compiler, run on this computer with the stand-in for the
+    core, build a module from the source on a copy of the built disk. Returns the file
+    the module's image was written to, or None, having said why, if it did not compile."""
+    disk = BUILD / "compile.img"
+    image = BUILD / "host" / f"{module}.image"
+    script = BUILD / "compile.txt"
+    shutil.copyfile(IMAGE, disk)
+    script.write_text(f"= {owner}\n> COMPILE^^{module.upper()}\n< OK^*\n")
+    host = BUILD / "host"
+    result = subprocess.run([host / compiler, script, disk], capture_output=True, text=True, env=environment)
+    if result.returncode == 0:
+        result = subprocess.run([host / "built.exe", "--code", module.upper(), disk, image, owner], capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"modules/{module}: the system's compiler does not build it\n{result.stderr}")
+    return image if result.returncode == 0 else None
+
+
+def write_image(core, modules):
+    """Writes the disk image: the boot partition with the core and the start-up bundle,
+    and room for the storage area, which fill_storage fills."""
     # The start-up bundle is a set of records, each the name of a system file and then
     # a record of that file: the modules whose declarations say "startup: bundle", and
     # their settings. It is kept twice, each copy with room to grow, so that the running
@@ -657,10 +691,37 @@ def main():
     heading = record_set([heading.replace("^", "\xfe").encode("latin-1")])
     assert len(heading) + len(bundle) <= room, "the bundle has outgrown its room"
     IMAGE.write_bytes(disk_image(volume(heading + bundle)[0]))
+
+
+def main():
+    shutil.rmtree(BUILD, ignore_errors=True)
+    # One tool formats all source the same way (spec section 9).
+    sources = [
+        path
+        for folder in ("core", "runtime", "modules", "tools")
+        for path in (ROOT / folder).rglob("*.[ch]")
+    ]
+    run(tool("clang-format"), "-i", *sources)
+    core, core_form = build_core()
+    modules = build_modules()
+    modules["CORE"] = core_form
+    write_image(core, modules)
     for source in (ROOT / "modules").iterdir():
         build_standin(source.name)
+    build_built()
     fill_storage(IMAGE, modules)
     reports()
+    if "self" in sys.argv[1:]:
+        for name, (code, bundled, settings, owner) in modules.items():
+            image = own_compiled(name.lower(), owner) if name != "CORE" else None
+            if name != "CORE" and image is None:
+                sys.exit(f"The system's own compiler does not build {name}")
+            if image is not None:
+                kept = [record for record in records_of(code) if not record.startswith(b"CODE" + FIELD)]
+                modules[name] = (record_set([*kept, b"CODE" + FIELD + image.read_bytes()]), bundled, settings, owner)
+        write_image(core, modules)
+        fill_storage(IMAGE, modules)
+        print("Every module is as the system's own compiler builds it")
     print(f"Built {IMAGE.relative_to(ROOT)}")
 
 

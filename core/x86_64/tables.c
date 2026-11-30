@@ -111,6 +111,14 @@ void interrupt_arrived(struct context *context) {
         trace(TEXT("  error"), context->error);
         trace(TEXT("  at"), context->rip);
         trace(TEXT("  touching"), cpu_fault_address());
+        // And how it got there: whatever on its stack reads as a place in the core's
+        // code, most of which are where the functions on the way are to return to.
+        const uint64_t *stack = (const uint64_t *)context->rsp;
+        for (uint64_t index = 0; index < 64; index++) {
+            if (stack[index] >> 31 == UINT64_MAX >> 31 && stack[index] != context->rip) {
+                trace(TEXT("  from, perhaps"), stack[index]);
+            }
+        }
         arch_halt();
     }
     copy_enter();

@@ -1214,12 +1214,15 @@ static void bundle_keep(void) {
     }
     for (struct text rest = bundle; set_next(&rest, &entry);) {
         struct text name = record_part(entry, 1, 0, 0);
-        if (text_same(record_part(entry, 0, 0, 0), TEXT("MODULES")) &&
-            stored(TEXT("CODE"), name, &module).length == 0) {
-            build_record(&fresh, TEXT("MODULES"));
-            build_field(&fresh, name);
-            build_field(&fresh, module);
+        if (!text_same(record_part(entry, 0, 0, 0), TEXT("MODULES"))) {
+            continue;
         }
+        if (stored(TEXT("CODE"), name, &module).length > 0) {
+            return; // a bundle short of a module would not start: the one there stays
+        }
+        build_record(&fresh, TEXT("MODULES"));
+        build_field(&fresh, name);
+        build_field(&fresh, module);
     }
     build_record(&ask, TEXT("SCAN"));
     build_field(&ask, TEXT("PARAMETERS"));

@@ -1,9 +1,13 @@
-"""Tests MartinOS:  py test.py
+"""Tests MartinOS:  py test.py     (py test.py system  runs only the whole-system test)
 
 First each module alone: every file in tests/<module>/ is run through that module on
 this computer, with a stand-in for the core (tools/standin.c) and a copy of the built disk.
 A line "restart" in such a file starts the module afresh, with the disk as it was left;
 "restart" and another module's name carries on with that module instead.
+
+Then every module again, as the system's own compiler builds it: the compiler module,
+run the same way, compiles each module from the source on the built disk, and the
+module's tests are run on the result.
 
 Then the whole system, from tests/system.txt: a copy of the built image is started in
 QEMU without a window. The serial port must say each of the file's first lines, in
@@ -13,6 +17,7 @@ file is a test for the storage engine, run on the disk QEMU leaves behind, to se
 what was typed took effect and was all written before the power went."""
 
 import json
+import os
 import re
 import shutil
 import socket
@@ -20,7 +25,7 @@ import subprocess
 import sys
 import time
 
-from build import BUILD, IMAGE, ROOT
+from build import BUILD, IMAGE, ROOT, own_compiled
 from run import SERIAL_LOG, command
 
 SECONDS = 60  # how long the system gets to say everything
@@ -42,20 +47,60 @@ def press(qemu, character):
 
 
 failed = False
-for test in sorted((ROOT / "tests").glob("*/*.txt")):
-    disk = BUILD / "test.img"
-    shutil.copyfile(IMAGE, disk)
-    # Split at the restart lines: the parts, with a module's name or None between them.
-    parts = re.split(r"\nrestart(?: (\w+))?\n", test.read_text())
-    for part, module in zip(parts[::2], [None, *parts[1::2]]):
-        program = BUILD / "host" / f"{module or test.parent.name}.exe"
-        script = BUILD / "test-part.txt"
-        script.write_text(part + "\n")
-        result = subprocess.run([program, script, disk], capture_output=True, text=True)
-        print(f"{test.relative_to(ROOT)}: {result.stdout.strip() or 'stopped early'}")
-        if result.returncode != 0:
-            print(result.stderr)
-            failed = True
+
+
+def run(program, script_text, disk, environment=None):
+    """Runs one program of build/host on a test script and a disk. Returns the result."""
+    script = BUILD / "test-part.txt"
+    script.write_text(script_text + "\n")
+    return subprocess.run([BUILD / "host" / program, script, disk], capture_output=True, text=True, env=environment)
+
+
+def run_tests(tests, program_of, label="", environment=None):
+    """Runs test files, each on a fresh copy of the built disk. program_of gives the
+    program that stands for a module."""
+    global failed
+    for test in tests:
+        disk = BUILD / "test.img"
+        shutil.copyfile(IMAGE, disk)
+        # Split at the restart lines: the parts, with a module's name or None between them.
+        parts = re.split(r"\nrestart(?: (\w+))?\n", test.read_text())
+        for part, module in zip(parts[::2], [None, *parts[1::2]]):
+            result = run(program_of(module or test.parent.name), part, disk, environment)
+            print(f"{test.relative_to(ROOT)}{label}: {result.stdout.strip() or 'stopped early'}")
+            if result.returncode != 0:
+                print(result.stderr)
+                failed = True
+
+
+ALONE = "system" not in sys.argv[1:]  # whether the modules are tested alone first
+if ALONE:
+    run_tests(sorted((ROOT / "tests").glob("*/*.txt")), lambda module: f"{module}.exe")
+
+# Then the system's own compiler (spec section 10): it builds every module, and each
+# module's tests are run again on what it built, in place of what Clang built. Last,
+# the compiler as it built itself builds itself again: the two must be the same.
+
+
+for declaration in sorted((ROOT / "modules").glob("*/*.decl")) if ALONE else []:
+    module = declaration.stem
+    owner = (re.findall(r"^owner: (\w+)", declaration.read_text(), re.MULTILINE) + ["SYSTEM"])[0]
+    image = own_compiled(module, owner)
+    failed = failed or image is None
+    if image:
+        environment = {**os.environ, "MARTINOS_MODULE": module.upper(), "MARTINOS_CODE": str(image)}
+        run_tests(
+            sorted((ROOT / "tests" / module).glob("*.txt")),
+            lambda name: "built.exe" if name == module else f"{name}.exe",
+            " (as the system's compiler built it)",
+            environment,
+        )
+        if module == "compiler":
+            first = image.read_bytes()
+            again = own_compiled(module, owner, "built.exe", environment)
+            same = again is not None and again.read_bytes() == first
+            print(f"modules/compiler: built by itself, it builds itself {'the same' if same else 'DIFFERENTLY'}")
+            failed = failed or not same
 
 lines = (ROOT / "tests" / "system.txt").read_text().splitlines()
 typed = [line[5:] for line in lines if line.startswith("type ")]

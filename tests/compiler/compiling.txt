@@ -1,0 +1,43 @@
+# The compiler: a module's source records become its built form, which is installed.
+# test.py then goes further: it has this compiler build every module, and runs each
+# module's own tests on what was built.
+= SYSTEM
+> COMPILE^^parameters
+< OK^PARAMETERS compiled: * bytes.
+> COMPILE^^NOSUCH
+< ERROR^The file SOURCE has no source for a module called NOSUCH
+
+# What is wrong in the source is said with its place, and nothing is installed.
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> PARAMETERS/PARAMETERS.C^#include "declared.h"^void do_read(const struct request *request, struct builder *reply) %7B^    reply->length = missing + 1;^%7D
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^PARAMETERS
+< ERROR^PARAMETERS/PARAMETERS.C line 3: Nothing here is called missing
+
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> PARAMETERS/PARAMETERS.C^#include "declared.h"^void do_read(const struct request *request, struct builder *reply) %7B^    reply->length = 1 +;^%7D
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^PARAMETERS
+< ERROR^PARAMETERS/PARAMETERS.C line 3: The compiler expected a value, not ;
+
+# A function the declaration promises but the source does not have.
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> PARAMETERS/PARAMETERS.C^#include "declared.h"
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^PARAMETERS
+< ERROR^Nothing in the source defines do_*
