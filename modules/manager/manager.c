@@ -1137,6 +1137,140 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
     return why;
 }
 
+// Removes from a file the records whose identifiers are given, as values. Nothing is
+// kept of them for undoing: what installing a module wrote is not a user's change.
+static struct text take_out(struct text file, struct text identifiers) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("DELETE"));
+    build_field(&ask, file);
+    build_field(&ask, identifiers);
+    build_field(&ask, (struct text){});
+    build_field(&ask, TEXT("NONE"));
+    return identifiers.length > 0 ? send(TEXT("STORAGE"), &ask, &answer) : (struct text){};
+}
+
+// Says why a module cannot be removed: because the system or another module depends on
+// it, or it is running. Returns nothing if it can be. Its record in the module index
+// is entry; the index, the vocabulary and the running copies are those of the account
+// the request is made for, which for the system account are the system's.
+static struct text needed(const struct request *request, struct text name, struct text entry) {
+    static uint8_t bytes[200];
+    struct builder said = {.bytes = bytes, .capacity = sizeof bytes};
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text startup = record_part(entry, 3, 0, 0);
+    struct text set = {};
+    struct text other = {};
+    if (startup.length > 0 && !text_same(startup, TEXT("yes"))) {
+        build_record(&said, TEXT("The system cannot start without "));
+        build_text(&said, name);
+    }
+    for (index_read(&set); said.length == 0 && set_next(&set, &other);) {
+        struct text uses = record_part(other, 5, 0, 0);
+        for (uint64_t value = 1; record_part(uses, 0, value, 0).length > 0; value++) {
+            struct text words = record_part(uses, 0, value, 0);
+            if (said.length == 0 && words.length > name.length && words.bytes[name.length] == ' ' &&
+                text_same((struct text){words.bytes, name.length}, name)) {
+                build_record(&said, record_part(other, 0, 0, 0));
+                build_text(&said, TEXT(" uses "));
+                build_text(&said, name);
+            }
+        }
+    }
+    // A file word may name it as the module that serves the file.
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("VOCABULARY"));
+    send(TEXT("STORAGE"), &ask, &set);
+    while (said.length == 0 && set_next(&set, &other)) {
+        if (text_same(record_part(other, 1, 0, 0), TEXT("FILE")) &&
+            text_same(record_part(other, 4, 0, 0), name)) {
+            build_record(&said, name);
+            build_text(&said, TEXT(" serves the file "));
+            build_text(&said, record_part(other, 0, 0, 0));
+        }
+    }
+    // A running copy is called by the module's name, or by that and # or @ and more.
+    for (set = tasks(); said.length == 0 && set_next(&set, &other);) {
+        struct text copy = record_part(other, 1, 0, 0);
+        bool its = copy.length >= name.length &&
+                   text_same((struct text){copy.bytes, name.length}, name) &&
+                   (copy.length == name.length || copy.bytes[name.length] == '#' ||
+                    copy.bytes[name.length] == '@');
+        if (its && (text_same(request->account, account) ||
+                    text_same(record_part(other, 2, 0, 0), request->account))) {
+            build_record(&said, name);
+            build_text(&said, TEXT(" is running: stop it first (LIST TASKS shows it)"));
+        }
+    }
+    build_text(&said, TEXT("."));
+    return said.length > 5 ? (struct text){bytes + 4, said.length - 4} : (struct text){};
+}
+
+// Removes a module: its record in the module index, its code, its settings and the
+// verbs its declaration gave the vocabulary (spec section 11, "Verbs in the
+// declaration"). The code goes to OLDCODE, as code that is replaced does, so COPY
+// OLDCODE name TO CODE installs the module again. Returns why not, or nothing.
+static struct text uninstall(const struct request *request, struct text name) {
+    static uint8_t verb_bytes[1 << 10];
+    struct builder verbs = {.bytes = verb_bytes, .capacity = sizeof verb_bytes};
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text index = {};
+    struct text entry = {};
+    struct text answer = {};
+    struct text old = {};
+    struct text line = {};
+    struct text why = index_read(&index);
+    entry = set_find(index, name);
+    if (why.length > 0 || entry.length == 0) {
+        return why.length > 0 ? why : TEXT("No module of that name is installed here.");
+    }
+    why = needed(request, name, entry);
+    if (why.length > 0) {
+        return why;
+    }
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("CODE"));
+    build_field(&ask, name);
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    if (why.length > 0 || !set_next(&answer, &old)) {
+        return why.length > 0 ? why : TEXT("The module's code is not there.");
+    }
+    // The words its declaration has verbs for are noted before the code is let go.
+    build_record(&verbs, (struct text){});
+    for (struct text rest = record_raw(old); set_next(&rest, &line);) {
+        if (text_same(record_part(line, 0, 0, 0), TEXT("verb"))) {
+            build_part(&verbs, verbs.length > 4 ? value_mark : 0, record_part(line, 1, 0, 0));
+        }
+    }
+    write_begin(&ask, TEXT("OLDCODE"));
+    build_record(&ask, old);
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    why = why.length > 0 ? why : take_out(TEXT("CODE"), name);
+    why = why.length > 0 ? why : take_out(TEXT("MODULES"), name);
+    // With no declaration to go by, every setting it had is one it no longer declares.
+    why = why.length > 0 ? why : install_settings(name, (struct text){}, false);
+    // A word is taken out only if it is still this module's verb.
+    struct text words = {verb_bytes + 4, verbs.length - 4};
+    for (uint64_t value = 1; why.length == 0 && record_part(words, 0, value, 0).length > 0;
+         value++) {
+        struct text word = record_part(words, 0, value, 0);
+        struct text had = {};
+        ask.length = 0;
+        build_record(&ask, TEXT("READ"));
+        build_field(&ask, TEXT("VOCABULARY"));
+        build_field(&ask, word);
+        if (send(TEXT("STORAGE"), &ask, &answer).length == 0 && set_next(&answer, &had) &&
+            text_same(record_part(had, 1, 0, 0), TEXT("VERB")) &&
+            text_same(record_part(had, 2, 0, 0), name)) {
+            why = take_out(TEXT("VOCABULARY"), word);
+        }
+    }
+    if (why.length == 0) {
+        event(event_removed, name);
+    }
+    return why;
+}
+
 // Says whether a module's declaration has this operation.
 static bool operates(struct text module, struct text operation) {
     struct text line = {};
@@ -1710,6 +1844,10 @@ void do_switch(const struct request *request, struct builder *reply) {
 //     TASKS    a record for each running copy: its number, then its module, its
 //              account, when it started, what it is doing and its pages of memory.
 //              An account sees its own copies; deleting a record stops the copy.
+//     CODE     a record for each module installed, its built form: the system's for
+//              the system account, and for another account the modules of its own.
+//              Writing a record installs a module (see WRITE) and deleting one
+//              removes it (see uninstall).
 //     DEVICES  a record for each device, with the module that drives it in field 2.
 //     POWER    one record, MACHINE: ON. Writing OFF or RESTART to it shuts the system down.
 
@@ -1764,10 +1902,26 @@ static void serve(const struct request *request, struct builder *reply) {
                 build_record(reply, record);
             }
         }
-    } else if (text_same(file, TEXT("CODE")) && !stopping && everything) {
-        // Reading the code is the storage engine's work: the request is passed on.
+    } else if (text_same(file, TEXT("CODE")) && stopping) {
+        struct text wanted = record_part(request->record, 2, 0, 0);
+        struct text why = {};
+        static uint8_t wanted_bytes[1 << 10];
+        wanted.length = wanted.length < sizeof wanted_bytes ? wanted.length : 0;
+        memcpy(wanted_bytes, wanted.bytes, wanted.length);
+        wanted.bytes = wanted_bytes;
+        for (uint64_t index = 1; why.length == 0 && record_part(wanted, 0, index, 0).length > 0;
+             index++) {
+            why = uninstall(request, record_part(wanted, 0, index, 0));
+        }
+        if (why.length > 0) {
+            reply_error(reply, why);
+        }
+    } else if (text_same(file, TEXT("CODE"))) {
+        // Reading the code is the storage engine's work: the request is passed on, for
+        // the file CODE of the account it is made for.
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-        build_record(&ask, request->record);
+        build_record(&ask, (struct text){});
+        build_changed(&ask, request->record, 1, 0, 0, TEXT("CODE"));
         struct text answer = module_call(TEXT("STORAGE"), built(&ask));
         memcpy(reply_bytes, answer.bytes, answer.length < sizeof reply_bytes ? answer.length : 0);
         reply->length = answer.length < sizeof reply_bytes ? answer.length : reply->length;

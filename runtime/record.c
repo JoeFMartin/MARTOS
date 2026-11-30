@@ -14,6 +14,15 @@ bool text_same(struct text one, struct text other) {
     return true;
 }
 
+int64_t text_order(struct text one, struct text other) {
+    for (uint64_t at = 0; at < one.length && at < other.length; at++) {
+        if (one.bytes[at] != other.bytes[at]) {
+            return (int64_t)one.bytes[at] - (int64_t)other.bytes[at];
+        }
+    }
+    return (int64_t)one.length - (int64_t)other.length;
+}
+
 void *memcpy(void *restrict to, const void *restrict from, size_t count) {
     for (size_t at = 0; at < count; at++) {
         ((uint8_t *)to)[at] = ((const uint8_t *)from)[at];

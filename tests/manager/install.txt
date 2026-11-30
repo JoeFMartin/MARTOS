@@ -132,3 +132,44 @@ restart storage
 > READ^CODE^SPUN]BUILT/ANY.NAME
 < OK^1
 < SPUN^*
+
+# Deleting a module's record of CODE removes the module: its record in the index, its
+# settings and the verbs it gave the vocabulary; its code is kept in OLDCODE. A module
+# that another uses stays, and so does one the system cannot start without.
+restart manager
+= SYSTEM
+> DELETE^CODE^TOY
+< ERROR^BOY uses TOY.
+> DELETE^CODE^STORAGE
+< ERROR^The system cannot start without STORAGE.
+> DELETE^CODE^PARAMETERS
+< ERROR^PARAMETERS serves the file PARAMETERS.
+> DELETE^CODE^NOTHING
+< ERROR^No module of that name is installed here.
+> DELETE^CODE^TOP
+< OK
+restart storage
+= SYSTEM
+> READ^VOCABULARY^SPIN]LIST
+< OK^1
+< LIST^VERB^QUERY^LIST
+> READ^MODULES^TOP
+< OK^
+> READ^CODE^TOP
+< OK^
+> READ^OLDCODE^TOP
+< OK^*
+< TOP^*name^TOP*CODE^top
+# An account removes a module of its own, and not the system's.
+restart manager
+= HOME
+> DELETE^CODE^BOY
+< ERROR^No module of that name is installed here.
+> DELETE^CODE^PET
+< OK
+restart storage
+= HOME
+> READ^MODULES^PET
+< OK^
+> READ^PARAMETERS^PET.MEALS
+< OK^

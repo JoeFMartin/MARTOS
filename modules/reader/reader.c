@@ -360,7 +360,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
     if (!is_kind(verb, TEXT("VERB"))) {
         reply_error(reply, TEXT("I do not know how to "));
         build_text(reply, verb->typed);
-        build_text(reply, TEXT("."));
+        build_text(reply, TEXT(". HELP says what I can do."));
         return false;
     }
     if (!load_accepted(record_part(verb->meaning, 2, 0, 0), record_part(verb->meaning, 3, 0, 0))) {
@@ -727,21 +727,13 @@ void do_words(const struct request *request, struct builder *reply) {
     }
 }
 
-// COMPLETE: the words that begin as field 1 does, for the terminal to finish a word
-// being typed. The reply's record WORDS holds them as values, 32 at most: the words of
-// the account's own vocabulary, then the system's.
-void do_complete(const struct request *request, struct builder *reply) {
-    static uint8_t found_room[4096];
-    struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
-    struct text typed = record_part(request->record, 1, 0, 0);
-    uint8_t begins[64];
-    uint64_t length = typed.length < sizeof begins ? typed.length : sizeof begins;
+// Gathers, as values, the identifiers of a file's records that begin as given, and
+// whose field 1 is the kind given: all of them, where nothing is given. The account's
+// own file is read first, then the system's; none is gathered twice, nor more than most.
+static void gather(struct text file, struct text begins, struct text kind, uint64_t most,
+                   struct builder *found) {
     uint64_t count = 0;
-    for (uint64_t at = 0; at < length; at++) {
-        begins[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
-                                                                      : typed.bytes[at];
-    }
-    for (int layer = 0; layer < 2 && length > 0; layer++) {
+    for (int layer = 0; layer < 2; layer++) {
         uint8_t from[64];
         uint64_t from_length = 0;
         do {
@@ -750,7 +742,7 @@ void do_complete(const struct request *request, struct builder *reply) {
             struct text record = {};
             ask.length = 0;
             build_record(&ask, TEXT("SCAN"));
-            build_field(&ask, TEXT("VOCABULARY"));
+            build_field(&ask, file);
             build_part(&ask, value_mark, layer == 0 ? (struct text){} : system_account);
             build_field(&ask, (struct text){from, from_length});
             struct text answer = module_call(storage, built(&ask));
@@ -764,21 +756,113 @@ void do_complete(const struct request *request, struct builder *reply) {
             memcpy(from, next.bytes, from_length);
             while (set_next(&answer, &record)) {
                 struct text word = record_part(record, 0, 0, 0);
-                bool had = false;
-                for (uint64_t value = 1; value <= count; value++) {
-                    had = had || text_same(record_part(gathered(&found), 0, value, 0), word);
-                }
-                if (!had && count < 32 && word.length >= length &&
-                    text_same((struct text){word.bytes, length}, (struct text){begins, length})) {
-                    add_value(&found, word);
+                if (count < most && !field_has(gathered(found), word) &&
+                    word.length >= begins.length &&
+                    text_same((struct text){word.bytes, begins.length}, begins) &&
+                    (kind.length == 0 || text_same(record_part(record, 1, 0, 0), kind))) {
+                    add_value(found, word);
                     count++;
                 }
             }
         } while (from_length > 0);
     }
+}
+
+// Copies text in capitals, as words are kept.
+static struct text capitals_of(struct text typed, uint8_t *to, uint64_t room) {
+    uint64_t length = typed.length < room ? typed.length : room;
+    for (uint64_t at = 0; at < length; at++) {
+        to[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
+                                                                  : typed.bytes[at];
+    }
+    return (struct text){to, length};
+}
+
+// COMPLETE: the words that begin as field 1 does, for the terminal to finish a word
+// being typed. The reply's record WORDS holds them as values, 32 at most: the words of
+// the account's own vocabulary, then the system's.
+void do_complete(const struct request *request, struct builder *reply) {
+    static uint8_t found_room[4096];
+    struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
+    uint8_t bytes[64];
+    struct text begins = capitals_of(record_part(request->record, 1, 0, 0), bytes, sizeof bytes);
+    if (begins.length > 0) {
+        gather(TEXT("VOCABULARY"), begins, (struct text){}, 32, &found);
+    }
     build_record(reply, TEXT("OK"));
     build_record(reply, TEXT("WORDS"));
     build_field(reply, gathered(&found));
+}
+
+void do_explain(const struct request *request, struct builder *reply);
+
+// HELP: shows a topic of the file GUIDE, the account's own or else the system's; each
+// field of the topic's record is a line. With no topic it shows START, and then what
+// there is to type: the verbs, the stored sentences and the topics, each in the order
+// of the alphabet. A word that is no topic is explained instead (see EXPLAIN).
+void do_help(const struct request *request, struct builder *reply) {
+    static const struct {
+        struct text file, kind, called;
+    } lists[] = {
+        {{(const uint8_t *)"VOCABULARY", 10},
+         {(const uint8_t *)"VERB", 4},
+         {(const uint8_t *)"Verbs:  ", 8}},
+        {{(const uint8_t *)"VOCABULARY", 10},
+         {(const uint8_t *)"SENTENCE", 8},
+         {(const uint8_t *)"Stored sentences:  ", 19}},
+        {{(const uint8_t *)"GUIDE", 5}, {}, {(const uint8_t *)"Topics:  ", 9}},
+    };
+    static uint8_t found_room[4096];
+    static uint8_t name_bytes[80];
+    uint8_t bytes[64];
+    struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+    struct text asked = record_part(request->record, clause_records, 1, 0);
+    struct text topic = asked.length > 0 ? capitals_of(asked, bytes, sizeof bytes) : TEXT("START");
+    struct text record = {};
+    add_value(&name, topic);
+    for (int layer = 0; layer < 2 && record.length == 0; layer++) {
+        struct text answer =
+            read(TEXT("GUIDE"), layer == 0 ? (struct text){} : system_account, &name);
+        set_next(&answer, &record);
+    }
+    if (record.length == 0 && asked.length > 0) {
+        do_explain(request, reply);
+        return;
+    }
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    struct text lines = record_raw(record);
+    for (uint64_t start = 0, at = 0; at <= lines.length && lines.length > 0; at++) {
+        if (at == lines.length || lines.bytes[at] == field_mark) {
+            build_record(reply, (struct text){lines.bytes + start, at - start});
+            start = at + 1;
+        }
+    }
+    for (uint64_t list = 0; asked.length == 0 && list < sizeof lists / sizeof *lists; list++) {
+        struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
+        gather(lists[list].file, (struct text){}, lists[list].kind, 200, &found);
+        build_record(reply, lists[list].called);
+        // The least not yet shown is shown next, until none is left.
+        for (struct text last = {}, least = {};; last = least, least = (struct text){}) {
+            struct text all = gathered(&found);
+            for (uint64_t start = 0, at = 0; at <= all.length && all.length > 0; at++) {
+                if (at < all.length && all.bytes[at] != value_mark) {
+                    continue;
+                }
+                struct text one = {all.bytes + start, at - start};
+                start = at + 1;
+                if ((last.length == 0 || text_order(last, one) < 0) &&
+                    (least.length == 0 || text_order(one, least) < 0)) {
+                    least = one;
+                }
+            }
+            if (least.length == 0) {
+                break;
+            }
+            build_text(reply, last.length > 0 ? TEXT("  ") : (struct text){});
+            build_text(reply, least);
+        }
+    }
 }
 
 // EXPLAIN: says what each word of the records clause means, and for a verb what it

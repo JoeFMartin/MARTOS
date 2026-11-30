@@ -191,15 +191,7 @@ static struct text time_shown(struct text kept) {
 
 // Compares two pieces of text as the name's type says: below 0, 0 or above 0.
 static int64_t compare(struct text one, struct text other, bool number) {
-    if (number) {
-        return text_amount(one) - text_amount(other);
-    }
-    for (uint64_t at = 0; at < one.length && at < other.length; at++) {
-        if (one.bytes[at] != other.bytes[at]) {
-            return (int64_t)one.bytes[at] - (int64_t)other.bytes[at];
-        }
-    }
-    return (int64_t)one.length - (int64_t)other.length;
+    return number ? text_amount(one) - text_amount(other) : text_order(one, other);
 }
 
 // Says whether a record meets the selection clause. A field with several values

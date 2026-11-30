@@ -214,7 +214,7 @@
 
 # What is not understood is said plainly.
 > SENTENCE^FROBNICATE ORDERS
-< ERROR^I do not know how to FROBNICATE.
+< ERROR^I do not know how to FROBNICATE. HELP says what I can do.
 > SENTENCE^COUNT ORDERS TO SOMEWHERE
 < ERROR^COUNT does not take a target.
 > SENTENCE^LIST ORDERS NOSUCH
@@ -302,6 +302,38 @@ restart reader
 < OK^
 < QUAN~  CUST~^HEADING
 <    16  C204
+
+# HELP shows a topic of the file GUIDE, a line for each of its fields; a word that is
+# no topic is explained. Alone it shows the topic START and what there is to type.
+> SENTENCE^help backup
+< OK^
+< Keeping your work safe.
+< *BACKUP *
+< *RESTORE *
+< *UNDO *
+< The stick must be one that can be written:*
+> SENTENCE^help count
+< OK^
+< COUNT is a verb of the module QUERY: *
+> SENTENCE^help
+< OK^
+< MartinOS: you type a sentence, and the system carries it out.
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< Verbs:  *COUNT  *HELP  *LIST  *
+< Stored sentences:  CLOCK  DARK  *
+< Topics:  ACCOUNTS  BACKUP  *START  *
 
 # COMPLETE: the words that begin as the letters given do, for the terminal to finish a
 # word being typed: the account's own words first, then the system's.

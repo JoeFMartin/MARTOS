@@ -24,6 +24,9 @@ struct text {
 #define TEXT(literal) ((struct text){(const uint8_t *)(literal), sizeof(literal) - 1})
 
 bool text_same(struct text one, struct text other);
+// Compares two pieces of text byte by byte: below 0 if the first comes first, 0 if
+// they are the same, above 0 if the second comes first.
+int64_t text_order(struct text one, struct text other);
 
 // The two functions the compiler itself calls, to copy or clear a struct.
 void *memcpy(void *restrict to, const void *restrict from, size_t count);
