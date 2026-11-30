@@ -1,6 +1,7 @@
 name: STORAGE
 job: Keeps files of records on disk.
 startup: bundle
+stays: yes
 uses: NVME SIZE PARTITION READ WRITE
 uses: CORE TIME TIMER MEMORY
 parameter: FILL NUMBER 10 95 70 live

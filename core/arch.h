@@ -67,6 +67,20 @@ uint64_t space_find(uint64_t space, uint64_t address);
 // Returns how many pages of memory a space holds for its module, not counting a device's.
 uint64_t space_pages(uint64_t space);
 
+// Memory moved to disk (spec section 6, "Moving memory to disk"). A page moved out of
+// a space leaves a mark there: the number of the place on disk where it is kept.
+// space_idle finds, from an address up to a limit, a page that is the module's own
+// and has not been used since this was last asked of it, and returns its address, or
+// 0. space_out takes a page out, leaving the mark, and returns the page. space_kept
+// says whether the page at an address has been moved out, and where to. space_back
+// puts a page where one was moved out.
+uint64_t space_idle(uint64_t space, uint64_t from, uint64_t limit);
+uint64_t space_out(uint64_t space, uint64_t address, uint64_t place);
+bool space_kept(uint64_t space, uint64_t address, uint64_t *place);
+void space_back(uint64_t space, uint64_t address, uint64_t physical);
+// Makes a context repeat the trap it has just made, once it runs again.
+void trap_again(struct context *context);
+
 // Makes a context that starts a module at its entry, or one that rests the processor.
 void context_start(struct context *context, uint64_t entry, uint64_t stack);
 void context_idle(struct context *context);

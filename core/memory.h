@@ -17,6 +17,9 @@ uint64_t page_take(void);
 // Gives back a page that page_take returned.
 void page_give(uint64_t physical);
 
+// Says how many pages are free.
+uint64_t pages_free(void);
+
 // Says what a stretch of physical addresses is. A stretch that is partly memory is
 // reported as memory, and memory_used wins over the firmware's.
 enum memory_kind memory_kind(uint64_t physical, uint64_t length);

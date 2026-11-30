@@ -189,6 +189,10 @@ static struct text start_module(struct text name, struct text module, struct tex
     build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
     build_field(&request, copy_of);
     build_field(&request, (struct text){limit, limit_length});
+    // A system module whose declaration says "stays: yes" is never moved to disk.
+    build_field(&request, declares(module, TEXT("stays"), TEXT("yes")) && made_for.length == 0
+                              ? TEXT("STAYS")
+                              : (struct text){});
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -607,6 +611,15 @@ void do_start(const struct request *request, struct builder *reply) {
     if (why.length == 0) {
         why = start_from_disk();
     }
+    // A bundle module that has the operation BEGIN gets it now that the disk is there.
+    for (struct text rest = bundle; why.length == 0 && set_next(&rest, &entry);) {
+        if (text_same(record_part(entry, 0, 0, 0), TEXT("MODULES")) &&
+            declares(record_raw(record_raw(entry)), TEXT("operation"), TEXT("BEGIN"))) {
+            ask.length = 0;
+            build_record(&ask, TEXT("BEGIN"));
+            module_post(record_part(entry, 1, 0, 0), built(&ask));
+        }
+    }
     if (why.length == 0 && unconfined) {
         event(event_unconfined,
               TEXT("devices are not confined to their drivers' memory on this machine"));
@@ -663,12 +676,27 @@ static bool keeps_failing(struct text name, bool failed_now) {
     return false;
 }
 
-// WANT: the core's request when something calls a module that is not running. Field 1
-// is the module's name and field 2 the account the caller is acting for, which a copy
-// made for the call runs for.
-void do_want(const struct request *request, struct builder *reply) {
-    static uint8_t for_account[name_room];
-    struct text name = record_part(request->record, 1, 0, 0);
+// A start that was put off because memory was short (spec section 6, "Moving memory
+// to disk": more can run than fits in memory). The keeper is making room; the
+// manager tries again on a timer, and the callers wait meanwhile.
+static uint8_t put_off[2][name_room]; // the module, and the account its caller acts for
+static uint64_t put_off_tries;
+static uint64_t closing_until; // when programs told to close are stopped; 0 if none are closing
+
+// Asks the core for a tick every so often, while a start is put off or a shutdown
+// waits; or for no more.
+static void tick(bool on) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("TIMER"));
+    build_number(&ask, field_mark, on ? 25 : 0);
+    build_field(&ask, TEXT("EVERY"));
+    send(TEXT("CORE"), &ask, &answer);
+}
+
+// Starts a module something has called: the system's, or one of the caller's
+// account's own, as a standing module or as a copy for the one call.
+static struct text start_wanted(struct text name, struct text for_account) {
     struct text module = {};
     struct text answer = {};
     struct text why = keeps_failing(name, false)
@@ -676,17 +704,16 @@ void do_want(const struct request *request, struct builder *reply) {
                           : load(name, &module);
     // A module the system has not may be the caller's account's own (spec section 6,
     // "Modules owned by an account"): then it runs for that account, whatever it is.
-    name_set(for_account, record_part(request->record, 2, 0, 0));
-    bool owned = why.length > 0 && !text_same(name_of(for_account), account) &&
-                 stored_of(name_of(for_account), TEXT("CODE"), name, &module).length == 0;
+    bool owned = why.length > 0 && !text_same(for_account, account) &&
+                 stored_of(for_account, TEXT("CODE"), name, &module).length == 0;
     why = owned ? (struct text){} : why;
     if (why.length == 0 && (owned || declares(module, TEXT("lifetime"), TEXT("per-run")))) {
-        copy_for = name_of(for_account);
+        copy_for = for_account;
         copy_standing = !declares(module, TEXT("lifetime"), TEXT("per-run"));
         bool begins = copy_standing && declares(module, TEXT("operation"), TEXT("BEGIN"));
         why = start_module(name, module, (struct text){}, &answer);
         if (why.length == 0) {
-            settings_of = owned ? name_of(for_account) : (struct text){};
+            settings_of = owned ? for_account : (struct text){};
             settle_as(name, last_copy, true);
             if (begins) {
                 struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -697,7 +724,24 @@ void do_want(const struct request *request, struct builder *reply) {
     } else if (why.length == 0) {
         why = start_plain(name, module);
     }
-    if (why.length > 0) {
+    return why;
+}
+
+// WANT: the core's request when something calls a module that is not running. Field 1
+// is the module's name and field 2 the account the caller is acting for, which a copy
+// made for the call runs for. If there is not the memory just now, the reply is WAIT:
+// the start is put off, and tried again as the keeper makes room.
+void do_want(const struct request *request, struct builder *reply) {
+    static uint8_t names[2][name_room];
+    name_set(names[0], record_part(request->record, 1, 0, 0));
+    name_set(names[1], record_part(request->record, 2, 0, 0));
+    struct text why = start_wanted(name_of(names[0]), name_of(names[1]));
+    if (text_same(why, TEXT("There is not enough free memory just now.")) && put_off[0][0] == 0) {
+        memcpy(put_off, names, sizeof put_off);
+        put_off_tries = 0;
+        tick(true);
+        build_record(reply, TEXT("WAIT"));
+    } else if (why.length > 0) {
         reply_error(reply, why);
     }
 }
@@ -1262,17 +1306,38 @@ static bool in_use(struct text index, struct text name) {
 }
 
 static void stop(struct text name);
-static uint64_t closing_until; // when programs told to close are stopped; 0 if none are closing
-static bool closing_restart;   // the shutdown that waits on them is a restart
+static bool closing_restart; // the shutdown that waits on programs is a restart
 
-// TIMER: the core's request while a shutdown waits for programs to close. Once none
-// is left, or their time is up, the shutdown carries on.
+// TIMER: the core's request while a start is put off for want of memory, or a
+// shutdown waits for programs to close. The start is tried again, and given up after
+// a while; once no program is left, or their time is up, the shutdown carries on.
 void do_timer(const struct request *request, struct builder *reply) {
+    constexpr uint64_t most_tries = 120; // half a minute
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text entry = {};
     uint64_t programs = 0;
     (void)reply;
-    if (!text_same(request->module, TEXT("CORE")) || closing_until == 0) {
+    if (!text_same(request->module, TEXT("CORE"))) {
+        return;
+    }
+    if (put_off[0][0] != 0) {
+        struct text why = start_wanted(name_of(put_off[0]), name_of(put_off[1]));
+        bool short_still = text_same(why, TEXT("There is not enough free memory just now."));
+        if (!short_still || ++put_off_tries == most_tries) {
+            if (why.length > 0) {
+                build_record(&ask, TEXT("REFUSE"));
+                build_field(&ask, name_of(put_off[0]));
+                build_field(&ask, why);
+                send(TEXT("CORE"), &ask, &entry);
+                ask.length = 0;
+            }
+            put_off[0][0] = 0;
+        }
+    }
+    if (put_off[0][0] == 0 && closing_until == 0) {
+        tick(false);
+    }
+    if (closing_until == 0) {
         return;
     }
     for (struct text rest = tasks(); set_next(&rest, &entry);) {
@@ -1280,10 +1345,7 @@ void do_timer(const struct request *request, struct builder *reply) {
     }
     if (programs == 0 || now() >= closing_until) {
         closing_until = 0;
-        build_record(&ask, TEXT("TIMER"));
-        build_number(&ask, field_mark, 0);
-        send(TEXT("CORE"), &ask, &entry);
-        ask.length = 0;
+        tick(put_off[0][0] != 0);
         build_record(&ask, TEXT("POWER"));
         build_field(&ask, closing_restart ? TEXT("RESTART") : TEXT("OFF"));
         build_field(&ask, TEXT("WAITED"));
@@ -1330,11 +1392,7 @@ void do_power(const struct request *request, struct builder *reply) {
     if (programs > 0 && !waited && parameter_closetime > 0) {
         closing_restart = restart;
         closing_until = now() + parameter_closetime * 100;
-        ask.length = 0;
-        build_record(&ask, TEXT("TIMER"));
-        build_number(&ask, field_mark, 20);
-        build_field(&ask, TEXT("EVERY"));
-        send(TEXT("CORE"), &ask, &answer);
+        tick(true);
         return;
     }
     index_read(&index);

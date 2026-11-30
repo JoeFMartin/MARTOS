@@ -85,10 +85,19 @@ void context_idle(struct context *context) {
     };
 }
 
+constexpr uint64_t page_fault = 14;
+
+void trap_again(struct context *context) {
+    context->rip -= 2; // the trap is one instruction of two bytes: int 0x80
+}
+
 void interrupt_arrived(struct context *context) {
     bool from_module = (context->cs & 3) != 0;
     if (context->vector == trap_vector) {
         copy_trap(context);
+    } else if (from_module && context->vector == page_fault &&
+               copy_absent(context, cpu_fault_address())) {
+        // The module touched memory that has been moved to disk: it waits for it.
     } else if (context->vector < first_device_vector) {
         trace(from_module ? TEXT("MartinOS: a module faulted, vector")
                           : TEXT("MartinOS: the core faulted, vector"),

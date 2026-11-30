@@ -1,0 +1,13 @@
+name: KEEPER
+job: Moves memory that has not been used lately to disk, and brings it back when it is needed.
+startup: bundle
+stays: yes
+uses: CORE KEEPER OUT BACK TIMER
+uses: NVME SIZE PARTITION READ WRITE
+parameter: AREA NUMBER 16 65536 8192 load
+parameter: PERIOD NUMBER 10 6000 100 live
+parameter: HEAVY NUMBER 1 1000000 2000 live
+event: RELIEDON WARNING
+operation: BEGIN
+operation: TIMER
+operation: BRING

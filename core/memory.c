@@ -4,6 +4,7 @@
 // Free pages form a chain: the first word of each holds the physical address of the next.
 static uint64_t direct_map;
 static uint64_t first_free;
+static uint64_t free_count;
 static const struct handover *handed;
 
 void *memory_at(uint64_t physical) { return (void *)(direct_map + physical); }
@@ -25,13 +26,17 @@ enum memory_kind memory_kind(uint64_t physical, uint64_t length) {
 void page_give(uint64_t physical) {
     *(uint64_t *)memory_at(physical) = first_free;
     first_free = physical;
+    free_count++;
 }
+
+uint64_t pages_free(void) { return free_count; }
 
 uint64_t page_take(void) {
     uint64_t physical = first_free;
     if (physical != 0) {
         uint64_t *words = memory_at(physical);
         first_free = words[0];
+        free_count--;
         for (uint64_t word = 0; word < page_size / sizeof(uint64_t); word++) {
             words[word] = 0;
         }

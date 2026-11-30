@@ -8,7 +8,9 @@ constexpr uint64_t present = 1;
 constexpr uint64_t writable = 1 << 1;
 constexpr uint64_t for_modules = 1 << 2;
 constexpr uint64_t uncached = 3 << 3;
-constexpr uint64_t borrowed = 1 << 9; // a bit the processor leaves to the core
+constexpr uint64_t used = 1 << 5;       // the processor sets it when the page is read or written
+constexpr uint64_t borrowed = 1 << 9;   // a bit the processor leaves to the core
+constexpr uint64_t moved_out = 1 << 10; // in an entry that is not present: its page is on disk
 constexpr uint64_t no_execute = 1ull << 63;
 constexpr uint64_t where = 0x000ffffffffff000; // the physical address an entry points at
 constexpr uint64_t entries = 512;
@@ -143,4 +145,54 @@ uint64_t space_unmap(uint64_t space, uint64_t address) {
 uint64_t space_find(uint64_t space, uint64_t address) {
     const uint64_t *entry = address < module_limit ? entry_for(space, address, false) : nullptr;
     return entry != nullptr && (*entry & present) != 0 ? *entry & where : 0;
+}
+
+uint64_t space_idle(uint64_t space, uint64_t from, uint64_t limit) {
+    for (uint64_t address = from; address < limit;) {
+        uint64_t *table = memory_at(space);
+        int level = top_level;
+        for (; level > 0; level--) {
+            uint64_t entry = table[address >> (12 + 9 * level) & (entries - 1)];
+            if ((entry & present) == 0) {
+                break;
+            }
+            table = memory_at(entry & where);
+        }
+        if (level > 0) {
+            // Nothing is there: pass over the whole stretch this entry stands for.
+            uint64_t stretch = 1ull << (12 + 9 * level);
+            address = (address / stretch + 1) * stretch;
+            continue;
+        }
+        uint64_t *entry = &table[address >> 12 & (entries - 1)];
+        if ((*entry & present) != 0 && (*entry & borrowed) == 0) {
+            if ((*entry & used) == 0) {
+                return address;
+            }
+            *entry &= ~used; // used since last time: noted, and passed over
+        }
+        address += page_size;
+    }
+    return 0;
+}
+
+uint64_t space_out(uint64_t space, uint64_t address, uint64_t place) {
+    uint64_t *entry = entry_for(space, address, false);
+    uint64_t physical = *entry & where;
+    *entry = (*entry & (writable | for_modules | no_execute)) | moved_out | place << 12;
+    return physical;
+}
+
+bool space_kept(uint64_t space, uint64_t address, uint64_t *place) {
+    const uint64_t *entry = address < module_limit ? entry_for(space, address, false) : nullptr;
+    if (entry == nullptr || (*entry & present) != 0 || (*entry & moved_out) == 0) {
+        return false;
+    }
+    *place = (*entry & where) >> 12;
+    return true;
+}
+
+void space_back(uint64_t space, uint64_t address, uint64_t physical) {
+    uint64_t *entry = entry_for(space, address, false);
+    *entry = (*entry & (writable | for_modules | no_execute)) | physical | present;
 }

@@ -21,4 +21,8 @@ void copy_signal(struct context *live, uint64_t line);
 // A module broke its confinement. It is stopped.
 void copy_fault(struct context *live);
 
+// A module touched an address where it has no memory. Returns true if that memory
+// has only been moved to disk: the module then waits while the keeper brings it back.
+bool copy_absent(struct context *live, uint64_t address);
+
 #endif

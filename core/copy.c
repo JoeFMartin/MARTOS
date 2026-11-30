@@ -32,6 +32,7 @@ enum state {
     calling,   // waiting for the copy it called to receive its request
     awaiting,  // waiting for the reply
     waiting,   // waiting for its device to signal
+    fetching,  // waiting for memory of its own to be brought back from disk
 };
 
 struct copy {
@@ -56,6 +57,11 @@ struct copy {
     bool held;                // it is being replaced: only the manager's calls reach it
     uint64_t limit;           // the most pages of memory it may have; 0 for no limit
     uint64_t domain;          // the memory its device may reach (see confine_domain); 0 if none
+    bool stays;               // its memory is never moved to disk
+    uint64_t out_pages;       // how many of its pages are on disk
+    uint64_t missing;         // the address of the page it is waiting to have back
+    bool bring_asked;         // the keeper has been asked for that page
+    uint64_t idle_from;       // where the look for its idle pages carries on
     uint64_t place;           // where on the bus that device is
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
@@ -88,6 +94,30 @@ static uint64_t started_at;  // when that was, in seconds since 1970, once a clo
 static uint64_t turn_left;   // ticks before the current copy's turn ends
 static bool started_up;      // the manager has answered the core's START
 static struct copy *manager; // the one module the core knows by name
+
+// Moving memory to disk (spec section 6). The keeper module decides when, and keeps
+// the pages; the core chooses which, by priority level, and notices when one is
+// needed again. Each place in the keeper's area holds one page, of the copy noted.
+constexpr uint64_t most_places = 65536;
+static struct copy *keeper;
+static uint64_t places;               // how many the keeper's area has
+static uint8_t place_of[most_places]; // which copy's page is there: its number, or 0
+static uint64_t shortage;             // pages that were wanted lately and could not be had
+
+static void offer(struct copy *copy);
+
+// Memory has run short: so many pages more should be free. The keeper is woken, as
+// if its timer had run out, to move memory to disk.
+static void short_of(uint64_t pages) {
+    constexpr uint64_t most = 32768;
+    shortage = shortage + pages < most ? shortage + pages : most;
+    if (keeper != nullptr) {
+        keeper->timed = true;
+        if (keeper->state == receiving) {
+            offer(keeper);
+        }
+    }
+}
 
 static const struct handover *handed;
 static const struct text manager_name = TEXT("MANAGER");
@@ -233,6 +263,18 @@ static void stop(struct copy *copy) {
     if (copy->domain != 0) {
         confine_end(copy->domain, copy->place); // before its memory goes to anyone else
     }
+    for (uint64_t place = 0; copy->out_pages > 0 && place < places; place++) {
+        if (place_of[place] == copy - copies + 1) {
+            place_of[place] = 0; // what it had on disk is forgotten
+        }
+    }
+    if (copy == keeper) {
+        // Whoever waits for memory asks again when a keeper is back.
+        keeper = nullptr;
+        for (struct copy *other = copies; other < copies + most_copies; other++) {
+            other->bring_asked = false;
+        }
+    }
     space_destroy(copy->space);
     *copy = (struct copy){};
     if (current == copy) {
@@ -320,7 +362,7 @@ static bool account_over(struct text account, uint64_t more) {
 // nothing.
 static struct text start(struct text module, struct text account, struct span image,
                          struct text device_memory, struct text level, struct text copy_of,
-                         uint64_t limit) {
+                         uint64_t limit, bool stays) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -340,18 +382,26 @@ static struct text start(struct text module, struct text account, struct span im
     if (space == 0 || !image_load(space, image, &entry) ||
         !space_fill(space, stack_top - stack_bytes, stack_bytes, access_write) ||
         !grant(copy, device_memory, nullptr)) {
+        // If the machine's memory ran out on the way, more is made free, for another try.
+        bool ran_out = pages_free() < 16;
         *copy = (struct copy){};
         if (space != 0) {
             space_destroy(space);
         }
+        if (ran_out) {
+            short_of(4096);
+            return TEXT("There is not enough free memory just now.");
+        }
         return TEXT("The module could not be given its code, memory and device.");
     }
+    shortage = 0;
     if ((limit != 0 && space_pages(space) > limit) || account_over(account, space_pages(space))) {
         *copy = (struct copy){};
         space_destroy(space);
         return TEXT("The module needs more memory than it, or its account, may have.");
     }
     copy->limit = limit;
+    copy->stays = stays;
     copy->state = ready;
     copy->started = ticks;
     for (uint64_t index = 0; index < level_count; index++) {
@@ -479,6 +529,7 @@ static void core_operation(struct copy *caller, struct span request) {
             why = TEXT("That is more memory than this account may have.");
         } else if (!space_fill(caller->space, at, bytes, access_write)) {
             space_empty(caller->space, at, bytes);
+            short_of(pages);
             why = TEXT("There is not that much memory.");
         } else {
             uint8_t mark = field_mark;
@@ -492,14 +543,109 @@ static void core_operation(struct copy *caller, struct span request) {
                 }
             }
         }
+    } else if (text_same(operation, TEXT("KEEPER"))) {
+        // KEEPER: the module of that name, running for the system account, says it
+        // keeps the memory moved to disk, and in field 1 how many pages it has room
+        // for. The reply's record USED says how many of them hold pages already.
+        uint64_t in_use = 0;
+        why = TEXT("Only the keeper module may ask that.");
+        if (text_same(name_text(&caller->module), TEXT("KEEPER")) &&
+            text_same(name_text(&caller->account), system_account)) {
+            why = (struct text){};
+            keeper = caller;
+            places = text_number(record_part(record, 1, 0, 0));
+            places = places < most_places ? places : most_places;
+            for (uint64_t place = 0; place < places; place++) {
+                in_use += place_of[place] != 0 ? 1 : 0;
+            }
+            build_record(&reply, TEXT("USED"));
+            build_number(&reply, field_mark, in_use);
+        }
+    } else if (text_same(operation, TEXT("OUT")) && caller == keeper) {
+        // OUT: the keeper asks which memory to move to disk: at most as many pages as
+        // field 1 says. If fewer pages are free than the core's parameter RESERVE,
+        // the reply has a raw record PAGE for each page moved out: the place it is to
+        // be kept at, then its contents. Pages no copy has used lately go first, from
+        // background copies, then normal ones, and interactive ones last.
+        static uint8_t out_bytes[17 * (page_size + 32)];
+        uint64_t most = text_number(record_part(record, 1, 0, 0));
+        uint64_t place = 0;
+        reply = (struct builder){.bytes = out_bytes, .capacity = sizeof out_bytes};
+        build_record(&reply, TEXT("OK"));
+        why = (struct text){};
+        most = most < 16 ? most : 16;
+        for (uint64_t rank = level_count;
+             rank-- > 0 && pages_free() < parameter_reserve + shortage;) {
+            for (struct copy *copy = copies; copy < copies + most_copies && most > 0; copy++) {
+                // Not a copy that stays, nor a driver, whose device uses its memory.
+                if (copy->state == unused || copy->level != rank || copy->stays ||
+                    copy->granted_end != device_base || copy->port_count > 0) {
+                    continue;
+                }
+                static const uint64_t stretches[][2] = {{0, inbox_base},
+                                                        {memory_base, device_base},
+                                                        {stack_top - stack_bytes, stack_top}};
+                for (uint64_t stretch = 0; stretch < 3 && most > 0; stretch++) {
+                    uint64_t from = copy->idle_from > stretches[stretch][0] &&
+                                            copy->idle_from < stretches[stretch][1]
+                                        ? copy->idle_from
+                                        : stretches[stretch][0];
+                    for (uint64_t address; most > 0; from = address + page_size) {
+                        address = space_idle(copy->space, from, stretches[stretch][1]);
+                        while (place < places && place_of[place] != 0) {
+                            place++;
+                        }
+                        copy->idle_from = address;
+                        if (address == 0 || place == places) {
+                            break;
+                        }
+                        uint64_t physical = space_out(copy->space, address, place);
+                        build_record(&reply, TEXT("PAGE"));
+                        build_number(&reply, field_mark, place);
+                        build_field(&reply, (struct text){memory_at(physical), page_size});
+                        page_give(physical);
+                        place_of[place] = (uint8_t)(copy - copies + 1);
+                        copy->out_pages++;
+                        most--;
+                    }
+                }
+            }
+        }
+        answer(caller, (struct span){0, (uint64_t)out_bytes, reply.length});
+        return;
+    } else if (text_same(operation, TEXT("BACK")) && caller == keeper) {
+        // BACK: the keeper brings a page back. Field 1 is the number of the copy that
+        // waits for it and field 2 the page's address; the raw record after it is
+        // the page's contents. The copy carries on from where it stopped.
+        uint64_t number = text_number(record_part(record, 1, 0, 0));
+        uint64_t address = text_number(record_part(record, 2, 0, 0));
+        struct copy *copy = number > 0 && number <= most_copies ? &copies[number - 1] : nullptr;
+        struct span page_at = {};
+        uint64_t place = 0;
+        uint64_t physical = 0;
+        why = TEXT("No copy waits for that page.");
+        if (copy != nullptr && copy->state == fetching && copy->missing == address &&
+            space_kept(copy->space, address, &place) && span_next(&request, &page_at) &&
+            page_at.length == page_size + 5 && (physical = page_take()) != 0) {
+            page_at.address += 5; // past the record's name, PAGE, and its mark
+            page_at.length -= 5;
+            const void *fresh = memory_at(physical);
+            space_copy(0, (uint64_t)fresh, page_at);
+            space_back(copy->space, address, physical);
+            place_of[place] = 0;
+            copy->out_pages--;
+            copy->state = ready;
+            why = (struct text){};
+        }
     } else if (!trusted) {
         why = TEXT("Only the manager may ask the core for that.");
     } else if (text_same(operation, TEXT("START"))) {
         // START: field 1 is the module's name, field 2 its account, field 3 the device
         // memory it is granted, field 4 its priority level, and field 5 the module it
         // is a copy of, if it is made for one call to that module, and field 6 the
-        // most memory it may have, in kilobytes. The record after it is raw: the built
-        // code. The reply holds the record AT (see build_at).
+        // most memory it may have, in kilobytes, and field 7 STAYS if its memory is
+        // never to be moved to disk. The record after it is raw: the built code. The
+        // reply holds the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -509,7 +655,8 @@ static void core_operation(struct copy *caller, struct span request) {
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0),
                           record_part(record, 5, 0, 0),
-                          text_number(record_part(record, 6, 0, 0)) * 1024 / page_size);
+                          text_number(record_part(record, 6, 0, 0)) * 1024 / page_size,
+                          record_part(record, 7, 0, 0).length > 0);
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
@@ -538,13 +685,14 @@ static void core_operation(struct copy *caller, struct span request) {
     } else if (text_same(operation, TEXT("TASKS"))) {
         // TASKS: replies with a record for each running copy: its number, then its
         // module, its account, when it started in seconds since 1970, what it is
-        // doing and how many pages of memory it holds.
+        // doing, how many pages of memory it holds and how many more are on disk.
         static const struct text doing[] = {
             [ready] = {(const uint8_t *)"READY", 5},
             [receiving] = {(const uint8_t *)"IDLE", 4},
             [calling] = {(const uint8_t *)"CALLING", 7},
             [awaiting] = {(const uint8_t *)"CALLING", 7},
             [waiting] = {(const uint8_t *)"WAITING", 7},
+            [fetching] = {(const uint8_t *)"FETCHING", 8},
         };
         why = (struct text){};
         for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
@@ -556,6 +704,7 @@ static void core_operation(struct copy *caller, struct span request) {
                 build_number(&reply, field_mark, started_at + copy->started / ticks_per_second);
                 build_field(&reply, doing[copy->state]);
                 build_number(&reply, field_mark, space_pages(copy->space));
+                build_number(&reply, field_mark, copy->out_pages);
             }
         }
     } else if (text_same(operation, TEXT("STOP"))) {
@@ -610,6 +759,17 @@ static void core_operation(struct copy *caller, struct span request) {
             release(fresh);
             if (fresh->state == receiving) {
                 offer(fresh);
+            }
+        }
+    } else if (text_same(operation, TEXT("REFUSE"))) {
+        // REFUSE: the manager has given up starting the module named in field 1,
+        // which it had put off: whoever waits for it gets the reason in field 2.
+        why = (struct text){};
+        for (struct copy *other = copies; other < copies + most_copies; other++) {
+            if (other->state == calling &&
+                text_same(name_text(&other->wanted), record_part(record, 1, 0, 0))) {
+                other->wanted.length = 0;
+                answer_error(other, record_part(record, 2, 0, 0));
             }
         }
     } else if (text_same(operation, TEXT("CONFINE"))) {
@@ -715,7 +875,7 @@ static struct text manager_start(bool again) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
                         (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){}, (struct text){}, 0);
+                        (struct text){}, (struct text){}, 0, true);
         }
     }
     if (why.length == 0) {
@@ -777,7 +937,8 @@ static void fail_overdue(void) {
                 }
             }
         }
-        if (blamed != nullptr) {
+        if (blamed != nullptr && blamed->state != fetching) {
+            // Time spent waiting for memory to come back from disk does not count.
             event(event_overdue, name_text(&blamed->module));
             fail(blamed, false);
             return;
@@ -828,6 +989,46 @@ static void want(void) {
             }
         }
     }
+}
+
+// Asks the keeper, when it is free, for the page each copy in turn waits for: the
+// request BRING, with the place the page is kept at, the copy's number and the address.
+static void ask_keeper(void) {
+    static uint8_t request_bytes[80];
+    struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct name account = {};
+    for (struct copy *copy = copies; keeper != nullptr && copy < copies + most_copies; copy++) {
+        uint64_t place = 0;
+        if (keeper->state == receiving && copy->state == fetching && !copy->bring_asked &&
+            space_kept(copy->space, copy->missing, &place)) {
+            request.length = 0;
+            build_record(&request, TEXT("BRING"));
+            build_number(&request, field_mark, place);
+            build_number(&request, field_mark, (uint64_t)(copy - copies) + 1);
+            build_number(&request, field_mark, copy->missing);
+            name_set(&account, system_account);
+            struct span whole = {0, (uint64_t)request_bytes, request.length};
+            copy->bring_asked = hand_over(keeper, &the_core, &account, TEXT("CORE"), &whole, 1);
+        }
+    }
+}
+
+// A copy is about to hand the core bytes of its own. If any of them have been moved
+// to disk, the copy waits for them and then makes its trap again. Returns true if so.
+static bool wait_for(struct copy *copy, uint64_t address, uint64_t length) {
+    uint64_t place = 0;
+    for (uint64_t page = address & ~(page_size - 1); copy->out_pages > 0 && page < address + length;
+         page += page_size) {
+        if (space_kept(copy->space, page, &place)) {
+            trap_again(&copy->context);
+            copy->state = fetching;
+            copy->missing = page;
+            copy->bring_asked = false;
+            ask_keeper();
+            return true;
+        }
+    }
+    return false;
 }
 
 static void call(struct copy *caller) {
@@ -965,6 +1166,9 @@ static void offer(struct copy *copy) {
     if (copy == manager) {
         want();
     }
+    if (copy == keeper) {
+        ask_keeper();
+    }
     if (copy->state == receiving && (copy->signalled || copy->timed)) {
         struct name account = {};
         name_set(&account, system_account);
@@ -1016,12 +1220,18 @@ static void reply(struct copy *copy) {
         // The manager has answered a WANT. Whoever still waits for that module gets
         // the manager's reason for not starting it; or, if it gave none, the module is
         // one that gets a copy for each call, and the manager is asked for the next.
-        struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
-        bool refused = reply_failed(&set, &why);
+        // If it answered WAIT, it will start the module when there is memory for it,
+        // and the callers go on waiting.
+        struct text all = bring(bytes, reply_bytes, sizeof reply_bytes);
+        struct text set = all;
+        struct text first = {};
+        set_next(&all, &first);
+        bool put_off = text_same(record_part(first, 0, 0, 0), TEXT("WAIT"));
+        bool refused = !put_off && reply_failed(&set, &why);
         for (struct copy *other = copies; other < copies + most_copies; other++) {
             if (other->state == calling &&
                 text_same(name_text(&other->wanted), name_text(&wanted_now))) {
-                other->asked = false;
+                other->asked = put_off;
                 if (refused) {
                     other->wanted.length = 0;
                     answer_error(other, why);
@@ -1070,6 +1280,20 @@ static void run(struct context *live) {
     }
 }
 
+bool copy_absent(struct context *live, uint64_t address) {
+    uint64_t place = 0;
+    if (keeper == nullptr || !space_kept(current->space, address, &place)) {
+        return false;
+    }
+    current->context = *live;
+    current->state = fetching;
+    current->missing = address & ~(page_size - 1);
+    current->bring_asked = false;
+    ask_keeper();
+    run(live);
+    return true;
+}
+
 // Tells each copy whose timer has run out (spec section 6, "Scheduling and time").
 static void timers(void) {
     for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
@@ -1107,8 +1331,18 @@ void copy_tick(struct context *live) {
 }
 
 void copy_trap(struct context *live) {
+    uint64_t which = trap_argument(live, 0);
+    bool names = which == trap_call || which == trap_call_own || which == trap_post;
     current->context = *live;
-    switch (trap_argument(live, 0)) {
+    // What the trap hands the core must be in memory: a name and a request, or a reply.
+    if ((names && (wait_for(current, trap_argument(live, 1), trap_argument(live, 2)) ||
+                   wait_for(current, trap_argument(live, 3), trap_argument(live, 4)))) ||
+        (which == trap_reply &&
+         wait_for(current, trap_argument(live, 1), trap_argument(live, 2)))) {
+        run(live);
+        return;
+    }
+    switch (which) {
     case trap_call:
     case trap_call_own:
         call(current);

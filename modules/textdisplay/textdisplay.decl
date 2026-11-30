@@ -1,6 +1,7 @@
 name: TEXTDISPLAY
 job: Shows lines of plain text on the firmware's display area.
 startup: bundle
+stays: yes
 drives: DISPLAY
 embed: FONTS PLAIN8
 operation: DRIVE

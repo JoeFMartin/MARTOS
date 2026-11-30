@@ -265,6 +265,20 @@ verb is in HOME's vocabulary): the system account does not know the word. Not do
 sharing such a module with other accounts, changing its settings through the
 parameters module, and replacing it while it runs.
 
+When memory runs short, what has not been used lately is moved to disk. The keeper
+module looks every PERIOD and asks the core for pages to move out: the core gives
+some whenever fewer pages are free than its parameter RESERVE (or than a request just
+failed for want of), choosing pages no copy has touched since it last looked, from
+background copies first, then normal, interactive last. The keeper writes them to its
+own partition, which no account can read and which it wipes at start-up. A copy that
+touches such a page, or hands the core a request that lies in one, waits while the
+keeper brings it back; that wait does not count towards the reply time limit. Modules
+whose declaration says `stays: yes` (the manager, storage engine, disk driver,
+text-only display and the keeper), and every driver, are never moved. LIST TASKS shows
+how many pages of each copy are on disk, and heavy bringing back records a warning. A
+module called when there is not the memory to start it is started as soon as the
+keeper has made room, while its caller waits.
+
 Devices are confined. The device finder reports the machine's hardware for it (Intel's
 VT-d, from the firmware's DMAR table; QEMU has it with `-device intel-iommu`, which
 `py run.py` passes) and each PCI device's place on the bus. The core turns the
@@ -293,5 +307,5 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: sending a request without waiting for the reply,
-moving memory to disk, more than one processor.
+Not there yet: more than one processor; sending a request without waiting for the reply;
+devices coming and going while the system runs; a module asking to be told of an event.

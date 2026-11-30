@@ -1,0 +1,4 @@
+# The keeper finds its area of the disk and wipes it when it begins.
+from MANAGER
+> BEGIN
+< OK
