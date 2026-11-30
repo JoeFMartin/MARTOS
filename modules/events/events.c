@@ -114,6 +114,75 @@ static void flush(void) {
     waiting_count = 0;
 }
 
+// Listeners (spec section 2, "Event": a module can ask to be told when a given event
+// is recorded). Each has asked for one thing: an event by its module, a dot and its
+// name, or every event of one severity. It is posted the request EVENT for each: the
+// event's module, name, severity, account and detail.
+constexpr uint64_t most_listeners = 32;
+static struct {
+    uint8_t module[32];
+    uint64_t module_length;
+    uint8_t wanted[64];
+    uint64_t wanted_length;
+} listeners[most_listeners];
+static uint64_t listener_count;
+
+// LISTEN: the calling module asks to be told of what field 1 names; or, if field 2
+// is OFF, no longer.
+void do_listen(const struct request *request, struct builder *reply) {
+    struct text wanted = record_part(request->record, 1, 0, 0);
+    bool off = text_same(record_part(request->record, 2, 0, 0), TEXT("OFF"));
+    uint64_t kept = 0;
+    for (uint64_t index = 0; index < listener_count; index++) {
+        bool same =
+            text_same(request->module,
+                      (struct text){listeners[index].module, listeners[index].module_length}) &&
+            text_same(wanted,
+                      (struct text){listeners[index].wanted, listeners[index].wanted_length});
+        if (!same) {
+            listeners[kept++] = listeners[index];
+        }
+    }
+    listener_count = kept;
+    if (off) {
+        return;
+    }
+    if (listener_count == most_listeners || wanted.length == 0 ||
+        wanted.length > sizeof listeners[0].wanted ||
+        request->module.length > sizeof listeners[0].module) {
+        reply_error(reply, TEXT("No more can listen, or that names no event."));
+        return;
+    }
+    listeners[listener_count].module_length = request->module.length;
+    memcpy(listeners[listener_count].module, request->module.bytes, request->module.length);
+    listeners[listener_count].wanted_length = wanted.length;
+    memcpy(listeners[listener_count++].wanted, wanted.bytes, wanted.length);
+}
+
+// Tells whoever listens for an event that it has been recorded.
+static void tell_listeners(const struct request *request) {
+    uint8_t bytes[event_room + 160];
+    uint8_t named_bytes[100];
+    struct builder told = {.bytes = bytes, .capacity = sizeof bytes};
+    struct builder named = {.bytes = named_bytes, .capacity = sizeof named_bytes};
+    build_record(&named, request->module);
+    build_part(&named, '.', record_part(request->record, 1, 0, 0));
+    build_record(&told, TEXT("EVENT"));
+    build_field(&told, request->module);
+    build_field(&told, record_part(request->record, 1, 0, 0));
+    build_field(&told, record_part(request->record, 2, 0, 0));
+    build_field(&told, request->account);
+    build_field(&told, record_part(request->record, 3, 0, 0));
+    for (uint64_t index = 0; index < listener_count; index++) {
+        struct text wanted = {listeners[index].wanted, listeners[index].wanted_length};
+        if (text_same(wanted, (struct text){named_bytes + 4, named.length - 4}) ||
+            text_same(wanted, record_part(request->record, 2, 0, 0))) {
+            module_post((struct text){listeners[index].module, listeners[index].module_length},
+                        built(&told));
+        }
+    }
+}
+
 // RECORD: what a module posts when something happens. Field 1 is the event's name,
 // field 2 its severity and field 3 a line of detail.
 void do_record(const struct request *request, struct builder *reply) {
@@ -145,6 +214,7 @@ void do_record(const struct request *request, struct builder *reply) {
     build_field(&fields, (struct text){});
     memcpy(waiting[waiting_count].fields, staged + 4, fields.length - 4);
     waiting[waiting_count++].length = fields.length - 4;
+    tell_listeners(request);
     flush();
 }
 

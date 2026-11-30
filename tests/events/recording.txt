@@ -36,3 +36,12 @@
 < 2^2^TEST^HOME^CRITICAL^BROKE^a module was left stopped^1^YES
 > DELETE^EVENTS^1
 < ERROR^Events are removed only as they grow old.
+
+# A module can ask to be told of an event, by its module and name or by severity.
+from SKETCH
+> LISTEN^TEST.TESTED
+< OK
+> LISTEN^
+< ERROR^No more can listen, or that names no event.
+> LISTEN^TEST.TESTED^OFF
+< OK

@@ -7,6 +7,7 @@ uses: DISPLAY ALERT
 uses: TEXTDISPLAY SHOW
 parameter: MOST NUMBER 10 1000000 1000 live
 operation: RECORD
+operation: LISTEN
 operation: READ
 operation: SCAN
 operation: WRITE
