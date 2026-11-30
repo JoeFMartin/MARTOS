@@ -155,6 +155,22 @@ static bool load_accepted(struct text module, struct text operation) {
     return accepted.length > 0;
 }
 
+// Writes words to be read again: each as given, a space between them, quotes around
+// one that was quoted.
+static void build_word(struct builder *builder, const struct word *word, struct text as,
+                       bool first) {
+    build_text(builder, first ? (struct text){} : TEXT(" "));
+    build_text(builder, word->quoted ? TEXT("\"") : (struct text){});
+    build_text(builder, as);
+    build_text(builder, word->quoted ? TEXT("\"") : (struct text){});
+}
+
+static void build_words(struct builder *builder, uint64_t from, uint64_t end) {
+    for (uint64_t index = from; index < end; index++) {
+        build_word(builder, &words[index], words[index].typed, index == from);
+    }
+}
+
 // Splits the line and looks its words up, again and again while a word stands for
 // other words: a synonym anywhere, or a stored sentence as the first word. Returns
 // false if that never ends. A verb whose declaration says TYPED gets its words as
@@ -178,10 +194,8 @@ static bool understand(struct text line) {
                                (index == 0 && is_kind(word, TEXT("SENTENCE")))) &&
                               record_part(word->meaning, 2, 0, 0).length > 0;
             replaced = replaced || stands_for;
-            build_text(&next, index > 0 ? TEXT(" ") : (struct text){});
-            build_text(&next, word->quoted ? TEXT("\"") : (struct text){});
-            build_text(&next, stands_for ? record_part(word->meaning, 2, 0, 0) : word->typed);
-            build_text(&next, word->quoted ? TEXT("\"") : (struct text){});
+            build_word(&next, word, stands_for ? record_part(word->meaning, 2, 0, 0) : word->typed,
+                       index == 0);
         }
         if (!replaced) {
             // Filler words have done their part: leave them out from here on.
@@ -406,14 +420,34 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
         }
         if (!given && accepts(clause_words[clause].flag, true)) {
             // Ask for it (spec section 3, "Questions and confirmations"). The answer
-            // will be put after what field 2 holds, and the whole read again.
+            // will be put after what field 2 holds and before what field 4 holds, and
+            // the whole read again. A file belongs straight after the verb: the answer
+            // goes there, in place of a word there that nothing knows, which is named.
+            bool for_file = clause == clause_file;
+            uint64_t after = first + 1;
             reply->length = 0;
             build_record(reply, last ? TEXT("ASK") : TEXT("ERROR"));
             build_field(reply, (struct text){});
+            if (for_file && after < end && !words[after].quoted &&
+                words[after].meaning.length == 0) {
+                build_text(reply, TEXT("I do not know the file "));
+                build_text(reply, words[after++].capitals);
+                build_text(reply, TEXT(". "));
+            }
             build_name(reply, verb->capitals);
             build_text(reply, clause_words[clause].question);
-            build_field(reply, line);
+            build_field(reply, (struct text){});
+            if (for_file) {
+                build_words(reply, 0, first + 1);
+            } else {
+                build_text(reply, line);
+            }
             build_text(reply, clause == clause_target ? TEXT(" TO ") : TEXT(" "));
+            if (for_file && after < word_count) {
+                build_field(reply, (struct text){});
+                build_field(reply, TEXT(" "));
+                build_words(reply, after, word_count);
+            }
             return false;
         }
     }
@@ -485,11 +519,13 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
 // message in field 1 and then lines to show. Or its first record is DO, when the verb
 // is the sending module's own: the record after it is the request for the sender to
 // carry out itself. Or its first record is ASK: field 1 is a
-// question; the answer is to be put after field 2 and sent again, or if field 3 is
-// CONFIRM, a yes means field 2 is to be sent again as CONFIRMED.
+// question; the answer is to be put after field 2 and before field 4 and sent again, or
+// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED. A line
+// made of an answer comes with the answer alone in field 3: if that begins with a verb
+// it is a new sentence, and is read instead, the one asked about being left.
 void do_sentence(const struct request *request, struct builder *reply) {
-    static uint8_t typed[line_room];
-    struct text line = record_part(request->record, 1, 0, 0);
+    static uint8_t typed[2][line_room];
+    struct text lines[2];
     bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
     struct text file = {};
     struct text incoming = {};
@@ -497,10 +533,18 @@ void do_sentence(const struct request *request, struct builder *reply) {
     struct text answer = {};
     *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
     sender = request->module;
-    line.length = line.length < line_room ? line.length : line_room;
-    memcpy(typed, line.bytes, line.length);
-    line.bytes = typed;
-    if (!understand(line)) {
+    // Each is copied first: the words found in it must outlast the requests sent below.
+    for (uint64_t which = 0; which < 2; which++) {
+        struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);
+        given.length = given.length < line_room ? given.length : line_room;
+        memcpy(typed[which], given.bytes, given.length);
+        lines[which] = (struct text){typed[which], given.length};
+    }
+    struct text line = lines[0];
+    if (lines[1].length > 0 && understand(lines[1]) && word_count > 0 &&
+        is_kind(&words[0], TEXT("VERB"))) {
+        line = lines[1];
+    } else if (!understand(line)) {
         reply_error(reply, TEXT("Some of those words stand for each other without end."));
         return;
     }

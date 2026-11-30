@@ -67,6 +67,17 @@
 < OK^1 record copied
 > SENTENCE^LIST
 < ASK^List which file?^LIST%20
+# The file goes straight after the verb. A word there that nothing knows is named, and
+# the answer takes its place; the rest of the sentence is kept.
+> SENTENCE^list frobs with a quantity over 100
+< ASK^I do not know the file FROBS. List which file?^list%20^^%20with quantity > 100
+> SENTENCE^count with quantity > 100
+< ASK^Count which file?^count%20^^%20with quantity > 100
+> SENTENCE^count orders with quantity > 100^^orders
+< OK^2 records
+# An answer that begins with a verb is a new sentence: the one asked about is left.
+> SENTENCE^list count orders with quantity > 100^^count orders
+< OK^3 records
 
 # Destroying more than one record is confirmed first.
 > SENTENCE^DELETE BIGORDERS 1001

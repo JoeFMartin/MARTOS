@@ -17,11 +17,13 @@ static uint64_t line_count; // how many lines have ever been added
 static uint8_t input[1024];
 static uint64_t input_length;
 
-// A question the reader asked. The next line typed answers it: it is put after what
-// is held here and the whole read again; or, if the question was whether to go ahead,
-// a yes sends what is held here again as confirmed.
+// A question the reader asked. The next line typed answers it: it is put into what is
+// held here, at the place marked, and the whole read again; or, if the question was
+// whether to go ahead, a yes sends what is held here again as confirmed. A line with
+// nothing typed leaves the question, and what it was about, undone.
 static uint8_t held[2048];
 static uint64_t held_length;
+static uint64_t held_at; // where in it the answer goes
 static bool asked;
 static bool confirming;
 static bool for_password; // the question is an account's password; held is the account
@@ -150,24 +152,30 @@ static void enter_account(struct text name, struct text password) {
     }
 }
 
-// Gives a line to the shared reader and shows what comes back.
-static void read(struct text line, bool confirmed) {
-    static uint8_t bytes[sizeof held + sizeof input + 64];
+// Gives a line to the shared reader and shows what comes back. A line made by putting
+// an answer into a sentence comes with the answer alone, in case it is a new sentence.
+static void read(struct text line, bool confirmed, struct text alone) {
+    static uint8_t bytes[sizeof held + 2 * sizeof input + 64];
     struct builder sentence = {.bytes = bytes, .capacity = sizeof bytes};
     struct text status = {};
     struct text record = {};
     build_record(&sentence, TEXT("SENTENCE"));
     build_field(&sentence, line);
     build_field(&sentence, confirmed ? TEXT("CONFIRMED") : (struct text){});
+    build_field(&sentence, alone);
     struct text reply = module_call(TEXT("READER"), built(&sentence));
     set_next(&reply, &status);
     struct text kind = record_part(status, 0, 0, 0);
     struct text message = record_part(status, 1, 0, 0);
     asked = text_same(kind, TEXT("ASK"));
     if (asked) {
-        struct text to_hold = record_part(status, 2, 0, 0);
-        held_length = to_hold.length < sizeof held ? to_hold.length : 0;
-        memcpy(held, to_hold.bytes, held_length);
+        struct text before = record_part(status, 2, 0, 0);
+        struct text after = record_part(status, 4, 0, 0);
+        bool fits = before.length + after.length < sizeof held;
+        held_at = fits ? before.length : 0;
+        held_length = fits ? before.length + after.length : 0;
+        memcpy(held, before.bytes, held_at);
+        memcpy(held + held_at, after.bytes, held_length - held_at);
         confirming = text_same(record_part(status, 3, 0, 0), TEXT("CONFIRM"));
     }
     if (message.length > 0) {
@@ -206,22 +214,23 @@ static void enter(void) {
         static uint8_t name[32];
         memcpy(name, held, held_length < sizeof name ? held_length : 0);
         enter_account((struct text){name, held_length < sizeof name ? held_length : 0}, typed_line);
-    } else if (was_asked && confirming) {
-        bool yes = input_length > 0 && (input[0] == 'y' || input[0] == 'Y');
-        if (yes) {
-            read((struct text){held, held_length}, true);
-        } else {
-            say(TEXT("Nothing was done."), plain);
-        }
     } else if (was_asked) {
-        line.length = 0;
-        build_record(&line, (struct text){held, held_length});
-        build_text(&line, typed_line);
-        read((struct text){line.bytes + 4, line.length - 4}, false);
+        bool yes = input_length > 0 && (input[0] == 'y' || input[0] == 'Y');
+        if (confirming ? !yes : input_length == 0) {
+            say(TEXT("Nothing was done."), plain);
+        } else if (confirming) {
+            read((struct text){held, held_length}, true, (struct text){});
+        } else {
+            line.length = 0;
+            build_record(&line, (struct text){held, held_at});
+            build_text(&line, typed_line);
+            build_text(&line, (struct text){held + held_at, held_length - held_at});
+            read((struct text){line.bytes + 4, line.length - 4}, false, typed_line);
+        }
     } else if (input_length > 0) {
         memcpy(earlier[earlier_count % most_earlier], input, input_length);
         earlier_lengths[earlier_count++ % most_earlier] = input_length;
-        read(typed_line, false);
+        read(typed_line, false, (struct text){});
     }
     input_length = 0;
     recalled = 0;

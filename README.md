@@ -162,7 +162,9 @@ A device's signal reaches its driver as a message when the driver is idle.
 The command language works (`tests/reader/sentences.txt` shows it, and
 `tests/terminal/typing.txt` types at the terminal): the reader understands sentences with
 fillers, synonyms, stored sentences, selections, orders, targets, settings and THEN;
-asks for a missing part; and has destroying more than one record confirmed. The query
+asks for a missing part, naming a word it does not know where the file belongs; and has
+destroying more than one record confirmed. At a question, a line with nothing typed
+leaves it, and a line that begins with a verb is read as a new sentence. The query
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
