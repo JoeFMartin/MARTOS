@@ -73,14 +73,12 @@ static void draw(void) {
     module_call(TEXT("DISPLAY"), built(&frame));
 }
 
-// OPEN: what the verb SKETCH runs. Opens the window, unless it is open already.
+// OPEN: what the verb SKETCH runs, in a copy of this module made for the call (its
+// declaration says "lifetime: per-run"). Opens the window.
 void do_open(const struct request *request, struct builder *reply) {
     struct builder open = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text why = {};
     (void)request;
-    if (window != 0) {
-        return;
-    }
     build_record(&open, TEXT("OPEN"));
     build_field(&open, TEXT("Sketch"));
     build_number(&open, field_mark, 480);
@@ -88,6 +86,7 @@ void do_open(const struct request *request, struct builder *reply) {
     struct text answer = module_call(TEXT("DISPLAY"), built(&open));
     if (reply_failed(&answer, &why)) {
         reply_error(reply, why);
+        module_end();
         return;
     }
     window = text_number(record_part(set_find(answer, TEXT("WINDOW")), 1, 0, 0));
@@ -131,11 +130,16 @@ void do_resized(const struct request *request, struct builder *reply) {
     draw();
 }
 
-// CLOSED: the user has closed the window. What was drawn is forgotten.
+// CLOSED: the user has closed the window, so this copy's work is done.
 void do_closed(const struct request *request, struct builder *reply) {
     (void)request;
     (void)reply;
-    window = 0;
-    point_count = 0;
-    drawing = false;
+    module_end();
+}
+
+// CLOSING: the system is shutting down.
+void do_closing(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    module_end();
 }

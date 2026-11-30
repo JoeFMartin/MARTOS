@@ -219,6 +219,14 @@ is a parameter of the keyboard driver (the US layout is built in; others are rec
 of KEYBOARDS, such as DVORAK). If the display module is left stopped, the text-only
 display takes the screen, so that an alert can still be shown.
 
+A module whose declaration says `lifetime: per-run` is a program: each call to it
+gets a copy of its own, named after the module with # and a number, running for the
+caller's account. The copy ends itself when its work is done (`module_end`), is not
+started again if it fails, shows in TASKS like any copy, and can be stopped by
+deleting its record. When a copy or a module is gone, the display closes its windows.
+SKETCH is such a program: typing it twice gives two windows and two copies, and
+closing a window ends its copy.
+
 Shutting down and restarting are writes to the record MACHINE of the manager's file
 POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
 may, and the reader always asks first: a file's word in the vocabulary can say that
@@ -226,8 +234,8 @@ giving it a new value needs agreement. The manager stops the standing modules in
 reverse of the order they depend on each other, asking each that has the operation
 GIVE to write out what it holds, the storage engine and the disk driver last; the core
 then turns the machine off or restarts it, as the device finder read how from the
-firmware's fixed tables. Programs are not yet told first, since there are no per-run
-modules yet.
+firmware's fixed tables. Programs are told first: each copy made for a call gets the
+request CLOSING and CLOSETIME seconds to end itself, and is stopped if it has not.
 
 A module that fails is contained: the core stops it, whoever was waiting on it gets
 an error reply, and the manager starts it again fresh, with the devices it drove. One
@@ -237,6 +245,6 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: per-run modules and modules owned by an account,
+Not there yet, in the order planned: modules owned by an account,
 records passed between modules as streams, the build's reports, memory limits and
 moving memory to disk, device confinement, more than one processor.

@@ -19,6 +19,7 @@ enum trap {
                        // or 0 if it could not be sent
     trap_port = 7,     // (port, value, whether to write): reads or writes a byte at an I/O
                        // port of the device the module drives; returns the byte read
+    trap_end = 8,      // (): ends this running copy, whose work is done
 };
 
 // Where things are in every module's memory.

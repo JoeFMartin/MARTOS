@@ -52,6 +52,10 @@ void module_record(struct text name, struct text severity, struct text lowest, s
 // the module is not running or has too many such requests waiting.
 bool module_post(struct text module, struct text request);
 
+// Ends this running copy once the request in hand has been answered. A per-run
+// module calls it when its work is done (spec section 6, "How long a module runs").
+void module_end(void);
+
 // Waits until the device this module drives signals.
 void module_wait(void);
 

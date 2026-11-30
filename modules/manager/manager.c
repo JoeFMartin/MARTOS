@@ -116,20 +116,42 @@ static struct text bundled(struct text *name, struct text kind) {
     return (struct text){};
 }
 
+// A module whose declaration says "lifetime: per-run" gets a copy for each call to
+// it (spec section 6, "How long a module runs"). A copy runs for the caller's account
+// and is named after the module, with # and a number of its own; it ends itself when
+// its work is done, and is not started again if it fails.
+static struct text copy_for; // the account the module being started is a copy for; else nothing
+static uint64_t copies_made;
+static struct text last_copy; // the name of the copy made last
+
 // Starts a module from its built form, with the device memory it is granted. The
 // core's answer says where that memory went. A module whose declaration says
 // "account: default" runs for the account the system starts in, which the parameter
 // ACCOUNT names; any other runs for the system account.
 static struct text start_module(struct text name, struct text module, struct text memory,
                                 struct text *answer) {
+    static uint8_t copy_name[name_room + 24];
+    struct builder named = {.bytes = copy_name, .capacity = sizeof copy_name};
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     uint8_t *place = running_place((struct text){});
+    struct text made_for = copy_for;
+    struct text copy_of = {};
+    copy_for = (struct text){};
+    if (made_for.length > 0) {
+        build_record(&named, name);
+        build_number(&named, '#', ++copies_made);
+        copy_of = name;
+        name = (struct text){copy_name + 4, named.length - 4};
+        last_copy = name;
+    }
     build_record(&request, TEXT("START"));
     build_field(&request, name);
-    build_field(&request,
-                declares(module, TEXT("account"), TEXT("default")) ? parameter_account : account);
+    build_field(&request, made_for.length > 0                                  ? made_for
+                          : declares(module, TEXT("account"), TEXT("default")) ? parameter_account
+                                                                               : account);
     build_field(&request, memory);
     build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
+    build_field(&request, copy_of);
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -140,7 +162,9 @@ static struct text start_module(struct text name, struct text module, struct tex
         static uint8_t settings_bytes[1 << 12];
         struct builder settings = {.bytes = settings_bytes, .capacity = sizeof settings_bytes};
         struct text entry = {};
-        name_set(place, name);
+        if (copy_of.length == 0) {
+            name_set(place, name); // a copy made for one call is the core's to keep track of
+        }
         build_record(&settings, TEXT("SETTINGS"));
         uint64_t none = settings.length;
         for (struct text rest = bundle; !recovery && set_next(&rest, &entry);) {
@@ -252,8 +276,9 @@ static bool has_word(struct text list, struct text word) {
 
 // Gives a running module the values of its settings, from the system account's
 // PARAMETERS file, by the request SETTINGS every module understands. It is posted,
-// not called: the module may be busy with a request that needs the manager.
-static void settle(struct text name) {
+// not called: the module may be busy with a request that needs the manager. A copy
+// made for one call is given the settings of the module it is a copy of.
+static void settle_as(struct text name, struct text to) {
     static uint8_t settings_bytes[1 << 14];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct builder settings = {.bytes = settings_bytes, .capacity = sizeof settings_bytes};
@@ -274,8 +299,10 @@ static void settle(struct text name) {
             build_field(&settings, record_part(record, 1, 0, 0));
         }
     }
-    module_post(name, built(&settings));
+    module_post(to, built(&settings));
 }
+
+static void settle(struct text name) { settle_as(name, name); }
 
 // Starts a module that drives no device, gives it its settings, and sends it BEGIN
 // if it has such an operation. BEGIN is posted, not called: to begin, the module may
@@ -525,17 +552,55 @@ static bool keeps_failing(struct text name, bool failed_now) {
 }
 
 // WANT: the core's request when something calls a module that is not running. Field 1
-// is the module's name.
+// is the module's name and field 2 the account the caller is acting for, which a copy
+// made for the call runs for.
 void do_want(const struct request *request, struct builder *reply) {
+    static uint8_t for_account[name_room];
     struct text name = record_part(request->record, 1, 0, 0);
     struct text module = {};
+    struct text answer = {};
     struct text why = keeps_failing(name, false)
                           ? TEXT("That module keeps failing and has been left stopped.")
                           : load(name, &module);
-    why = why.length > 0 ? why : start_plain(name, module);
+    if (why.length == 0 && declares(module, TEXT("lifetime"), TEXT("per-run"))) {
+        name_set(for_account, record_part(request->record, 2, 0, 0));
+        copy_for = name_of(for_account);
+        why = start_module(name, module, (struct text){}, &answer);
+        if (why.length == 0) {
+            settle_as(name, last_copy);
+        }
+    } else if (why.length == 0) {
+        why = start_plain(name, module);
+    }
     if (why.length > 0) {
         reply_error(reply, why);
     }
+}
+
+// Tells the display module that a module or a copy is no more, so that it closes the
+// windows that were its.
+static void gone(struct text name) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(&ask, TEXT("GONE"));
+    build_field(&ask, name);
+    module_post(TEXT("DISPLAY"), built(&ask));
+}
+
+// Says whether a name is that of a copy made for one call.
+static bool is_copy(struct text name) {
+    for (uint64_t at = 0; at < name.length; at++) {
+        if (name.bytes[at] == '#') {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ENDED: the core's request when a copy has ended itself, its work done. Field 1 is
+// its name.
+void do_ended(const struct request *request, struct builder *reply) {
+    (void)reply;
+    gone(record_part(request->record, 1, 0, 0));
 }
 
 // Starts a module that is not running, fresh, with the devices it drove.
@@ -588,6 +653,12 @@ void do_failed(const struct request *request, struct builder *reply) {
     (void)reply;
     name_set(kept, record_part(request->record, 1, 0, 0));
     struct text name = name_of(kept);
+    gone(name);
+    if (is_copy(name)) {
+        // A copy made for one call stays stopped (spec section 6).
+        event(event_copyfailed, name);
+        return;
+    }
     struct past *past = past_of(name);
     uint8_t *place = running_place(name);
     if (place != nullptr) {
@@ -769,6 +840,7 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
         {{(const uint8_t *)"uses", 4}, value_mark, ' '},
         {{(const uint8_t *)"drives", 6}, ' ', ' '},
     };
+    static const struct text lifetime = {(const uint8_t *)"lifetime", 8};
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text code = record_raw(set_find(module, TEXT("CODE")));
     struct text answer = {};
@@ -787,6 +859,7 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
     }
     build_number(&ask, field_mark, code.length);
     build_field(&ask, record_part(set_find(module, TEXT("library")), 1, 0, 0));
+    build_field(&ask, record_part(set_find(module, lifetime), 1, 0, 0));
     struct text why = send(TEXT("STORAGE"), &ask, &answer);
     // A setting whose kept value the new limits refuse goes back to its default.
     why = why.length > 0 ? why : install_settings(name, module, true);
@@ -1024,6 +1097,34 @@ static bool in_use(struct text index, struct text name) {
 }
 
 static void stop(struct text name);
+static uint64_t closing_until; // when programs told to close are stopped; 0 if none are closing
+static bool closing_restart;   // the shutdown that waits on them is a restart
+
+// TIMER: the core's request while a shutdown waits for programs to close. Once none
+// is left, or their time is up, the shutdown carries on.
+void do_timer(const struct request *request, struct builder *reply) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text entry = {};
+    uint64_t programs = 0;
+    (void)reply;
+    if (!text_same(request->module, TEXT("CORE")) || closing_until == 0) {
+        return;
+    }
+    for (struct text rest = tasks(); set_next(&rest, &entry);) {
+        programs += is_copy(record_part(entry, 1, 0, 0)) ? 1 : 0;
+    }
+    if (programs == 0 || now() >= closing_until) {
+        closing_until = 0;
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, 0);
+        send(TEXT("CORE"), &ask, &entry);
+        ask.length = 0;
+        build_record(&ask, TEXT("POWER"));
+        build_field(&ask, closing_restart ? TEXT("RESTART") : TEXT("OFF"));
+        build_field(&ask, TEXT("WAITED"));
+        module_post(module_name, built(&ask));
+    }
+}
 
 // POWER: what the manager posts itself when the power record is written (spec section
 // 8, "Shutting down"). Field 1 is OFF or RESTART. The standing modules are stopped in
@@ -1037,9 +1138,38 @@ void do_power(const struct request *request, struct builder *reply) {
     struct text index = {};
     struct text answer = {};
     struct text how = {};
+    struct text entry = {};
     bool restart = text_same(record_part(request->record, 1, 0, 0), TEXT("RESTART"));
+    bool waited = text_same(record_part(request->record, 2, 0, 0), TEXT("WAITED"));
+    uint64_t programs = 0;
     (void)reply;
     if (!text_same(request->module, module_name)) {
+        return;
+    }
+    // Programs are told first: each copy made for a call gets the request CLOSING,
+    // and as long as the parameter CLOSETIME says to end itself. Those still there
+    // after that are stopped.
+    for (struct text rest = tasks(); set_next(&rest, &entry);) {
+        if (is_copy(record_part(entry, 1, 0, 0))) {
+            programs++;
+            ask.length = 0;
+            build_record(&ask, waited ? TEXT("STOP") : TEXT("CLOSING"));
+            build_field(&ask, waited ? record_part(entry, 1, 0, 0) : (struct text){});
+            if (waited) {
+                send(TEXT("CORE"), &ask, &answer);
+            } else {
+                module_post(record_part(entry, 1, 0, 0), built(&ask));
+            }
+        }
+    }
+    if (programs > 0 && !waited && parameter_closetime > 0) {
+        closing_restart = restart;
+        closing_until = now() + parameter_closetime * 100;
+        ask.length = 0;
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, 20);
+        build_field(&ask, TEXT("EVERY"));
+        send(TEXT("CORE"), &ask, &answer);
         return;
     }
     index_read(&index);
@@ -1257,8 +1387,11 @@ static void serve(const struct request *request, struct builder *reply) {
                 build_record(&ask, TEXT("STOP"));
                 build_field(&ask, (struct text){});
                 build_field(&ask, record_part(record, 0, 0, 0));
-                if (send(TEXT("CORE"), &ask, &answer).length == 0 && place != nullptr) {
-                    place[0] = 0;
+                if (send(TEXT("CORE"), &ask, &answer).length == 0) {
+                    gone(record_part(record, 1, 0, 0));
+                    if (place != nullptr) {
+                        place[0] = 0;
+                    }
                 }
             } else {
                 build_record(reply, record);

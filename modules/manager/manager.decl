@@ -1,21 +1,26 @@
 name: MANAGER
 job: Starts the system's modules, keeps them running, and shows what is running.
 startup: bundle
-uses: CORE START STOP GRANT HANDOVER TASKS ACCOUNT MEMORY TIME HOLD SWAP POWER
+uses: CORE START STOP GRANT HANDOVER TASKS ACCOUNT MEMORY TIME TIMER HOLD SWAP POWER
 uses: STORAGE READ SCAN WRITE DELETE
 uses: NVME WRITE
+uses: DISPLAY GONE
 parameter: ACCOUNT TEXT - - HOME load
 parameter: RESTARTS NUMBER 0 100 3 live
 parameter: PERIOD NUMBER 1 86400 60 live
 parameter: ROLLBACK NUMBER 0 86400 60 live
+parameter: CLOSETIME NUMBER 0 3600 5 live
 event: RESTARTED WARNING
 event: STOPPED CRITICAL
 event: REPLACED NOTE
 event: NOTREPLACED CRITICAL
 event: ROLLEDBACK WARNING
+event: COPYFAILED WARNING
 operation: START
 operation: WANT
 operation: FAILED
+operation: ENDED
+operation: TIMER
 operation: ACT
 operation: WRITE
 operation: SWITCH

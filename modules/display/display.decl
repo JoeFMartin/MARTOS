@@ -25,6 +25,7 @@ operation: ALERT
 operation: SETTINGS
 operation: IMAGE
 operation: POINTER
+operation: GONE
 operation: READ
 operation: SCAN
 operation: WRITE

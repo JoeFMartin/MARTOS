@@ -283,9 +283,12 @@ static void release(struct copy *copy) {
 }
 
 // Starts a running copy of a module from its built code, with the device memory it is
-// granted, if any. Returns why not, or nothing.
+// granted, if any. The callers waiting for a module of its name line up at it; or, if
+// it is a copy made for one call (spec section 6, "How long a module runs"), the one
+// caller that has waited longest for the module it is a copy of. Returns why not, or
+// nothing.
 static struct text start(struct text module, struct text account, struct span image,
-                         struct text device_memory, struct text level) {
+                         struct text device_memory, struct text level, struct text copy_of) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -321,6 +324,12 @@ static struct text start(struct text module, struct text account, struct span im
     name_set(&copy->module, module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
+    for (struct copy *other = copies; other < copies + most_copies; other++) {
+        if (other->state == calling && text_same(name_text(&other->wanted), copy_of)) {
+            line_up(other, copy);
+            break;
+        }
+    }
     release(copy);
     return (struct text){};
 }
@@ -437,8 +446,9 @@ static void core_operation(struct copy *caller, struct span request) {
         why = TEXT("Only the manager may ask the core for that.");
     } else if (text_same(operation, TEXT("START"))) {
         // START: field 1 is the module's name, field 2 its account, field 3 the device
-        // memory it is granted and field 4 its priority level. The record after it is
-        // raw: the built code. The reply holds the record AT (see build_at).
+        // memory it is granted, field 4 its priority level, and field 5 the module it
+        // is a copy of, if it is made for one call to that module. The record after it
+        // is raw: the built code. The reply holds the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -446,7 +456,8 @@ static void core_operation(struct copy *caller, struct span request) {
         why = skip > code_at.length
                   ? TEXT("The request holds no code.")
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
-                          record_part(record, 3, 0, 0), record_part(record, 4, 0, 0));
+                          record_part(record, 3, 0, 0), record_part(record, 4, 0, 0),
+                          record_part(record, 5, 0, 0));
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
         }
@@ -631,7 +642,7 @@ static struct text manager_start(bool again) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
                         (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){});
+                        (struct text){}, (struct text){});
         }
     }
     if (why.length == 0) {
@@ -647,12 +658,16 @@ static struct text manager_start(bool again) {
 
 // A copy that fails is stopped, and the manager is told, so that it can start the
 // module again (spec section 4, "When a module fails"): the request FAILED, with the
-// module's name in field 1. The core itself starts the manager again.
-constexpr uint64_t most_failed = 8;
-static struct name failed[most_failed];
+// module's name in field 1. A copy that ends itself is stopped too, and the manager
+// told ENDED. The core itself starts the manager again.
+constexpr uint64_t most_failed = 16;
+static struct {
+    struct name module;
+    bool ended;
+} failed[most_failed];
 static uint64_t failed_count;
 
-static void fail(struct copy *copy) {
+static void fail(struct copy *copy, bool ended) {
     if (copy == manager) {
         stop(copy);
         for (struct copy *other = copies; other < copies + most_copies; other++) {
@@ -661,7 +676,8 @@ static void fail(struct copy *copy) {
         manager_start(true);
     } else {
         if (failed_count < most_failed) {
-            failed[failed_count++] = copy->module;
+            failed[failed_count].ended = ended;
+            failed[failed_count++].module = copy->module;
         }
         stop(copy);
         want();
@@ -690,7 +706,7 @@ static void fail_overdue(void) {
         }
         if (blamed != nullptr) {
             event(event_overdue, name_text(&blamed->module));
-            fail(blamed);
+            fail(blamed, false);
             return;
         }
     }
@@ -698,16 +714,17 @@ static void fail_overdue(void) {
 
 // A module that is not running is started when something first calls it (spec
 // section 8, "Startup order"). The caller waits while the manager, the next time it
-// is free, is asked to start the module: the request WANT, with the name in field 1.
+// is free, is asked to start the module: the request WANT, with the name in field 1
+// and in field 2 the account the caller is acting for.
 static struct name wanted_now; // the module the manager is starting; empty if none
 
 static void want(void) {
-    static uint8_t request_bytes[name_bytes + 16];
+    static uint8_t request_bytes[2 * name_bytes + 16];
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct name account = {};
     if (manager->state == receiving && failed_count > 0) {
-        build_record(&request, TEXT("FAILED"));
-        build_field(&request, name_text(&failed[0]));
+        build_record(&request, failed[0].ended ? TEXT("ENDED") : TEXT("FAILED"));
+        build_field(&request, name_text(&failed[0].module));
         name_set(&account, system_account);
         struct span whole = {0, (uint64_t)request_bytes, request.length};
         if (hand_over(manager, &the_core, &account, TEXT("CORE"), &whole, 1)) {
@@ -723,6 +740,8 @@ static void want(void) {
             request.length = 0;
             build_record(&request, TEXT("WANT"));
             build_field(&request, name_text(&copy->wanted));
+            build_field(&request,
+                        name_text(copy->serving != nullptr ? &copy->acting : &copy->account));
             name_set(&account, system_account);
             struct span whole = {0, (uint64_t)request_bytes, request.length};
             if (hand_over(manager, &the_core, &account, TEXT("CORE"), &whole, 1)) {
@@ -911,14 +930,18 @@ static void reply(struct copy *copy) {
         }
     } else if (caller == &the_core && wanted_now.length > 0) {
         // The manager has answered a WANT. Whoever still waits for that module gets
-        // the manager's reason for not starting it.
+        // the manager's reason for not starting it; or, if it gave none, the module is
+        // one that gets a copy for each call, and the manager is asked for the next.
         struct text set = bring(bytes, reply_bytes, sizeof reply_bytes);
-        reply_failed(&set, &why);
+        bool refused = reply_failed(&set, &why);
         for (struct copy *other = copies; other < copies + most_copies; other++) {
             if (other->state == calling &&
                 text_same(name_text(&other->wanted), name_text(&wanted_now))) {
-                other->wanted.length = 0;
-                answer_error(other, why.length > 0 ? why : TEXT("The module did not start."));
+                other->asked = false;
+                if (refused) {
+                    other->wanted.length = 0;
+                    answer_error(other, why);
+                }
             }
         }
         wanted_now.length = 0;
@@ -1021,15 +1044,18 @@ void copy_trap(struct context *live) {
         break;
     case trap_port:
         if (trap_argument(live, 1) - current->ports >= current->port_count) {
-            fail(current); // not a port of its device
+            fail(current, false); // not a port of its device
             break;
         }
         trap_result(&current->context,
                     arch_port(trap_argument(live, 1), (uint8_t)trap_argument(live, 2),
                               trap_argument(live, 3) != 0));
         break;
+    case trap_end:
+        fail(current, true);
+        break;
     default:
-        fail(current);
+        fail(current, false);
     }
     run(live);
 }
@@ -1058,7 +1084,7 @@ void copy_signal(struct context *live, uint64_t line) {
 
 void copy_fault(struct context *live) {
     event(event_faulted, name_text(&current->module));
-    fail(current);
+    fail(current, false);
     run(live);
 }
 

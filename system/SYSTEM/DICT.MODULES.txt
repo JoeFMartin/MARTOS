@@ -9,3 +9,6 @@ DRIVES^6^TEXT^Drives^16
 SIZE^7^NUMBER^Size^8
 # Which version of the runtime library the module was built with (spec section 9).
 LIBRARY^8^TEXT^Library^8
+# Empty for a standing module, which has one running copy; per-run for one that gets
+# a copy for each call to it.
+LIFETIME^9^TEXT^Lifetime^8

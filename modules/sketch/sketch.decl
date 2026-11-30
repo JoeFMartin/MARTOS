@@ -1,5 +1,6 @@
 name: SKETCH
 job: Draws the lines the pointer is pressed along, in a window.
+lifetime: per-run
 priority: interactive
 uses: DISPLAY OPEN FRAME IMAGE
 operation: OPEN
@@ -7,3 +8,4 @@ operation: POINTER
 operation: KEY
 operation: RESIZED
 operation: CLOSED
+operation: CLOSING

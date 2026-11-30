@@ -648,6 +648,11 @@ uint64_t core_trap(enum trap operation, uint64_t first, uint64_t second, uint64_
         return 0;
     case trap_port:
         return 1;
+    case trap_end:
+        if (serving) {
+            exit(0);
+        }
+        return 0;
     }
     return 0;
 }

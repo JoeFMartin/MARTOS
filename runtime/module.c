@@ -53,6 +53,10 @@ bool module_post(struct text module, struct text request) {
 
 void module_wait(void) { core_trap(trap_wait, 0, 0, 0, 0); }
 
+static bool ending;
+
+void module_end(void) { ending = true; }
+
 uint8_t module_port(uint64_t port, uint8_t value, bool writing) {
     return (uint8_t)core_trap(trap_port, port, value, writing ? 1 : 0, 0);
 }
@@ -116,5 +120,8 @@ uint8_t module_port(uint64_t port, uint8_t value, bool writing) {
             build_record(&reply, TEXT("OK"));
         }
         core_trap(trap_reply, (uint64_t)reply.bytes, reply.length, 0, 0);
+        if (ending) {
+            core_trap(trap_end, 0, 0, 0, 0);
+        }
     }
 }

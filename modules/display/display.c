@@ -1015,3 +1015,22 @@ void do_image(const struct request *request, struct builder *reply) {
     pictures[place].wide = wide;
     pictures[place].high = high;
 }
+
+// GONE: the manager's word that a module, or a copy of one, is no more. Field 1 is
+// its name. The windows that were its are closed.
+void do_gone(const struct request *request, struct builder *reply) {
+    bool closed = false;
+    (void)reply;
+    for (struct window *window = windows; window < windows + most_windows; window++) {
+        if (window->number != 0 && text_same(request->module, TEXT("MANAGER")) &&
+            text_same(record_part(request->record, 1, 0, 0),
+                      (struct text){window->owner, window->owner_length})) {
+            terminal = terminal == window ? nullptr : terminal;
+            shut(window);
+            closed = true;
+        }
+    }
+    if (closed) {
+        show();
+    }
+}
