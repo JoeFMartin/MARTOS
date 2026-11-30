@@ -663,6 +663,60 @@ void do_words(const struct request *request, struct builder *reply) {
     }
 }
 
+// COMPLETE: the words that begin as field 1 does, for the terminal to finish a word
+// being typed. The reply's record WORDS holds them as values, 32 at most: the words of
+// the account's own vocabulary, then the system's.
+void do_complete(const struct request *request, struct builder *reply) {
+    static uint8_t found_room[4096];
+    struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
+    struct text typed = record_part(request->record, 1, 0, 0);
+    uint8_t begins[64];
+    uint64_t length = typed.length < sizeof begins ? typed.length : sizeof begins;
+    uint64_t count = 0;
+    for (uint64_t at = 0; at < length; at++) {
+        begins[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
+                                                                      : typed.bytes[at];
+    }
+    for (int layer = 0; layer < 2 && length > 0; layer++) {
+        uint8_t from[64];
+        uint64_t from_length = 0;
+        do {
+            struct text why = {};
+            struct text status = {};
+            struct text record = {};
+            ask.length = 0;
+            build_record(&ask, TEXT("SCAN"));
+            build_field(&ask, TEXT("VOCABULARY"));
+            build_part(&ask, value_mark, layer == 0 ? (struct text){} : system_account);
+            build_field(&ask, (struct text){from, from_length});
+            struct text answer = module_call(storage, built(&ask));
+            struct text all = answer;
+            set_next(&all, &status);
+            if (reply_failed(&answer, &why)) {
+                break;
+            }
+            struct text next = record_part(status, 2, 0, 0);
+            from_length = next.length <= sizeof from ? next.length : 0;
+            memcpy(from, next.bytes, from_length);
+            while (set_next(&answer, &record)) {
+                struct text word = record_part(record, 0, 0, 0);
+                bool had = false;
+                for (uint64_t value = 1; value <= count; value++) {
+                    had = had || text_same(record_part(gathered(&found), 0, value, 0), word);
+                }
+                if (!had && count < 32 && word.length >= length &&
+                    text_same((struct text){word.bytes, length}, (struct text){begins, length})) {
+                    add_value(&found, word);
+                    count++;
+                }
+            }
+        } while (from_length > 0);
+    }
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("WORDS"));
+    build_field(reply, gathered(&found));
+}
+
 // EXPLAIN: says what each word of the records clause means, and for a verb what it
 // does and takes. Its words reach it as typed, so that a synonym can be explained.
 void do_explain(const struct request *request, struct builder *reply) {

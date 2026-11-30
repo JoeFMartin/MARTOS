@@ -6,5 +6,6 @@ parameter: CONFIRMOVER NUMBER 0 1000000 1 live
 parameter: PORTION NUMBER 1 1000000 500 live
 operation: SENTENCE
 operation: WORDS
+operation: COMPLETE
 operation: EXPLAIN RECORDS! SHOWS TYPED
 verb: EXPLAIN EXPLAIN

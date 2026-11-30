@@ -4,7 +4,7 @@ startup: yes
 account: default
 priority: interactive
 uses: DISPLAY OPEN FRAME
-uses: READER SENTENCE WORDS
+uses: READER SENTENCE WORDS COMPLETE
 uses: ACCOUNTS ENTER WHO
 operation: BEGIN
 operation: KEY

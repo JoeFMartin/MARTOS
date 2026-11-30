@@ -18,6 +18,7 @@ static uint64_t back;       // how many lines back from the newest the view has 
 
 static uint8_t input[1024];
 static uint64_t input_length;
+static uint64_t cursor; // where in it the next character typed goes
 
 // A question the reader asked. The next line typed answers it: it is put into what is
 // held here, at the place marked, and the whole read again; or, if the question was
@@ -40,6 +41,10 @@ static uint8_t earlier[most_earlier][sizeof input];
 static uint64_t earlier_lengths[most_earlier];
 static uint64_t earlier_count;
 static uint64_t recalled; // how far back the line now shown is; 0 is the line being typed
+// What had been typed when earlier sentences began to be looked through: only those
+// that begin so are brought back.
+static uint8_t sought[sizeof input];
+static uint64_t sought_length;
 
 // The window, as the display module made it.
 static uint64_t window, wide, high, cell_wide, cell_high;
@@ -211,7 +216,12 @@ static void draw(void) {
             column++;
         }
     }
-    build_block(&frame, column, rows - 1, 1, colours[plain]);
+    // Where the next character goes: a thin bar, which hides nothing under it.
+    build_record(&frame, TEXT("RECT"));
+    build_place(&frame, before + columns_of((struct text){text.bytes, cursor}), rows - 1);
+    build_number(&frame, field_mark, 2);
+    build_number(&frame, field_mark, cell_high);
+    build_field(&frame, colours[plain]);
     module_call(TEXT("DISPLAY"), built(&frame));
 }
 
@@ -339,6 +349,7 @@ static void enter(void) {
         read(typed_line, false, (struct text){});
     }
     input_length = 0;
+    cursor = 0;
     recalled = 0;
 }
 
@@ -369,8 +380,128 @@ void do_begin(const struct request *request, struct builder *reply) {
     draw();
 }
 
+// Puts text into the line where the cursor is, and takes a stretch of the line out.
+static void put_in(struct text text) {
+    if (input_length + text.length > sizeof input) {
+        return;
+    }
+    for (uint64_t at = input_length; at > cursor; at--) {
+        input[at - 1 + text.length] = input[at - 1];
+    }
+    memcpy(input + cursor, text.bytes, text.length);
+    input_length += text.length;
+    cursor += text.length;
+}
+
+static void take_out(uint64_t from, uint64_t to) {
+    for (uint64_t at = to; at < input_length; at++) {
+        input[from + at - to] = input[at];
+    }
+    input_length -= to - from;
+    cursor = from;
+}
+
+// Where the character before a place in the line begins, and the one after it ends: a
+// character may be several bytes, all but the first of which carry it on.
+static uint64_t before_place(uint64_t at) {
+    while (at > 0 && (input[--at] & 0xc0) == 0x80) {
+    }
+    return at;
+}
+
+static uint64_t after_place(uint64_t at) {
+    at += at < input_length ? 1 : 0;
+    while (at < input_length && (input[at] & 0xc0) == 0x80) {
+        at++;
+    }
+    return at;
+}
+
+// Finishes the word that ends at the cursor, from the words the shared reader knows
+// that begin so. If there is one, it is put in whole; if there are several, as much as
+// they all share is put in and they are shown, for more of the word to be typed.
+static void complete(void) {
+    static uint8_t list[2048];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct builder shown = {.bytes = list, .capacity = sizeof list};
+    struct text why = {};
+    uint64_t start = cursor;
+    while (start > 0 && input[start - 1] != ' ') {
+        start--;
+    }
+    if (start == cursor) {
+        return;
+    }
+    build_record(&ask, TEXT("COMPLETE"));
+    build_field(&ask, (struct text){input + start, cursor - start});
+    struct text answer = module_call(TEXT("READER"), built(&ask));
+    struct text words = reply_failed(&answer, &why)
+                            ? (struct text){}
+                            : record_part(set_find(answer, TEXT("WORDS")), 1, 0, 0);
+    struct text first = record_part(words, 0, 1, 0);
+    uint64_t shared = first.length;
+    uint64_t count = 0;
+    build_record(&shown, (struct text){});
+    for (struct text word = first; word.length > 0; word = record_part(words, 0, count + 1, 0)) {
+        uint64_t same = 0;
+        while (same < shared && same < word.length && word.bytes[same] == first.bytes[same]) {
+            same++;
+        }
+        shared = same;
+        build_text(&shown, count > 0 ? TEXT("  ") : (struct text){});
+        build_text(&shown, word);
+        count++;
+    }
+    if (count == 0 || shared < cursor - start) {
+        return;
+    }
+    // The word is finished in small letters if it was being typed in them.
+    bool small = input[cursor - 1] >= 'a' && input[cursor - 1] <= 'z';
+    uint8_t rest[64];
+    uint64_t length = shared - (cursor - start) < sizeof rest ? shared - (cursor - start) : 0;
+    for (uint64_t at = 0; at < length; at++) {
+        uint8_t byte = first.bytes[cursor - start + at];
+        rest[at] = small && byte >= 'A' && byte <= 'Z' ? byte + 32 : byte;
+    }
+    put_in((struct text){rest, length});
+    if (count == 1) {
+        put_in(TEXT(" "));
+    } else {
+        say((struct text){list + 4, shown.length - 4}, heading);
+    }
+}
+
+// Brings back an earlier sentence: the next one back, or forward, that begins as the
+// line did when the looking began.
+static void recall(bool older) {
+    uint64_t most = earlier_count < most_earlier ? earlier_count : most_earlier;
+    if (recalled == 0) {
+        memcpy(sought, input, input_length);
+        sought_length = input_length;
+    }
+    if (!older && recalled == 0) {
+        return;
+    }
+    for (uint64_t next = older ? recalled + 1 : recalled - 1; next <= most;
+         next = older ? next + 1 : next - 1) {
+        uint64_t place = (earlier_count - next) % most_earlier;
+        struct text began = {sought, sought_length};
+        // Back at the line being typed, it is as it was when the looking began.
+        if (next == 0 || (earlier_lengths[place] >= sought_length &&
+                          text_same((struct text){earlier[place], sought_length}, began))) {
+            recalled = next;
+            input_length = next == 0 ? sought_length : earlier_lengths[place];
+            memcpy(input, next == 0 ? sought : earlier[place], input_length);
+            cursor = input_length;
+            return;
+        }
+    }
+}
+
 // KEY: a key, passed on by the display module. Field 1 is DOWN or UP, field 2 the
-// key's name and field 3 the character it makes, if any.
+// key's name and field 3 the character it makes, if any. The arrow keys, Home and End
+// move within the line, and up and down through earlier sentences; Tab finishes a
+// word; Page Up and Page Down move through earlier lines.
 void do_key(const struct request *request, struct builder *reply) {
     struct text key = record_part(request->record, 2, 0, 0);
     struct text character = record_part(request->record, 3, 0, 0);
@@ -378,28 +509,42 @@ void do_key(const struct request *request, struct builder *reply) {
     if (!text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"))) {
         return;
     }
-    if (text_same(key, TEXT("ENTER"))) {
-        enter();
-    } else if (text_same(key, TEXT("BACKSPACE"))) {
-        // Take off one whole character: its last byte and any that continue it.
-        while (input_length > 0 && (input[--input_length] & 0xc0) == 0x80) {
-        }
-    } else if (text_same(key, TEXT("PAGEUP")) || text_same(key, TEXT("PAGEDOWN"))) {
+    if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {
+        recall(text_same(key, TEXT("UP")));
+        draw();
+        return;
+    }
+    if (text_same(key, TEXT("PAGEUP")) || text_same(key, TEXT("PAGEDOWN"))) {
         // Earlier lines are looked back through, most of a screen at a time; draw keeps
         // the view within the lines there are.
         uint64_t step = rows > kept_lines + 2 ? rows - kept_lines - 2 : 1;
         back = text_same(key, TEXT("PAGEUP")) ? back + step : back > step ? back - step : 0;
-    } else if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {
-        bool up = text_same(key, TEXT("UP"));
-        uint64_t most = earlier_count < most_earlier ? earlier_count : most_earlier;
-        recalled =
-            up ? (recalled < most ? recalled + 1 : recalled) : (recalled > 0 ? recalled - 1 : 0);
-        input_length =
-            recalled == 0 ? 0 : earlier_lengths[(earlier_count - recalled) % most_earlier];
-        memcpy(input, earlier[(earlier_count - recalled) % most_earlier], input_length);
-    } else if (character.length > 0 && input_length + character.length <= sizeof input) {
-        memcpy(input + input_length, character.bytes, character.length);
-        input_length += character.length;
+        draw();
+        return;
+    }
+    if (text_same(key, TEXT("LEFT"))) {
+        cursor = before_place(cursor);
+    } else if (text_same(key, TEXT("RIGHT"))) {
+        cursor = after_place(cursor);
+    } else if (text_same(key, TEXT("HOME"))) {
+        cursor = 0;
+    } else if (text_same(key, TEXT("END"))) {
+        cursor = input_length;
+    } else {
+        recalled = 0; // the line is being changed: it is the line being typed now
+        if (text_same(key, TEXT("ENTER"))) {
+            enter();
+        } else if (text_same(key, TEXT("BACKSPACE"))) {
+            take_out(before_place(cursor), cursor);
+        } else if (text_same(key, TEXT("DELETE"))) {
+            take_out(cursor, after_place(cursor));
+        } else if (text_same(key, TEXT("TAB"))) {
+            if (!asked && !for_password) {
+                complete();
+            }
+        } else if (character.length > 0) {
+            put_in(character);
+        }
     }
     draw();
 }

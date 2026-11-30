@@ -357,7 +357,11 @@ shows a verb green, a file blue, the small joining words grey, text in quotes ye
 and a first word that is no verb red, before Enter is pressed. A question is yellow, an
 error red, and a table's heading grey: the query module says which line of a table is
 its heading. Page Up and Page Down move back and forward through earlier lines, 512 of
-which are kept, and the terminal says how far back the view is. The colours are the
+which are kept, and the terminal says how far back the view is. The line being typed is
+changed where the cursor is: the arrow keys, Home and End move it, Backspace and Delete
+take out what is before and after it. Tab finishes the word at the cursor from the
+words the reader knows (its operation COMPLETE); if several begin so, they are shown.
+Up and Down bring back the earlier sentences that begin as the line does. The colours are the
 display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
 changing a parameter changes the look at once. Not built: tables fitted to the window's
 width (a wide one still wraps), and ready-made dark and light looks.

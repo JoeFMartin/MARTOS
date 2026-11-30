@@ -279,3 +279,15 @@ repeat 300
 > WORDS^
 < OK
 < WORDS
+
+# COMPLETE: the words that begin as the letters given do, for the terminal to finish a
+# word being typed: the account's own words first, then the system's.
+> COMPLETE^dev
+< OK
+< WORDS^DEVICES
+> COMPLETE^UN
+< OK
+< WORDS^UNDER]UNDO
+> COMPLETE^zz
+< OK
+< WORDS^

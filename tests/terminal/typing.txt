@@ -67,3 +67,27 @@
 < OK
 > KEY^DOWN^ENTER
 < OK
+
+# The line is changed where the cursor is: the arrow keys, Home and End move it, and
+# Delete takes out what is after it. Up brings back the earlier sentences that begin
+# as the line does; Tab finishes a word from the words the reader knows.
+> KEY^DOWN^C^c
+< OK
+> KEY^DOWN^L^l
+< OK
+> KEY^DOWN^LEFT
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^HOME
+< OK
+> KEY^DOWN^DELETE
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^TAB
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^DOWN
+< OK
