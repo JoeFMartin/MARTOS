@@ -7,9 +7,10 @@ struct area area;
 static uint64_t area_at;       // the area's first disk block
 static uint64_t disk_fraction; // disk blocks in one of ours
 
-// Recently used blocks. Each block has one row of the table it can be in. A changed
-// block stays until the changes are kept, and a kept one until it is on the disk.
-constexpr uint64_t rows = 512;
+// Recently used blocks: the engine's working memory, as many blocks as the parameter
+// CACHE says when the engine starts (spec section 6, "Memory limits"). Each block has
+// one row of the table it can be in. A changed block stays until the changes are
+// kept, and a kept one until it is on the disk.
 constexpr uint64_t row_places = 4;
 struct held {
     uint64_t block;
@@ -19,8 +20,9 @@ struct held {
     bool waiting; // kept, by an earlier request, but not yet written to the disk
     uint8_t bytes[block_bytes];
 };
-static struct held holds[rows * row_places];
-static struct held *const holds_end = holds + rows * row_places;
+static struct held *holds;
+static struct held *holds_end;
+static uint64_t rows;
 static uint64_t now;
 static bool overfull; // a change could not be held, so nothing is kept until the next drop
 
@@ -197,6 +199,28 @@ uint8_t *block_fresh(uint64_t block) { return changing(block, false); }
 
 // Forgets the changes of the request in hand, or with only_changed false every block
 // held. A changed block that was waiting goes back to what was waiting.
+// Gets the working memory from the core, the first time it is needed.
+static bool holds_ready(void) {
+    uint8_t bytes[48];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    if (holds != nullptr) {
+        return true;
+    }
+    rows = parameter_cache / row_places;
+    build_record(&ask, TEXT("MEMORY"));
+    build_number(&ask, field_mark, rows * row_places * sizeof(struct held));
+    struct text answer = module_call(TEXT("CORE"), built(&ask));
+    if (reply_failed(&answer, &why)) {
+        return false;
+    }
+    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
+    holds = (struct held *)at;
+    holds_end = holds + rows * row_places;
+    memset(holds, 0, rows * row_places * sizeof(struct held));
+    return true;
+}
+
 static void forget(bool only_changed) {
     for (uint64_t index = 0; index < saved_count && only_changed; index++) {
         memcpy(saved[index].held->bytes, saved[index].bytes, block_bytes);
@@ -482,11 +506,11 @@ struct text blocks_open(void) {
     static uint8_t journalled[most_changes * block_bytes];
     struct text data = {};
     struct text answer = {};
-    struct text why = find_area();
-    forget(false);
+    struct text why = holds_ready() ? find_area() : TEXT("There is no memory to work in.");
     if (why.length > 0) {
         return why;
     }
+    forget(false);
     const uint8_t *heading = block_read(0);
     if (heading == nullptr || !text_same((struct text){heading, 8}, TEXT("MARTINOS"))) {
         return TEXT("The disk's storage area has not been prepared.");
@@ -519,11 +543,11 @@ struct text blocks_open(void) {
 
 struct text blocks_prepare(uint64_t journal_blocks) {
     struct text answer = {};
-    struct text why = find_area();
-    forget(false);
+    struct text why = holds_ready() ? find_area() : TEXT("There is no memory to work in.");
     if (why.length > 0) {
         return why;
     }
+    forget(false);
     memcpy(area.mark, "MARTINOS", sizeof area.mark);
     area.journal_at = 1;
     area.journal_blocks = journal_blocks;

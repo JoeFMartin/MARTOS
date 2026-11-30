@@ -54,6 +54,7 @@ struct copy {
     uint64_t timer_every;     // and how many ticks later again; 0 if only once
     bool timed;               // its timer has run out and it has not yet been told
     bool held;                // it is being replaced: only the manager's calls reach it
+    uint64_t limit;           // the most pages of memory it may have; 0 for no limit
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
@@ -282,13 +283,28 @@ static void release(struct copy *copy) {
     }
 }
 
+// Says whether so many more pages would take an account's running copies, all
+// together, over what the parameter ACCOUNTMEMORY allows. The system account's are
+// not counted (spec section 6, "Memory limits").
+static bool account_over(struct text account, uint64_t more) {
+    uint64_t pages = more;
+    for (struct copy *copy = copies; copy < copies + most_copies; copy++) {
+        if (copy->state != unused && text_same(name_text(&copy->account), account)) {
+            pages += space_pages(copy->space);
+        }
+    }
+    return !text_same(account, system_account) &&
+           pages > parameter_accountmemory * 1024 / page_size;
+}
+
 // Starts a running copy of a module from its built code, with the device memory it is
 // granted, if any. The callers waiting for a module of its name line up at it; or, if
 // it is a copy made for one call (spec section 6, "How long a module runs"), the one
 // caller that has waited longest for the module it is a copy of. Returns why not, or
 // nothing.
 static struct text start(struct text module, struct text account, struct span image,
-                         struct text device_memory, struct text level, struct text copy_of) {
+                         struct text device_memory, struct text level, struct text copy_of,
+                         uint64_t limit) {
     struct copy *copy = copies;
     while (copy < copies + most_copies && copy->state != unused) {
         copy++;
@@ -314,6 +330,12 @@ static struct text start(struct text module, struct text account, struct span im
         }
         return TEXT("The module could not be given its code, memory and device.");
     }
+    if ((limit != 0 && space_pages(space) > limit) || account_over(account, space_pages(space))) {
+        *copy = (struct copy){};
+        space_destroy(space);
+        return TEXT("The module needs more memory than it, or its account, may have.");
+    }
+    copy->limit = limit;
     copy->state = ready;
     copy->started = ticks;
     for (uint64_t index = 0; index < level_count; index++) {
@@ -411,26 +433,25 @@ static void core_operation(struct copy *caller, struct span request) {
         if (why.length == 0) {
             started_at = text_number(record_part(record, 1, 0, 0)) - ticks / ticks_per_second;
         }
-    } else if (text_same(operation, TEXT("LEVEL"))) {
-        // LEVEL: the caller's priority level from now on is the one field 1 names.
-        why = TEXT("The levels are interactive, normal and background.");
-        for (uint64_t index = 0; index < level_count; index++) {
-            if (text_same(record_part(record, 1, 0, 0), levels[index])) {
-                caller->level = index;
-                why = (struct text){};
-            }
-        }
     } else if (text_same(operation, TEXT("MEMORY"))) {
         // MEMORY: gives the caller fresh memory, as many bytes as field 1 says. The
         // reply's record AT says in field 1 where it is. A module that drives a device
         // is also told, in field 2, the physical address of each page, because its
         // device will be given them.
+        // Memory is limited for each copy and for all the copies of one account
+        // together; the system account's are not counted. A copy that asks for more
+        // is told no, and carries on (spec section 6, "Memory limits").
         uint64_t bytes = text_number(record_part(record, 1, 0, 0));
         uint64_t at = caller->memory_end;
+        uint64_t pages = (bytes + page_size - 1) / page_size;
         why = (struct text){};
         build_record(&reply, TEXT("AT"));
         build_number(&reply, field_mark, at);
-        if (!space_fill(caller->space, at, bytes, access_write)) {
+        if (caller->limit != 0 && space_pages(caller->space) + pages > caller->limit) {
+            why = TEXT("That is more memory than this module may have.");
+        } else if (account_over(name_text(&caller->account), pages)) {
+            why = TEXT("That is more memory than this account may have.");
+        } else if (!space_fill(caller->space, at, bytes, access_write)) {
             space_empty(caller->space, at, bytes);
             why = TEXT("There is not that much memory.");
         } else {
@@ -447,8 +468,9 @@ static void core_operation(struct copy *caller, struct span request) {
     } else if (text_same(operation, TEXT("START"))) {
         // START: field 1 is the module's name, field 2 its account, field 3 the device
         // memory it is granted, field 4 its priority level, and field 5 the module it
-        // is a copy of, if it is made for one call to that module. The record after it
-        // is raw: the built code. The reply holds the record AT (see build_at).
+        // is a copy of, if it is made for one call to that module, and field 6 the
+        // most memory it may have, in kilobytes. The record after it is raw: the built
+        // code. The reply holds the record AT (see build_at).
         span_next(&request, &code_at);
         struct text code = bring(code_at, code_bytes, sizeof code_bytes);
         uint64_t skip = record_part(code, 0, 0, 0).length + 1;
@@ -457,9 +479,24 @@ static void core_operation(struct copy *caller, struct span request) {
                   ? TEXT("The request holds no code.")
                   : start(record_part(record, 1, 0, 0), record_part(record, 2, 0, 0), image,
                           record_part(record, 3, 0, 0), record_part(record, 4, 0, 0),
-                          record_part(record, 5, 0, 0));
+                          record_part(record, 5, 0, 0),
+                          text_number(record_part(record, 6, 0, 0)) * 1024 / page_size);
         if (why.length == 0) {
             build_at(&reply, find(record_part(record, 1, 0, 0)), device_base);
+        }
+    } else if (text_same(operation, TEXT("LEVEL")) || text_same(operation, TEXT("LIMIT"))) {
+        // LEVEL: the running module named in field 1 has from now on the priority
+        // level field 2 names. LIMIT: it may have at most as much memory as field 2
+        // says, in kilobytes.
+        struct copy *copy = find(record_part(record, 1, 0, 0));
+        why = copy == nullptr ? TEXT("No such module is running.") : (struct text){};
+        for (uint64_t index = 0; copy != nullptr && index < level_count; index++) {
+            if (text_same(record_part(record, 2, 0, 0), levels[index])) {
+                copy->level = index;
+            }
+        }
+        if (copy != nullptr && text_same(operation, TEXT("LIMIT"))) {
+            copy->limit = text_number(record_part(record, 2, 0, 0)) * 1024 / page_size;
         }
     } else if (text_same(operation, TEXT("ACCOUNT"))) {
         // ACCOUNT: from now on the running module named in field 1 runs for the
@@ -642,7 +679,7 @@ static struct text manager_start(bool again) {
             struct text code = record_raw(set_find(record_raw(record_raw(record)), TEXT("CODE")));
             why = start(manager_name, system_account,
                         (struct span){0, (uint64_t)code.bytes, code.length}, (struct text){},
-                        (struct text){}, (struct text){});
+                        (struct text){}, (struct text){}, 0);
         }
     }
     if (why.length == 0) {

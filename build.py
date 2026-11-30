@@ -158,6 +158,10 @@ def declare(source, folder):
         level = next((value for key, value in pairs if key == "priority"), "normal")
         pairs.append(["parameter", f"PRIORITY TEXT - - {level} live"])
         parameters.append(pairs[-1][1].split())
+        # And one for the most memory a running copy of it may have, in kilobytes.
+        most = next((value for key, value in pairs if key == "memory"), "65536")
+        pairs.append(["parameter", f"MEMORY NUMBER 64 16777216 {most} live"])
+        parameters.append(pairs[-1][1].split())
     takes_settings = ["SETTINGS" in value.split()[1:] for key, value in pairs if key == "operation"]
 
     def text(value):

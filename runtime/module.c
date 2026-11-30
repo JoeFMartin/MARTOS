@@ -89,14 +89,6 @@ uint8_t module_port(uint64_t port, uint8_t value, bool writing) {
         struct text given = {};
         for (struct text rest = request.records; settings && set_next(&rest, &given);) {
             module_setting(record_part(given, 0, 0, 0), record_part(given, 1, 0, 0), true);
-            if (text_same(record_part(given, 0, 0, 0), TEXT("PRIORITY"))) {
-                // Its priority level is the core's to act on (spec section 6).
-                uint8_t bytes[48];
-                struct builder level = {.bytes = bytes, .capacity = sizeof bytes};
-                build_record(&level, TEXT("LEVEL"));
-                build_field(&level, record_part(given, 1, 0, 0));
-                module_call(TEXT("CORE"), built(&level));
-            }
         }
         // A request may set parameters for this run only (spec section 3, "Clauses").
         given = entry < module_operation_count && module_operations[entry].settings

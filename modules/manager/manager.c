@@ -123,6 +123,7 @@ static struct text bundled(struct text *name, struct text kind) {
 static struct text copy_for; // the account the module being started is a copy for; else nothing
 static uint64_t copies_made;
 static struct text last_copy; // the name of the copy made last
+static bool disk_ready;       // the system's files can be read: storage and its disk are running
 
 // Starts a module from its built form, with the device memory it is granted. The
 // core's answer says where that memory went. A module whose declaration says
@@ -144,6 +145,32 @@ static struct text start_module(struct text name, struct text module, struct tex
         name = (struct text){copy_name + 4, named.length - 4};
         last_copy = name;
     }
+    // The most memory it may have: its setting, if the parameters file can be read
+    // yet, and else the default its declaration gives.
+    static uint8_t limit[24];
+    uint64_t limit_length = 0;
+    for (struct text rest = module, line = {}; set_next(&rest, &line);) {
+        struct text most = record_part(line, 5, 0, 0);
+        if (text_same(record_part(line, 0, 0, 0), TEXT("parameter")) &&
+            text_same(record_part(line, 1, 0, 0), TEXT("MEMORY")) && most.length <= sizeof limit) {
+            memcpy(limit, most.bytes, most.length);
+            limit_length = most.length;
+        }
+    }
+    if (disk_ready) {
+        struct text setting = {};
+        struct text settings = {};
+        build_record(&request, TEXT("READ"));
+        build_field(&request, TEXT("PARAMETERS"));
+        build_field(&request, copy_of.length > 0 ? copy_of : name);
+        build_text(&request, TEXT(".MEMORY"));
+        if (send(TEXT("STORAGE"), &request, &settings).length == 0 &&
+            set_next(&settings, &setting) && record_part(setting, 1, 0, 0).length <= sizeof limit) {
+            limit_length = record_part(setting, 1, 0, 0).length;
+            memcpy(limit, record_part(setting, 1, 0, 0).bytes, limit_length);
+        }
+        request.length = 0;
+    }
     build_record(&request, TEXT("START"));
     build_field(&request, name);
     build_field(&request, made_for.length > 0                                  ? made_for
@@ -152,6 +179,7 @@ static struct text start_module(struct text name, struct text module, struct tex
     build_field(&request, memory);
     build_field(&request, record_part(set_find(module, TEXT("priority")), 1, 0, 0));
     build_field(&request, copy_of);
+    build_field(&request, (struct text){limit, limit_length});
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -278,8 +306,12 @@ static bool has_word(struct text list, struct text word) {
 // PARAMETERS file, by the request SETTINGS every module understands. It is posted,
 // not called: the module may be busy with a request that needs the manager. A copy
 // made for one call is given the settings of the module it is a copy of.
-static void settle_as(struct text name, struct text to) {
+static void settle_as(struct text name, struct text to, bool tell) {
     static uint8_t settings_bytes[1 << 14];
+    static const struct text core_side[] = {{(const uint8_t *)"PRIORITY", 8},
+                                            {(const uint8_t *)"MEMORY", 6}};
+    static uint8_t core_values[2][32];
+    uint64_t core_lengths[2] = {};
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct builder settings = {.bytes = settings_bytes, .capacity = sizeof settings_bytes};
     struct text all = {};
@@ -294,15 +326,37 @@ static void settle_as(struct text name, struct text to) {
         struct text setting = record_part(record, 0, 0, 0);
         if (setting.length > name.length + 1 && setting.bytes[name.length] == '.' &&
             text_same((struct text){setting.bytes, name.length}, name)) {
-            build_record(&settings, (struct text){setting.bytes + name.length + 1,
-                                                  setting.length - name.length - 1});
-            build_field(&settings, record_part(record, 1, 0, 0));
+            struct text short_name = {setting.bytes + name.length + 1,
+                                      setting.length - name.length - 1};
+            struct text value = record_part(record, 1, 0, 0);
+            build_record(&settings, short_name);
+            build_field(&settings, value);
+            for (uint64_t index = 0; index < 2; index++) {
+                if (text_same(short_name, core_side[index]) &&
+                    value.length <= sizeof core_values[0]) {
+                    memcpy(core_values[index], value.bytes, value.length);
+                    core_lengths[index] = value.length;
+                }
+            }
         }
     }
-    module_post(to, built(&settings));
+    if (tell) {
+        module_post(to, built(&settings));
+    }
+    // Two settings are the core's to act on: the module's priority level and the
+    // most memory it may have (spec section 6).
+    for (uint64_t index = 0; index < 2; index++) {
+        if (core_lengths[index] > 0) {
+            ask.length = 0;
+            build_record(&ask, index == 0 ? TEXT("LEVEL") : TEXT("LIMIT"));
+            build_field(&ask, to);
+            build_field(&ask, (struct text){core_values[index], core_lengths[index]});
+            send(TEXT("CORE"), &ask, &all);
+        }
+    }
 }
 
-static void settle(struct text name) { settle_as(name, name); }
+static void settle(struct text name) { settle_as(name, name, true); }
 
 // Starts a module that drives no device, gives it its settings, and sends it BEGIN
 // if it has such an operation. BEGIN is posted, not called: to begin, the module may
@@ -389,6 +443,7 @@ static struct text start_from_disk(void) {
     struct text entry = {};
     struct text module = {};
     struct text answer = {};
+    disk_ready = true;
     struct text why = index_read(&index);
     for (uint64_t at = 0; why.length == 0 && at < device_count; at++) {
         struct device *device = &devices[at];
@@ -462,6 +517,7 @@ void do_start(const struct request *request, struct builder *reply) {
     bundle = (struct text){(const uint8_t *)at, request->records.length};
     recovery = text_same(record_part(request->record, 2, 0, 0), TEXT("RECOVERY"));
     if (text_same(record_part(request->record, 1, 0, 0), TEXT("AGAIN"))) {
+        disk_ready = true;
         for (struct text rest = tasks(); set_next(&rest, &entry);) {
             uint8_t *place = running_place((struct text){});
             if (place != nullptr && running_place(record_part(entry, 1, 0, 0)) == nullptr) {
@@ -567,7 +623,7 @@ void do_want(const struct request *request, struct builder *reply) {
         copy_for = name_of(for_account);
         why = start_module(name, module, (struct text){}, &answer);
         if (why.length == 0) {
-            settle_as(name, last_copy);
+            settle_as(name, last_copy, true);
         }
     } else if (why.length == 0) {
         why = start_plain(name, module);
@@ -1063,12 +1119,18 @@ static void bundle_keep(void) {
     }
 }
 
-// BUNDLE: what the parameters module posts when a setting has changed. Field 1 is the
-// setting's module: if it is in the bundle, the bundle's copy of its settings is renewed.
-void do_bundle(const struct request *request, struct builder *reply) {
-    struct text name = record_part(request->record, 1, 0, 0);
+// CHANGED: what the parameters module posts when a setting has changed. Field 1 is the
+// setting's module. If it is running, the core is told its priority and memory limit
+// as they now are; if it is in the bundle, the bundle's copy of its settings is renewed.
+void do_changed(const struct request *request, struct builder *reply) {
+    static uint8_t kept[name_room];
     struct text none = {};
     (void)reply;
+    name_set(kept, record_part(request->record, 1, 0, 0));
+    struct text name = name_of(kept);
+    if (running_place(name) != nullptr) {
+        settle_as(name, name, false);
+    }
     if (bundled(&name, none).length > 0 || text_same(name, TEXT("CORE"))) {
         bundle_keep();
     }

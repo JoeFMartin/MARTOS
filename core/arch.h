@@ -51,7 +51,7 @@ bool space_map(uint64_t space, uint64_t address, uint64_t physical, unsigned acc
 uint64_t space_unmap(uint64_t space, uint64_t address);
 // Returns the page a module can reach at an address, or 0.
 uint64_t space_find(uint64_t space, uint64_t address);
-// Returns how many pages a space holds for its module.
+// Returns how many pages of memory a space holds for its module, not counting a device's.
 uint64_t space_pages(uint64_t space);
 
 // Makes a context that starts a module at its entry, or one that rests the processor.

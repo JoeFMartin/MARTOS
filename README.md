@@ -233,6 +233,15 @@ deleting its record. When a copy or a module is gone, the display closes its win
 SKETCH is such a program: typing it twice gives two windows and two copies, and
 closing a window ends its copy.
 
+Memory is limited. Every module has a parameter MEMORY, the most kilobytes a running
+copy of it may have, which starts as its declaration's `memory:` line says (64 MiB if
+it has none); the core's parameter ACCOUNTMEMORY is the most all the copies of one
+account may have together, the system account's not counted. A copy that asks the core
+for more is told no and carries on; one that would not fit at all is not started, and
+the caller is told why. The manager tells the core a module's limit and its priority
+when it starts the module and whenever the settings change. The storage engine's
+working memory is its parameter CACHE, in blocks.
+
 Shutting down and restarting are writes to the record MACHINE of the manager's file
 POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
 may, and the reader always asks first: a file's word in the vocabulary can say that
@@ -252,5 +261,5 @@ the running copies of the account (all of them, for the system account) and STOP
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
 Not there yet, in the order planned: modules owned by an account,
-records passed between modules as streams, memory limits and
+records passed between modules as streams,
 moving memory to disk, device confinement, more than one processor.

@@ -85,13 +85,15 @@ static void destroy(uint64_t table, int level, uint64_t count) {
     page_give(table);
 }
 
-// Counts the pages a table leads to.
+// Counts the pages a table leads to that are the space's own, not a device's.
 static uint64_t count(uint64_t table, int level, uint64_t entries_used) {
     const uint64_t *entry = memory_at(table);
     uint64_t pages = 0;
     for (uint64_t index = 0; index < entries_used; index++) {
         if ((entry[index] & present) != 0) {
-            pages += level > 0 ? count(entry[index] & where, level - 1, entries) : 1;
+            pages += level > 0 ? count(entry[index] & where, level - 1, entries)
+                     : (entry[index] & borrowed) == 0 ? 1
+                                                      : 0;
         }
     }
     return pages;

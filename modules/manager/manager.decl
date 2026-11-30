@@ -1,7 +1,7 @@
 name: MANAGER
 job: Starts the system's modules, keeps them running, and shows what is running.
 startup: bundle
-uses: CORE START STOP GRANT HANDOVER TASKS ACCOUNT MEMORY TIME TIMER HOLD SWAP POWER
+uses: CORE START STOP GRANT HANDOVER TASKS ACCOUNT MEMORY TIME TIMER HOLD SWAP POWER LEVEL LIMIT
 uses: STORAGE READ SCAN WRITE DELETE
 uses: NVME WRITE
 uses: DISPLAY GONE
@@ -24,7 +24,7 @@ operation: TIMER
 operation: ACT
 operation: WRITE
 operation: SWITCH
-operation: BUNDLE
+operation: CHANGED
 operation: POWER
 operation: READ
 operation: SCAN

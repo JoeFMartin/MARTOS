@@ -1,7 +1,7 @@
 name: PARAMETERS
 job: Keeps every module's settings and tells a running module when one of its settings changes.
 uses: STORAGE READ SCAN WRITE
-uses: MANAGER BUNDLE
+uses: MANAGER CHANGED
 event: CHANGED NOTE
 operation: READ
 operation: SCAN
