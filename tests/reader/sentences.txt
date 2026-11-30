@@ -29,12 +29,12 @@
 # The spec's own example, and the same sentence in friendlier words.
 > SENTENCE^LIST ORDERS WITH QUANTITY > 100 BY DATE CUSTOMER QUANTITY
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C117           250
 < C117           120
 > SENTENCE^Show me the orders with a quantity over 100 by date customer quantity
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C117           250
 < C117           120
 
@@ -50,7 +50,7 @@
 < OK^2 records
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN LIST BY QUANTITY QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <      120
 <      250
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 TO BIGORDERS
@@ -106,7 +106,7 @@
 < ERROR^VALUE must be a number from 0 up to 1000000.
 > SENTENCE^LIST PARAMETERS READER.CONFIRMOVER
 < OK^
-< Parameter                 Value         Default       Type    Least     Most      Applies
+< Parameter                 Value         Default       Type    Least     Most      Applies^HEADING
 < READER.CONFIRMOVER        50            1             NUMBER  0         1000000   LIVE
 = HOME
 > SENTENCE^SELECT ORDERS TO SPARE
@@ -128,7 +128,7 @@
 = SYSTEM
 > SENTENCE^LIST EVENTS BY EVENT MODULE NAME DETAIL
 < OK^
-< Module      Name        Detail
+< Module      Name        Detail^HEADING
 < PARAMETERS  CHANGED     READER.CONFIRMOVER set to 50
 < PARAMETERS  CHANGED     READER.CONFIRMOVER set to 1
 = HOME
@@ -152,13 +152,13 @@
 < ERROR^Only the system account may write to that file of the manager's.
 > SENTENCE^LIST POWER
 < OK^
-< ID       State
+< ID       State^HEADING
 < MACHINE  ON
 
 # A time is kept as a number and shown as a date and a time of day.
 > SENTENCE^CLOCK
 < OK^
-< ID   Date and time        Seconds running
+< ID   Date and time        Seconds running^HEADING
 < NOW  1970-01-01 00:00:0*  *
 
 # What a sentence changed can be undone: a write to the change's record, for which
@@ -202,12 +202,12 @@
 < OK^2 records
 > SENTENCE^LIST FILES
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < ORDERS        FILE                                        ORDERS
 < SNAPS         FILE                                        SNAPS
 > SENTENCE^LIST OVERRIDES
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < SKETCH        VERB          SKETCH                        OPEN
 < BIG           SYNONYM       ORDERS WITH QUANTITY > 100
 < HOWMANY       SENTENCE      COUNT ORDERS
@@ -219,7 +219,7 @@
 < ERROR^COUNT does not take a target.
 > SENTENCE^LIST ORDERS NOSUCH
 < OK^
-< ID  CUSTOMER  DATE
+< ID  CUSTOMER  DATE^HEADING
 
 > SENTENCE^EXPLAIN SHOW COPY THE ORDERS
 < OK^
@@ -250,13 +250,13 @@ repeat 300
 < OK^10 records
 > SENTENCE^SELECT MANY WITH N > 297 THEN LIST BY N N
 < OK^
-< N
+< N^HEADING
 < 298
 < 299
 < 300
 > SENTENCE^SELECT MANY WITH N = 1 OR N = 150 OR N = 300 THEN LIST N
 < OK^
-< N
+< N^HEADING
 < *
 < *
 < *
@@ -270,3 +270,12 @@ repeat 300
 < OK^1 record set
 > SENTENCE^SUM MANY N
 < OK^45150
+
+# WORDS: what kind of word each word of a line is, for the terminal to show the line by
+# as it is typed. Text in quotes is one word; a word the vocabulary lacks has no kind.
+> WORDS^list devices with kind = "A B" by frobnicate
+< OK
+< WORDS^VERB]FILE]CONNECTIVE]]CONNECTIVE]QUOTED]CONNECTIVE]
+> WORDS^
+< OK
+< WORDS

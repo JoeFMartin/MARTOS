@@ -646,6 +646,23 @@ void do_sentence(const struct request *request, struct builder *reply) {
     }
 }
 
+// WORDS: says what kind of word each word of the line in field 1 is, for the terminal
+// to show the line by as it is typed. The reply's record WORDS holds a value for each
+// word: its kind in the vocabulary (VERB, FILE, CONNECTIVE and so on), QUOTED for text
+// in quotes, or nothing for a word the vocabulary does not have.
+void do_words(const struct request *request, struct builder *reply) {
+    struct text line = record_part(request->record, 1, 0, 0);
+    line.length = line.length < line_room ? line.length : line_room;
+    split(line);
+    look_up();
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("WORDS"));
+    for (uint64_t index = 0; index < word_count; index++) {
+        build_part(reply, index == 0 ? field_mark : value_mark,
+                   words[index].quoted ? TEXT("QUOTED") : kind_of(&words[index]));
+    }
+}
+
 // EXPLAIN: says what each word of the records clause means, and for a verb what it
 // does and takes. Its words reach it as typed, so that a synonym can be explained.
 void do_explain(const struct request *request, struct builder *reply) {

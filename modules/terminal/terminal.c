@@ -1,18 +1,20 @@
-// The terminal (spec section 7, "The terminal"): one input line, with the replies
-// above it. It draws through the display module like any program, and gives each
-// sentence typed to the shared reader.
+// The terminal (spec section 7, "The terminal", and section 12, "Terminal formatting"):
+// one input line, with the replies above it. It draws through the display module like
+// any program, and gives each sentence typed to the shared reader. How a line looks
+// is decided here, from what kind of line it is: no module sends colours.
 #include "declared.h"
 
 // The lines shown above the input line, oldest first, in a ring.
 constexpr uint64_t most_lines = 512;
 constexpr uint64_t line_room = 256;
-enum tone { plain, typed, wrong };
+enum tone { plain, typed, wrong, heading, question };
 static struct {
     uint8_t bytes[line_room];
     uint64_t length;
     enum tone tone;
 } lines[most_lines];
 static uint64_t line_count; // how many lines have ever been added
+static uint64_t back;       // how many lines back from the newest the view has been moved
 
 static uint8_t input[1024];
 static uint64_t input_length;
@@ -41,7 +43,7 @@ static uint64_t recalled; // how far back the line now shown is; 0 is the line b
 
 // The window, as the display module made it.
 static uint64_t window, wide, high, cell_wide, cell_high;
-constexpr uint64_t margin = 8;
+constexpr uint64_t margin = 16;
 constexpr uint64_t kept_lines = 2; // the input line and the line above it, for alerts
 
 static uint8_t request_bytes[1 << 18];
@@ -50,6 +52,7 @@ static uint8_t request_bytes[1 << 18];
 static void say(struct text text, enum tone tone) {
     uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * margin) / cell_wide;
     columns = columns < line_room ? columns : line_room;
+    back = 0; // something new is to be seen
     do {
         uint64_t part = text.length < columns ? text.length : columns;
         uint64_t place = line_count++ % most_lines;
@@ -61,53 +64,154 @@ static void say(struct text text, enum tone tone) {
     } while (text.length > 0);
 }
 
+// How many characters wide some text is: every byte but those that carry a character on.
+static uint64_t columns_of(struct text text) {
+    uint64_t count = 0;
+    for (uint64_t at = 0; at < text.length; at++) {
+        count += (text.bytes[at] & 0xc0) != 0x80 ? 1 : 0;
+    }
+    return count;
+}
+
+// The rows of text the window holds, counted from the top. The last is the input line,
+// which stands a margin above the window's bottom edge whatever the window's height.
+static uint64_t rows;
+
+static void build_place(struct builder *frame, uint64_t column, uint64_t row) {
+    build_number(frame, field_mark, margin + column * cell_wide);
+    build_number(frame, field_mark, high - margin - (rows - row) * cell_high);
+}
+
 static void build_text_at(struct builder *frame, uint64_t column, uint64_t row, struct text colour,
                           struct text text) {
     build_record(frame, TEXT("TEXT"));
-    build_number(frame, field_mark, margin + column * cell_wide);
-    build_number(frame, field_mark, margin + row * cell_high);
+    build_place(frame, column, row);
     build_field(frame, colour);
     build_field(frame, text);
 }
 
-// Sends the display module everything the terminal shows.
+static void build_block(struct builder *frame, uint64_t column, uint64_t row, uint64_t columns,
+                        struct text colour) {
+    build_record(frame, TEXT("RECT"));
+    build_place(frame, column, row);
+    build_number(frame, field_mark, columns * cell_wide);
+    build_number(frame, field_mark, cell_high);
+    build_field(frame, colour);
+}
+
+// What kind of word each word of the line being typed is, as the shared reader said
+// when it was last asked: values, a kind each. It is asked when the line has changed.
+static uint8_t kinds_bytes[1024];
+static struct text kinds;
+static uint8_t kinds_line[sizeof input];
+static uint64_t kinds_length = UINT64_MAX;
+
+static void learn_kinds(void) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text why = {};
+    if (kinds_length == input_length &&
+        text_same((struct text){kinds_line, kinds_length}, (struct text){input, input_length})) {
+        return;
+    }
+    kinds_length = input_length;
+    memcpy(kinds_line, input, input_length);
+    build_record(&ask, TEXT("WORDS"));
+    build_field(&ask, (struct text){input, input_length});
+    struct text answer = module_call(TEXT("READER"), built(&ask));
+    struct text found = reply_failed(&answer, &why)
+                            ? (struct text){}
+                            : record_part(set_find(answer, TEXT("WORDS")), 1, 0, 0);
+    kinds = (struct text){kinds_bytes, found.length <= sizeof kinds_bytes ? found.length : 0};
+    memcpy(kinds_bytes, found.bytes, kinds.length);
+}
+
+// Sends the display module everything the terminal shows. The colours are the
+// display's, by name, so that a change of its parameters changes the terminal's look.
 static void draw(void) {
     static const struct text colours[] = {
-        [plain] = {(const uint8_t *)"TEXT", 4},
-        [typed] = {(const uint8_t *)"HIGHLIGHT", 9},
-        [wrong] = {(const uint8_t *)"ALERT", 5},
+        [plain] = {(const uint8_t *)"TEXT", 4},    [typed] = {(const uint8_t *)"HIGHLIGHT", 9},
+        [wrong] = {(const uint8_t *)"ALERT", 5},   [heading] = {(const uint8_t *)"QUIET", 5},
+        [question] = {(const uint8_t *)"NOTE", 4},
     };
     struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    uint64_t rows = cell_high == 0 ? 0 : (high - 2 * margin) / cell_high;
+    rows = cell_high == 0 || high < 2 * margin ? 0 : (high - 2 * margin) / cell_high;
     if (rows <= kept_lines) {
         return;
     }
+    bool plainly = asked || for_password; // an answer is not a sentence: it is not read as one
+    if (!plainly) {
+        learn_kinds(); // before the frame is begun: the request is written in the same place
+    }
+    uint64_t held_lines = line_count < most_lines ? line_count : most_lines;
     uint64_t shown = rows - kept_lines;
-    shown = shown < line_count ? shown : line_count;
-    shown = shown < most_lines ? shown : most_lines;
+    shown = shown < held_lines ? shown : held_lines;
+    back = back < held_lines - shown ? back : held_lines - shown;
     build_record(&frame, TEXT("FRAME"));
     build_number(&frame, field_mark, window);
     for (uint64_t row = 0; row < shown; row++) {
-        uint64_t place = (line_count - shown + row) % most_lines;
+        uint64_t place = (line_count - back - shown + row) % most_lines;
+        struct text line = {lines[place].bytes, lines[place].length};
         // Lines sit just above the kept lines, so a short history starts low on the screen.
-        build_text_at(&frame, 0, rows - kept_lines - shown + row, colours[lines[place].tone],
-                      (struct text){lines[place].bytes, lines[place].length});
+        uint64_t at = rows - kept_lines - shown + row;
+        uint64_t mark = 0;
+        while (lines[place].tone == typed && mark < line.length && line.bytes[mark] != ' ') {
+            mark++;
+        }
+        if (lines[place].tone == typed && mark < line.length) {
+            // A sentence that was typed: the account it was typed in is shown quietly.
+            build_text_at(&frame, 0, at, colours[heading], (struct text){line.bytes, mark});
+            build_text_at(&frame, mark + 1, at, colours[typed],
+                          (struct text){line.bytes + mark + 1, line.length - mark - 1});
+        } else {
+            build_text_at(&frame, 0, at, colours[lines[place].tone], line);
+        }
     }
-    // The input line: the account, a mark, and what has been typed. A password is
-    // shown only as stars.
+    if (back > 0) {
+        // The view has been moved back: say so, where the alert line is.
+        uint8_t bytes[64];
+        struct builder told = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&told, (struct text){});
+        build_number(&told, 0, back);
+        build_text(&told, back == 1 ? TEXT(" line further down") : TEXT(" lines further down"));
+        build_text_at(&frame, 0, rows - 2, colours[heading],
+                      (struct text){bytes + 4, told.length - 4});
+    }
+    // The input line: the account on a block of colour, and what has been typed, each
+    // word in the colour of its kind. A password is shown only as stars.
     static uint8_t stars[sizeof input];
     memset(stars, '*', sizeof stars);
-    uint64_t before = account_length + 2;
-    build_text_at(&frame, 0, rows - 1, colours[typed], (struct text){account, account_length});
-    build_text_at(&frame, account_length, rows - 1, colours[typed], asked ? TEXT("?") : TEXT(">"));
-    build_text_at(&frame, before, rows - 1, colours[plain],
-                  (struct text){for_password ? stars : input, input_length});
-    build_record(&frame, TEXT("RECT"));
-    build_number(&frame, field_mark, margin + (before + input_length) * cell_wide);
-    build_number(&frame, field_mark, margin + (rows - 1) * cell_high);
-    build_number(&frame, field_mark, cell_wide);
-    build_number(&frame, field_mark, cell_high);
-    build_field(&frame, colours[plain]);
+    uint64_t before = account_length + 3;
+    build_block(&frame, 0, rows - 1, account_length + 2, colours[asked ? question : typed]);
+    build_text_at(&frame, 1, rows - 1, TEXT("BACKGROUND"), (struct text){account, account_length});
+    struct text text = {for_password ? stars : input, input_length};
+    uint64_t column = before;
+    for (uint64_t at = 0, word = 0; at < text.length;) {
+        // A word as the reader takes one: up to a space, or text in quotes.
+        uint64_t start = at;
+        bool quoted = text.bytes[at] == '"';
+        for (at += quoted ? 1 : 0; at < text.length && text.bytes[at] != (quoted ? '"' : ' ');
+             at++) {
+        }
+        at += quoted && at < text.length ? 1 : 0;
+        struct text part = {text.bytes + start, at - start};
+        if (part.length > 0) {
+            struct text kind = plainly ? (struct text){} : record_part(kinds, 0, ++word, 0);
+            bool runs = text_same(kind, TEXT("VERB")) || text_same(kind, TEXT("SENTENCE")) ||
+                        text_same(kind, TEXT("SYNONYM"));
+            struct text colour = plainly     ? colours[plain]
+                                 : word == 1 ? runs ? TEXT("GOOD") : colours[wrong]
+                                 : text_same(kind, TEXT("FILE"))   ? colours[typed]
+                                 : text_same(kind, TEXT("QUOTED")) ? colours[question]
+                                 : kind.length > 0                 ? colours[heading]
+                                                                   : colours[plain];
+            build_text_at(&frame, column, rows - 1, colour, part);
+            column += columns_of(part);
+        }
+        for (; at < text.length && text.bytes[at] == ' '; at++) {
+            column++;
+        }
+    }
+    build_block(&frame, column, rows - 1, 1, colours[plain]);
     module_call(TEXT("DISPLAY"), built(&frame));
 }
 
@@ -179,7 +283,7 @@ static void read(struct text line, bool confirmed, struct text alone) {
         confirming = text_same(record_part(status, 3, 0, 0), TEXT("CONFIRM"));
     }
     if (message.length > 0) {
-        say(message, text_same(kind, TEXT("ERROR")) ? wrong : plain);
+        say(message, text_same(kind, TEXT("ERROR")) ? wrong : asked ? question : plain);
     }
     if (text_same(kind, TEXT("DO"))) {
         // A verb of the terminal's own, handed back by the reader: the request follows.
@@ -193,8 +297,10 @@ static void read(struct text line, bool confirmed, struct text alone) {
         }
         return;
     }
+    // The lines to show. A line may say in its field 1 what kind of line it is.
     while (set_next(&reply, &record)) {
-        say(record, plain);
+        say(record_part(record, 0, 0, 0),
+            text_same(record_part(record, 1, 0, 0), TEXT("HEADING")) ? heading : plain);
     }
 }
 
@@ -247,6 +353,7 @@ void do_begin(const struct request *request, struct builder *reply) {
     build_field(&open, (struct text){});
     build_field(&open, (struct text){});
     build_number(&open, field_mark, kept_lines);
+    build_number(&open, field_mark, margin);
     struct text answer = module_call(TEXT("DISPLAY"), built(&open));
     if (reply_failed(&answer, &why)) {
         reply_error(reply, why);
@@ -277,6 +384,11 @@ void do_key(const struct request *request, struct builder *reply) {
         // Take off one whole character: its last byte and any that continue it.
         while (input_length > 0 && (input[--input_length] & 0xc0) == 0x80) {
         }
+    } else if (text_same(key, TEXT("PAGEUP")) || text_same(key, TEXT("PAGEDOWN"))) {
+        // Earlier lines are looked back through, most of a screen at a time; draw keeps
+        // the view within the lines there are.
+        uint64_t step = rows > kept_lines + 2 ? rows - kept_lines - 2 : 1;
+        back = text_same(key, TEXT("PAGEUP")) ? back + step : back > step ? back - step : 0;
     } else if (text_same(key, TEXT("UP")) || text_same(key, TEXT("DOWN"))) {
         bool up = text_same(key, TEXT("UP"));
         uint64_t most = earlier_count < most_earlier ? earlier_count : most_earlier;
@@ -347,7 +459,7 @@ void do_take(const struct request *request, struct builder *reply) {
             memcpy(lines[place].bytes, text.bytes, text.length);
             lines[place].length = text.length;
             uint64_t tone = text_number(record_part(record, 1, 0, 0));
-            lines[place].tone = tone == typed ? typed : tone == wrong ? wrong : plain;
+            lines[place].tone = tone <= question ? (enum tone)tone : plain;
         } else if (text_same(kind, TEXT("EARLIER")) && text.length <= sizeof input) {
             memcpy(earlier[earlier_count % most_earlier], text.bytes, text.length);
             earlier_lengths[earlier_count++ % most_earlier] = text.length;

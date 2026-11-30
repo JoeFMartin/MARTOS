@@ -588,6 +588,9 @@ void do_list(const struct request *request, struct builder *reply) {
             reply->length--;
         }
         build_text(reply, (struct text){});
+        if (row == 0) {
+            build_field(reply, TEXT("HEADING")); // what kind of line it is, for whoever shows it
+        }
     }
     if (reply->full) {
         reply_error(reply, TEXT("That is more than one reply can hold."));

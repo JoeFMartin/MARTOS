@@ -10,7 +10,7 @@
 # The new file's word is in the account's vocabulary, and its dictionary is empty.
 > LIST^VOCABULARY^ORDERS
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < ORDERS        FILE                                        ORDERS
 
 # Naming its fields is writing to its dictionary.
@@ -24,7 +24,7 @@
 < OK^1 record set
 > LIST^DICT.ORDERS^^^FIELD
 < OK^
-< Name              Field  Type      Heading           Width  Rule      Least     Most      Index
+< Name              Field  Type      Heading           Width  Rule      Least     Most      Index^HEADING
 < CUSTOMER              1
 < DATE                  2
 < QUANTITY              4  NUMBER
@@ -44,20 +44,20 @@
 
 > LIST^ORDERS^^^QUANTITY
 < OK^
-< ID    CUSTOMER  DATE
+< ID    CUSTOMER  DATE^HEADING
 < 1003  C117      2024-03-05
 < 1001  C204      2024-03-05
 < 1002  C117      2024-03-05
 
 > LIST^ORDERS^^\QUANTITY\GT\10^QUANTITY^CUSTOMER]QUANTITY
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C204            15
 < C117           120
 
 > LIST^ORDERS^^\CUSTOMER\EQ\C117]AND\QUANTITY\LT\100^^QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <      7.5
 
 > COUNT^ORDERS
@@ -71,7 +71,7 @@
 < OK^2 records selected
 > LIST^BIGORDERS^^^QUANTITY^QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <       15
 <      120
 

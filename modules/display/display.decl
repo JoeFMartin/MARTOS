@@ -12,6 +12,9 @@ parameter: TEXT TEXT - - D8DEE9 live
 parameter: HIGHLIGHT TEXT - - 5E81AC live
 parameter: ALERT TEXT - - BF616A live
 parameter: DIM TEXT - - 3B4252 live
+parameter: QUIET TEXT - - 7B88A1 live
+parameter: GOOD TEXT - - A3BE8C live
+parameter: NOTE TEXT - - EBCB8B live
 parameter: RESERVEDKEY TEXT - - ESCAPE live
 parameter: FONT TEXT - - MONO live
 parameter: SIZE NUMBER 6 200 16 live

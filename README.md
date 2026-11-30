@@ -349,6 +349,19 @@ font, text is drawn from the font of ready-made pictures, PLAIN8, as before. Sma
 is a little soft, since the outlines are not fitted to the pixels; and letters are not
 moved closer in pairs.
 
+The terminal decides how a line looks from what kind of line it is; no module sends
+colours (spec section 12, "Terminal formatting"). The account is shown on a block of
+colour before the input line, and what is typed is coloured word by word as it is typed:
+the terminal asks the shared reader what kind of word each is (its operation WORDS), and
+shows a verb green, a file blue, the small joining words grey, text in quotes yellow,
+and a first word that is no verb red, before Enter is pressed. A question is yellow, an
+error red, and a table's heading grey: the query module says which line of a table is
+its heading. Page Up and Page Down move back and forward through earlier lines, 512 of
+which are kept, and the terminal says how far back the view is. The colours are the
+display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
+changing a parameter changes the look at once. Not built: tables fitted to the window's
+width (a wide one still wraps), and ready-made dark and light looks.
+
 The system starts at the resolution the screen itself prefers: the firmware and the boot
 loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's
 size and shows it full screen (Ctrl+Alt+F leaves and enters full screen, Ctrl+Alt+G

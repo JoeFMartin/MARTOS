@@ -19,7 +19,7 @@ static int64_t width, height, row_pixels;
 // six hexadecimal digits: red, green, blue. They are read into these when they change,
 // and so are the screen pixels to one pixel of the font, and the height of a window's
 // strip, which is 0 for windows without one.
-static uint32_t background, text_colour, highlight, alert, dimmed;
+static uint32_t background, text_colour, highlight, alert, dimmed, quiet, good, note;
 static int64_t scale = 2;
 static int64_t strip = 22;
 constexpr int64_t edge = 4; // how near a window's edge the pointer takes hold of it
@@ -41,6 +41,9 @@ static void take_colours(void) {
     highlight = shade(parameter_highlight);
     alert = shade(parameter_alert);
     dimmed = shade(parameter_dim);
+    quiet = shade(parameter_quiet);
+    good = shade(parameter_good);
+    note = shade(parameter_note);
 }
 
 // The font (spec section 7, "Appearance", and section 12, "Scalable fonts"): the
@@ -92,7 +95,9 @@ static struct window windows[most_windows];
 constexpr int64_t close_mark = 20; // how far in from a strip's right end its close mark is
 static struct window *terminal;    // the window that is the whole screen
 static struct window *focus;       // the window that has the keyboard
-static int64_t kept_clear;         // the height at the bottom that windows never cover
+static int64_t kept_clear;         // the height at the bottom that windows never cover:
+static int64_t kept_rows;          // so many lines of text, as the terminal asked,
+static int64_t kept_margin;        // and the margin under them
 static uint64_t numbers;
 static uint64_t raises;
 
@@ -314,6 +319,15 @@ static uint32_t colour_of(struct text text) {
     }
     if (text_same(text, TEXT("DIM"))) {
         return dimmed;
+    }
+    if (text_same(text, TEXT("QUIET"))) {
+        return quiet;
+    }
+    if (text_same(text, TEXT("GOOD"))) {
+        return good;
+    }
+    if (text_same(text, TEXT("NOTE"))) {
+        return note;
     }
     if (text.length == 8) {
         return shade((struct text){text.bytes, 6}) | (255 - shade((struct text){text.bytes + 6, 2}))
@@ -764,7 +778,8 @@ static bool resized(struct window *window, const struct place *was) {
 
 // OPEN: opens a window for the calling module. Field 1 is its title, fields 2 and 3
 // the width and height it would like. The terminal's window is the whole screen, and
-// its field 4 is how many lines of text at the bottom must always stay in view. The reply's
+// its field 4 is how many lines of text at the bottom must always stay in view, with
+// the margin under them that its field 5 gives, in pixels. The reply's
 // record WINDOW holds the window's number, its width and height, and the width and
 // height of a character.
 void do_open(const struct request *request, struct builder *reply) {
@@ -801,7 +816,10 @@ void do_open(const struct request *request, struct builder *reply) {
         terminal = window;
         window->wide = width;
         window->high = height;
-        kept_clear = cell_high == 0 ? 0 : number(request->record, 4) * cell_high + 8;
+        kept_rows = number(request->record, 4);
+        kept_margin =
+            record_part(request->record, 5, 0, 0).length > 0 ? number(request->record, 5) : 8;
+        kept_clear = cell_high == 0 ? 0 : kept_rows * cell_high + kept_margin;
     } else {
         // Where a window first appears is the parameter PLACEMENT: CENTRE, or else
         // each a little down and right of the one before.
@@ -899,6 +917,7 @@ void do_settings(const struct request *request, struct builder *reply) {
     take_colours();
     font_sought = false;
     load_font();
+    kept_clear = kept_rows > 0 && cell_high > 0 ? kept_rows * cell_high + kept_margin : kept_clear;
     for (struct window *window = windows; window < windows + most_windows; window++) {
         if (window->number != 0) {
             window->redo = true;
