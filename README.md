@@ -5,6 +5,9 @@ assembly. The design is the
 [MartinOS Design Specification](https://claude.ai/artifact/T3uUKrmdYaqzUY6HUk8BJZ);
 this repository follows it.
 
+For readers new to it: [an overview](docs/index.md), [how it compares with Linux and
+Windows](docs/compared.md) and [the user guide](docs/guide.md).
+
 ## Build, run, test
 
     py build.py     builds everything into build/martinos.img, a disk image
