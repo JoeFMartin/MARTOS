@@ -1,0 +1,6 @@
+#! STRUCTURED ALL
+# Keyboard layouts other than the US one, which the keyboard driver has built in. Each
+# is the character every key makes, as values, in the order USB numbers the keys: a to
+# z, 1 to 0, four keys that make none, space, - = [ ] and \, one that makes none, then
+# ; ' ` , . and /. Field 1 is without shift and field 2 with it.
+DVORAK^a]x]j]e].]u]i]d]c]h]t]n]m]b]r]l]']p]o]y]g]k],]q]f];]1]2]3]4]5]6]7]8]9]0]]]]] ][]%5D]/]=]%5C]]s]-]`]w]v]z^A]X]J]E]>]U]I]D]C]H]T]N]M]B]R]L]"]P]O]Y]G]K]<]Q]F]:]!]@]#]$]%25]%5E]&]*](])]]]]] ]%7B]%7D]?]+]|]]S]_]~]W]V]Z

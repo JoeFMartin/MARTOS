@@ -323,9 +323,11 @@ static struct text index_read(struct text *index) {
     return why;
 }
 
+static bool keeps_failing(struct text name, bool failed_now);
+
 // Gives each device that has no driver to the module that drives its kind, if there
-// is one: the bundle's, or else one the module index marks as needed at start-up.
-// More devices may be found as that goes on.
+// is one that has not been left stopped: the bundle's, or else one the module index
+// marks as needed at start-up. More devices may be found as that goes on.
 static struct text adopt(void) {
     struct text index = {};
     struct text why = index_read(&index);
@@ -337,9 +339,10 @@ static struct text adopt(void) {
         if (device->driver[0] != 0) {
             continue;
         }
-        if (module.length == 0) {
+        if (module.length == 0 || keeps_failing(name, false)) {
             name = record_part(disk_driver_of(index, kind), 0, 0, 0);
-            why = name.length > 0 ? load(name, &module) : why;
+            module = (struct text){};
+            why = name.length > 0 && !keeps_failing(name, false) ? load(name, &module) : why;
         }
         if (why.length == 0 && module.length > 0) {
             why = give(device, name, module);
@@ -599,7 +602,19 @@ void do_failed(const struct request *request, struct builder *reply) {
     if (why.length == 0) {
         event(event_restarted, name);
     } else {
-        event(event_stopped, about(name, why));
+        // What it drove goes to whatever else can drive it. That is how the text-only
+        // display module takes the screen if the display module is left stopped, so
+        // that an alert can always be shown (spec section 7, "Critical alerts").
+        static uint8_t why_bytes[200];
+        why.length = why.length < sizeof why_bytes ? why.length : sizeof why_bytes;
+        memcpy(why_bytes, why.bytes, why.length);
+        for (uint64_t index = 0; index < device_count; index++) {
+            if (text_same(name_of(devices[index].driver), name)) {
+                devices[index].driver[0] = 0;
+            }
+        }
+        adopt();
+        event(event_stopped, about(name, (struct text){why_bytes, why.length}));
     }
 }
 

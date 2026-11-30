@@ -1,15 +1,21 @@
 name: DISPLAY
-job: Owns the screen: draws what programs send, in windows, and passes them the keyboard.
+job: Owns the screen: draws what programs send, in windows, and passes them the keyboard and the pointer.
 startup: yes
 priority: interactive
 drives: DISPLAY
 uses: STORAGE READ
+uses: CORE MEMORY
 parameter: BACKGROUND TEXT - - 0C0F14 live
 parameter: TEXT TEXT - - D8DEE9 live
 parameter: HIGHLIGHT TEXT - - 5E81AC live
 parameter: ALERT TEXT - - BF616A live
 parameter: DIM TEXT - - 3B4252 live
 parameter: RESERVEDKEY TEXT - - ESCAPE live
+parameter: FONT TEXT - - PLAIN8 live
+parameter: SCALE NUMBER 1 8 2 live
+parameter: STRIP NUMBER 0 64 22 live
+parameter: PLACEMENT TEXT - - CASCADE live
+parameter: ALERTS TEXT - - OWN live
 operation: DRIVE
 operation: OPEN
 operation: FRAME
@@ -17,5 +23,11 @@ operation: CLOSE
 operation: KEY
 operation: ALERT
 operation: SETTINGS
+operation: IMAGE
+operation: POINTER
+operation: READ
+operation: SCAN
+operation: WRITE
+operation: DELETE
 operation: GIVE
 operation: TAKE

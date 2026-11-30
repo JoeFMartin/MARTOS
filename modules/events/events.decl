@@ -4,6 +4,7 @@ startup: bundle
 uses: STORAGE READ SCAN WRITE DELETE
 uses: CORE TIME
 uses: DISPLAY ALERT
+uses: TEXTDISPLAY SHOW
 parameter: MOST NUMBER 10 1000000 1000 live
 operation: RECORD
 operation: READ

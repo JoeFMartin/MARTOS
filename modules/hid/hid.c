@@ -1,15 +1,61 @@
-// The driver for USB keyboards (spec section 8). A keyboard reports, each time
-// anything changes, which keys are held: eight bytes, the first for the shift-like
-// keys and the last six a key each. The driver works out which keys went down or up
-// and posts a record for each to the display module:
+// The driver for USB keyboards and pointers (spec section 8). A keyboard reports, each
+// time anything changes, which keys are held: eight bytes, the first for the
+// shift-like keys and the last six a key each. The driver works out which keys went
+// down or up and posts a record for each to the display module:
 //     KEY, then DOWN or UP, the key's name, and the character it makes, if any.
+// A pointer of the simple kind reports its buttons, a bit each, and how far it has
+// moved right and down, a signed byte each. The driver posts the display module:
+//     POINTER, then how far right, how far down, and the buttons.
 #include "declared.h"
 
-// Which character each key makes, with and without shift, for keys 4 to 56 as USB
-// numbers them. This is the US layout; it will be a parameter (spec section 7).
+// Which character each key makes, without and with shift, for keys 4 to 56 as USB
+// numbers them (spec section 7, "Keyboard and mouse input"). The US layout is built
+// in. The parameter LAYOUT may name another: a record of the system account's
+// KEYBOARDS file, with each key's character as a value of field 1 and, with shift, of
+// field 2; a key the record leaves empty keeps what the US layout gives it.
 static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890\0\0\0\0 -=[]\\\0;'`,./";
 static const char shifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
 constexpr uint8_t first_character_key = 4;
+constexpr uint64_t character_keys = sizeof plain - 1;
+static struct {
+    uint8_t bytes[4];
+    uint64_t length;
+} layout[2][character_keys];
+
+static void load_layout(void) {
+    uint8_t bytes[64];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    struct text record = {};
+    for (uint64_t key = 0; key < character_keys; key++) {
+        layout[0][key].bytes[0] = (uint8_t)plain[key];
+        layout[1][key].bytes[0] = (uint8_t)shifted[key];
+        layout[0][key].length = layout[1][key].length = plain[key] != 0 ? 1 : 0;
+    }
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("KEYBOARDS"));
+    build_part(&ask, value_mark, TEXT("SYSTEM"));
+    build_field(&ask, (struct text){});
+    for (uint64_t at = 0; at < parameter_layout.length; at++) {
+        // A layout's name is a word, in capitals however the setting was typed.
+        uint8_t byte = parameter_layout.bytes[at];
+        byte = byte >= 'a' && byte <= 'z' ? byte - 32 : byte;
+        build_text(&ask, (struct text){&byte, 1});
+    }
+    struct text answer = module_call(TEXT("STORAGE"), built(&ask));
+    if (reply_failed(&answer, &why) || !set_next(&answer, &record)) {
+        return;
+    }
+    for (uint64_t shift = 0; shift < 2; shift++) {
+        for (uint64_t key = 0; key < character_keys; key++) {
+            struct text made = record_part(record, 1 + shift, key + 1, 0);
+            if (made.length > 0 && made.length <= sizeof layout[0][0].bytes) {
+                memcpy(layout[shift][key].bytes, made.bytes, made.length);
+                layout[shift][key].length = made.length;
+            }
+        }
+    }
+}
 
 // The keys that have names.
 static const struct {
@@ -26,15 +72,17 @@ static const struct {
 };
 
 constexpr uint64_t report_bytes = 8;
-static uint8_t held[report_bytes]; // the last report
+static uint8_t held[report_bytes]; // the keyboard's last report
+static uint64_t pointer_slot;      // where on the bus the pointer is; 0 if there is none
 
 static void post_key(uint8_t key, bool down, bool shift) {
     uint8_t bytes[64];
     struct builder record = {.bytes = bytes, .capacity = sizeof bytes};
     uint64_t place = key - first_character_key;
-    char character = key >= first_character_key && place < sizeof plain - 1
-                         ? (shift ? shifted : plain)[place]
-                         : 0;
+    bool makes = key >= first_character_key && place < character_keys;
+    struct text character = makes ? (struct text){layout[shift ? 1 : 0][place].bytes,
+                                                  layout[shift ? 1 : 0][place].length}
+                                  : (struct text){};
     struct text name = {};
     for (uint64_t index = 0; index < sizeof named / sizeof *named; index++) {
         if (named[index].key == key) {
@@ -45,16 +93,20 @@ static void post_key(uint8_t key, bool down, bool shift) {
     build_field(&record, down ? TEXT("DOWN") : TEXT("UP"));
     if (name.length > 0) {
         build_field(&record, name);
-    } else if (character != 0) {
+    } else if (character.length > 0) {
         // A key that makes a character is named by it: a letter by its capital, any
         // other by what it makes unshifted.
-        build_field(&record,
-                    (struct text){(const uint8_t *)(place < 26 ? shifted : plain) + place, 1});
+        bool letter = layout[0][place].length == 1 && layout[0][place].bytes[0] >= 'a' &&
+                      layout[0][place].bytes[0] <= 'z';
+        uint8_t capital = layout[0][place].bytes[0] & (uint8_t)~0x20;
+        build_field(&record, letter
+                                 ? (struct text){&capital, 1}
+                                 : (struct text){layout[0][place].bytes, layout[0][place].length});
     } else {
         build_field(&record, TEXT("KEY"));
         build_number(&record, 0, key);
     }
-    build_field(&record, (struct text){(const uint8_t *)&character, character != 0 ? 1 : 0});
+    build_field(&record, character);
     module_post(TEXT("DISPLAY"), built(&record));
 }
 
@@ -67,9 +119,9 @@ static bool among(const uint8_t *report, uint8_t key) {
     return false;
 }
 
-// DRIVE: takes charge of a keyboard. The record sent along is the device's; its field
-// 5 holds the slot, the interface, and the address, packet size and interval of the
-// endpoint the reports come in at.
+// DRIVE: takes charge of a keyboard or a pointer. The record sent along is the
+// device's; its field 5 holds the slot, the interface, and the address, packet size
+// and interval of the endpoint the reports come in at.
 void do_drive(const struct request *request, struct builder *reply) {
     uint8_t bytes[128];
     struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
@@ -77,7 +129,13 @@ void do_drive(const struct request *request, struct builder *reply) {
     struct text device = {};
     struct text why = {};
     set_next(&records, &device);
-    // Ask for the simple eight-byte reports, and for one only when something changes.
+    bool pointer = text_same(record_part(device, 1, 0, 0), TEXT("USB.030102"));
+    if (pointer) {
+        pointer_slot = text_number(record_part(device, 5, 1, 0));
+    } else {
+        load_layout();
+    }
+    // Ask for the simple reports, and for one only when something changes.
     for (uint64_t setting = 11; setting >= 10; setting--) {
         ask.length = 0;
         build_record(&ask, TEXT("CONTROL"));
@@ -95,21 +153,39 @@ void do_drive(const struct request *request, struct builder *reply) {
     build_field(&ask, record_part(device, 5, 3, 0));
     build_field(&ask, record_part(device, 5, 4, 0));
     build_field(&ask, record_part(device, 5, 5, 0));
-    build_number(&ask, field_mark, report_bytes);
+    build_number(&ask, field_mark, pointer ? 4 : report_bytes);
     struct text answer = module_call(TEXT("USB"), built(&ask));
     if (reply_failed(&answer, &why)) {
         reply_error(reply, why);
     }
 }
 
-// INPUT: a report from the keyboard, posted by the controller's driver. The raw
-// record sent along is the report.
+// Adds a mark and a number that may be below zero.
+static void build_signed(struct builder *builder, int64_t number) {
+    build_field(builder, number < 0 ? TEXT("-") : (struct text){});
+    build_number(builder, 0, (uint64_t)(number < 0 ? -number : number));
+}
+
+// INPUT: a report from a keyboard or a pointer, posted by the controller's driver.
+// Field 1 is the device's slot, and the raw record sent along is the report.
 void do_input(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text data = {};
     (void)reply;
     set_next(&records, &data);
     data = record_raw(data);
+    if (pointer_slot != 0 && text_number(record_part(request->record, 1, 0, 0)) == pointer_slot) {
+        uint8_t bytes[64];
+        struct builder moved = {.bytes = bytes, .capacity = sizeof bytes};
+        if (data.length >= 3) {
+            build_record(&moved, TEXT("POINTER"));
+            build_signed(&moved, (int8_t)data.bytes[1]);
+            build_signed(&moved, (int8_t)data.bytes[2]);
+            build_number(&moved, field_mark, data.bytes[0]);
+            module_post(TEXT("DISPLAY"), built(&moved));
+        }
+        return;
+    }
     if (data.length < report_bytes) {
         return;
     }
@@ -125,4 +201,11 @@ void do_input(const struct request *request, struct builder *reply) {
         }
     }
     memcpy(held, data.bytes, report_bytes);
+}
+
+// SETTINGS: the layout may have changed.
+void do_settings(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    load_layout();
 }

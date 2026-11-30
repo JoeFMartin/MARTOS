@@ -341,3 +341,16 @@ void do_take(const struct request *request, struct builder *reply) {
         }
     }
 }
+
+// RESIZED: the display module's word that the window, or the size of a character, has
+// changed: the window's number, its width and height, a character's width and height.
+void do_resized(const struct request *request, struct builder *reply) {
+    (void)reply;
+    if (text_same(request->module, TEXT("DISPLAY"))) {
+        wide = text_number(record_part(request->record, 2, 0, 0));
+        high = text_number(record_part(request->record, 3, 0, 0));
+        cell_wide = text_number(record_part(request->record, 4, 0, 0));
+        cell_high = text_number(record_part(request->record, 5, 0, 0));
+        draw();
+    }
+}

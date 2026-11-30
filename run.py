@@ -22,6 +22,7 @@ def command(*extra, image=IMAGE):
         *("-device", "nvme,drive=disk,serial=martinos"),
         *("-device", "qemu-xhci"),
         *("-device", "usb-kbd"),
+        *("-device", "usb-mouse"),
         # The serial port's text goes to this terminal and to the log file.
         *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),
         *("-serial", "chardev:serial"),

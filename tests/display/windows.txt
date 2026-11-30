@@ -1,0 +1,83 @@
+# The display: windows are records, and the pointer moves, resizes, raises and closes
+# them (spec section 7).
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+= HOME
+from TERMINAL
+> OPEN^Terminal^^^2
+< OK
+< WINDOW^1^1280^800^16^16
+from SKETCH
+> OPEN^Sketch^480^320
+< OK
+< WINDOW^2^480^320^16^16
+from GAME
+> OPEN^A game^200^100
+< OK
+< WINDOW^3^200^100^16^16
+> SCAN^WINDOWS
+< OK
+< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^
+< 2^Sketch^SKETCH^HOME^48^70^480^320^2^
+< 3^A game^GAME^HOME^80^102^200^100^3^YES
+
+# Pressing on a window brings it to the front and gives it the keyboard. The pointer
+# starts at the top left corner.
+from HID
+> POINTER^400^300^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+from GAME
+> READ^WINDOWS^2
+< OK
+< 2^Sketch^SKETCH^HOME^48^70^480^320^4^YES
+
+# Dragging the strip moves it; dragging an edge resizes it.
+from HID
+> POINTER^-300^-240^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^100^50^1
+< OK
+> POINTER^0^0^0
+< OK
+> POINTER^430^230^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^20^-30^1
+< OK
+> POINTER^0^0^0
+< OK
+from GAME
+> READ^WINDOWS^2
+< OK
+< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES
+
+# A sentence can do the same: writing the record moves and resizes the window.
+> WRITE^WINDOWS
+> 3^^^^300^400^250^^^
+< OK
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^300^400^250^100^3^
+
+# Another account sees none of them, and deleting a record closes its window.
+= JOE
+> SCAN^WINDOWS
+< OK
+> DELETE^WINDOWS^3
+< OK
+= HOME
+> DELETE^WINDOWS^3]1
+< OK
+> SCAN^WINDOWS
+< OK
+< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^
+< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES

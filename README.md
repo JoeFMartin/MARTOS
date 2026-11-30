@@ -201,6 +201,20 @@ crash while writing costs nothing. The boot loader waits a second for a key: its
 offers a recovery start, in which no module is given settings, so all run with their
 defaults.
 
+Graphical programs appear in overlapping windows. A USB mouse moves the pointer:
+pressing on a window brings it to the front and gives it the keyboard, its strip drags
+it, an edge resizes it, the mark at the strip's end closes it, and anything else over
+its contents goes to the program as a pointer record. The reserved key gives the
+keyboard back to the terminal. Windows are records of the display module's file
+WINDOWS: LIST WINDOWS shows an account its own, SET WINDOWS 2 WIDTH TO 600 changes one
+and DELETE WINDOWS 2 closes it. A program can send a picture once (IMAGE) and then draw
+it by name. SKETCH is a first graphical program: the pointer draws in its window. The
+font, the scale of its characters, the strip's height, where a new window appears and
+whose alerts are shown are parameters of the display module, and the keyboard layout
+is a parameter of the keyboard driver (the US layout is built in; others are records
+of KEYBOARDS, such as DVORAK). If the display module is left stopped, the text-only
+display takes the screen, so that an alert can still be shown.
+
 Shutting down and restarting are writes to the record MACHINE of the manager's file
 POWER, for which SHUTDOWN and RESTART are stored sentences. Only the system account
 may, and the reader always asks first: a file's word in the vocabulary can say that
@@ -219,7 +233,6 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: the pointer and moving and
-resizing windows,
+Not there yet, in the order planned:
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

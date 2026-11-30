@@ -88,7 +88,17 @@ static void flush(void) {
             build_text(&alert, TEXT(": "));
             build_text(&alert, record_part(fields, 6, 0, 0));
             build_field(&alert, record_part(fields, 3, 0, 0));
-            module_post(TEXT("DISPLAY"), built(&alert));
+            if (!module_post(TEXT("DISPLAY"), built(&alert))) {
+                // The display module is not running: the text-only one shows the alert.
+                alert.length = 0;
+                build_record(&alert, TEXT("SHOW"));
+                build_field(&alert, record_part(fields, 2, 0, 0));
+                build_text(&alert, TEXT(" "));
+                build_text(&alert, record_part(fields, 5, 0, 0));
+                build_text(&alert, TEXT(": "));
+                build_text(&alert, record_part(fields, 6, 0, 0));
+                module_post(TEXT("TEXTDISPLAY"), built(&alert));
+            }
         }
     }
     for (uint64_t index = 0; index < waiting_count; index++) {

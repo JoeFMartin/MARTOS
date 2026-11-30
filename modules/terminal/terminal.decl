@@ -9,5 +9,6 @@ uses: ACCOUNTS ENTER WHO
 operation: BEGIN
 operation: KEY
 operation: ENTER RECORDS!
+operation: RESIZED
 operation: GIVE
 operation: TAKE

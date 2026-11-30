@@ -1,0 +1,12 @@
+#! STRUCTURED ALL
+# The windows on the screen. The display module serves the file WINDOWS.
+WINDOW^0^NUMBER^Window^6
+TITLE^1^TEXT^Title^8
+MODULE^2^TEXT^Module^9
+ACCOUNT^3^TEXT^Account^7
+X^4^NUMBER^X^5
+Y^5^NUMBER^Y^5
+WIDTH^6^NUMBER^Width^5
+HEIGHT^7^NUMBER^Height^6
+ORDER^8^NUMBER^Order^5
+KEYBOARD^9^TEXT^Keys^4
