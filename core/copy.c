@@ -596,9 +596,10 @@ static void line_up(struct copy *caller, struct copy *target) {
 
 // Starts the manager from the bundle and leaves it the core's request: START, with
 // the bundle as its records. Field 1 is AGAIN if the manager is being started after
-// failing, when the rest of the system is already running. Returns why not, or nothing.
+// failing, when the rest of the system is already running, and field 2 is RECOVERY
+// if a recovery start was chosen. Returns why not, or nothing.
 static struct text manager_start(bool again) {
-    static uint8_t request_bytes[24];
+    static uint8_t request_bytes[32];
     struct builder request = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     // The bundle is a set of records, each a file's name, then a record of that file.
     // A record of MODULES is a module's name, then a set: its declaration and its CODE.
@@ -618,6 +619,7 @@ static struct text manager_start(bool again) {
     if (why.length == 0) {
         build_record(&request, TEXT("START"));
         build_field(&request, again ? TEXT("AGAIN") : (struct text){});
+        build_field(&request, handed->recovery ? TEXT("RECOVERY") : (struct text){});
         manager = find(manager_name);
         manager->from_core[0] = built(&request);
         manager->from_core[1] = bundle;

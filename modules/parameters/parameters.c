@@ -94,6 +94,12 @@ void do_write(const struct request *request, struct builder *reply) {
             build_field(&tell, record_part(record, 1, 0, 0));
             module_post((struct text){name.bytes, dot}, built(&tell));
         }
+        // The manager keeps a copy of the settings of the modules that start before
+        // this file can be read.
+        tell.length = 0;
+        build_record(&tell, TEXT("BUNDLE"));
+        build_field(&tell, (struct text){name.bytes, dot});
+        module_post(TEXT("MANAGER"), built(&tell));
     }
 }
 

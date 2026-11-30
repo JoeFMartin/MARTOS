@@ -35,9 +35,17 @@ struct handover {
     uint64_t memory_count;
     uint64_t direct_map; // the loader mapped all memory here: physical address 0 is at this address
     uint64_t firmware_tables; // physical address of the firmware's table of tables, or 0
-    const uint8_t *bundle;    // the start-up modules, as a set of records: name, then built code
+    const uint8_t *bundle;    // the start-up bundle: a set of records (see bundle_choose)
     uint64_t bundle_bytes;
+    bool recovery; // a recovery start was chosen: every module keeps its default settings
 };
+
+// The bundle is kept twice, so that it can be written anew while the system runs and
+// a crash in the middle loses nothing. Each copy begins with a record BUNDLE: field
+// 1 says how new the copy is, field 2 how many bytes follow the record and field 3
+// their hash. Given what the loader read of one more copy, this makes it the
+// handover's bundle if it is whole and newer than the one there.
+void bundle_choose(struct handover *handover, const uint8_t *bytes, uint64_t length);
 
 // The core's first loader-independent code. The loader's entry code calls it once.
 [[noreturn]] void core_start(const struct handover *handover);

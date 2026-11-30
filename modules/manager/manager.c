@@ -10,9 +10,15 @@ static uint8_t request_bytes[1 << 20]; // where requests to other modules are wr
 static const struct text account = {(const uint8_t *)"SYSTEM", 6};
 
 // The start-up bundle, kept so that a bundle module can be started again without the
-// disk. Each record of its MODULES file is a module's name, then a set: the lines of
-// its declaration and its CODE.
+// disk. It is a set of records, each the name of a system file and then a record of
+// that file: of MODULES, a module's name and then a set, the lines of its declaration
+// and its CODE; of PARAMETERS, a setting and its value, because bundle modules start
+// before the parameters file can be read (spec section 8, "Startup order"). Its first
+// record, BUNDLE, is about the bundle itself: how new it is, how many bytes follow
+// and their hash, then where on the disk this copy and the other copy are kept and
+// how many disk blocks each has room for.
 static struct text bundle;
+static bool recovery; // a recovery start: no module is given settings, so all have their defaults
 
 // The names of the modules that are running.
 constexpr uint64_t most_modules = 64;
@@ -130,7 +136,26 @@ static struct text start_module(struct text name, struct text module, struct tex
     }
     struct text why = send(TEXT("CORE"), &request, answer);
     if (why.length == 0) {
+        // Its settings as the bundle has them, if the bundle has any for it.
+        static uint8_t settings_bytes[1 << 12];
+        struct builder settings = {.bytes = settings_bytes, .capacity = sizeof settings_bytes};
+        struct text entry = {};
         name_set(place, name);
+        build_record(&settings, TEXT("SETTINGS"));
+        uint64_t none = settings.length;
+        for (struct text rest = bundle; !recovery && set_next(&rest, &entry);) {
+            struct text setting = record_part(entry, 1, 0, 0);
+            if (text_same(record_part(entry, 0, 0, 0), TEXT("PARAMETERS")) &&
+                setting.length > name.length + 1 && setting.bytes[name.length] == '.' &&
+                text_same((struct text){setting.bytes, name.length}, name)) {
+                build_record(&settings, (struct text){setting.bytes + name.length + 1,
+                                                      setting.length - name.length - 1});
+                build_field(&settings, record_part(entry, 2, 0, 0));
+            }
+        }
+        if (settings.length > none) {
+            module_post(name, built(&settings));
+        }
     }
     return why;
 }
@@ -236,7 +261,7 @@ static void settle(struct text name) {
     struct text record = {};
     build_record(&ask, TEXT("SCAN"));
     build_field(&ask, TEXT("PARAMETERS"));
-    if (send(TEXT("STORAGE"), &ask, &all).length > 0) {
+    if (recovery || send(TEXT("STORAGE"), &ask, &all).length > 0) {
         return;
     }
     build_record(&settings, TEXT("SETTINGS"));
@@ -379,6 +404,8 @@ static struct text tasks(void) {
     return answer;
 }
 
+constexpr uint64_t bundle_block = 512; // the disk's blocks, as the bundle's place is given
+
 // START: the core's request at start-up. Its records are the bundle. Starts every
 // bundle module that drives no device, then gives each device to its driver,
 // beginning with those the boot loader handed over, then starts what is on disk.
@@ -388,8 +415,11 @@ void do_start(const struct request *request, struct builder *reply) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text entry = {};
+    // The bundle is copied to memory with room for the largest it may become.
+    uint64_t room = text_number(record_part(set_find(request->records, TEXT("BUNDLE")), 6, 0, 0)) *
+                    bundle_block;
     build_record(&ask, TEXT("MEMORY"));
-    build_number(&ask, field_mark, request->records.length);
+    build_number(&ask, field_mark, room > request->records.length ? room : request->records.length);
     struct text why = send(TEXT("CORE"), &ask, &answer);
     if (why.length > 0) {
         reply_error(reply, why);
@@ -398,6 +428,7 @@ void do_start(const struct request *request, struct builder *reply) {
     uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
     memcpy((void *)at, request->records.bytes, request->records.length);
     bundle = (struct text){(const uint8_t *)at, request->records.length};
+    recovery = text_same(record_part(request->record, 2, 0, 0), TEXT("RECOVERY"));
     if (text_same(record_part(request->record, 1, 0, 0), TEXT("AGAIN"))) {
         for (struct text rest = tasks(); set_next(&rest, &entry);) {
             uint8_t *place = running_place((struct text){});
@@ -418,7 +449,8 @@ void do_start(const struct request *request, struct builder *reply) {
     for (struct text rest = bundle; why.length == 0 && set_next(&rest, &entry);) {
         struct text name = record_part(entry, 1, 0, 0);
         struct text module = record_raw(record_raw(entry));
-        if (running_place(name) == nullptr && set_find(module, TEXT("drives")).length == 0) {
+        if (text_same(record_part(entry, 0, 0, 0), TEXT("MODULES")) &&
+            running_place(name) == nullptr && set_find(module, TEXT("drives")).length == 0) {
             why = start_module(name, module, (struct text){}, &answer);
         }
     }
@@ -843,6 +875,95 @@ void do_write(const struct request *request, struct builder *reply) {
     }
 }
 
+// Memory for what is too big for the stack: a module's state on its way from the old
+// version to the new, and the bundle while it is put together.
+static uint8_t spare_bytes[1 << 20];
+
+// Brings the start-up bundle up to date with the disk (spec section 8, "Startup
+// order"): the code of its modules as CODE now holds it, and a copy of their
+// settings. The new bundle is written over the other of the two copies kept on the
+// boot partition, and the next start takes whichever whole copy is newer, so a crash
+// while it is written loses nothing.
+static void bundle_keep(void) {
+    constexpr uint64_t heading_room = 200;
+    uint8_t heading_bytes[heading_room];
+    struct builder heading = {.bytes = heading_bytes, .capacity = sizeof heading_bytes};
+    struct builder fresh = {.bytes = spare_bytes + heading_room,
+                            .capacity = sizeof spare_bytes - heading_room - bundle_block};
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text old = set_find(bundle, TEXT("BUNDLE"));
+    struct text entry = {};
+    struct text module = {};
+    struct text settings = {};
+    uint64_t room = text_number(record_part(old, 6, 0, 0)) * bundle_block;
+    if (old.length == 0) {
+        return; // this system was not started from a bundle that says where it is kept
+    }
+    for (struct text rest = bundle; set_next(&rest, &entry);) {
+        struct text name = record_part(entry, 1, 0, 0);
+        if (text_same(record_part(entry, 0, 0, 0), TEXT("MODULES")) &&
+            stored(TEXT("CODE"), name, &module).length == 0) {
+            build_record(&fresh, TEXT("MODULES"));
+            build_field(&fresh, name);
+            build_field(&fresh, module);
+        }
+    }
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("PARAMETERS"));
+    send(TEXT("STORAGE"), &ask, &settings);
+    while (set_next(&settings, &entry)) {
+        struct text setting = record_part(entry, 0, 0, 0);
+        struct text name = setting;
+        struct text none = {};
+        while (name.length > 0 && name.bytes[name.length - 1] != '.') {
+            name.length--;
+        }
+        name.length -= name.length > 0 ? 1 : 0;
+        if (bundled(&name, none).length > 0) {
+            build_record(&fresh, TEXT("PARAMETERS"));
+            build_field(&fresh, setting);
+            build_field(&fresh, record_part(entry, 1, 0, 0));
+        }
+    }
+    // The first record says how new this bundle is and that it is whole; this copy
+    // and the other change places in it.
+    build_record(&heading, TEXT("BUNDLE"));
+    build_number(&heading, field_mark, text_number(record_part(old, 1, 0, 0)) + 1);
+    build_number(&heading, field_mark, fresh.length);
+    build_number(&heading, field_mark, text_hash(built(&fresh)));
+    build_field(&heading, record_part(old, 5, 0, 0));
+    build_field(&heading, record_part(old, 4, 0, 0));
+    build_field(&heading, record_part(old, 6, 0, 0));
+    uint8_t *start = fresh.bytes - heading.length;
+    uint64_t length = heading.length + fresh.length;
+    uint64_t whole = (length + bundle_block - 1) / bundle_block * bundle_block;
+    if (fresh.full || heading.full || whole > room) {
+        return;
+    }
+    memcpy(start, heading.bytes, heading.length);
+    memset(start + length, 0, whole - length);
+    ask.length = 0;
+    build_record(&ask, TEXT("WRITE"));
+    build_field(&ask, record_part(old, 5, 0, 0));
+    build_record(&ask, TEXT("DATA"));
+    build_field(&ask, (struct text){start, whole});
+    if (send(TEXT("NVME"), &ask, &settings).length == 0) {
+        memcpy((void *)(uintptr_t)bundle.bytes, start, length);
+        bundle.length = length;
+    }
+}
+
+// BUNDLE: what the parameters module posts when a setting has changed. Field 1 is the
+// setting's module: if it is in the bundle, the bundle's copy of its settings is renewed.
+void do_bundle(const struct request *request, struct builder *reply) {
+    struct text name = record_part(request->record, 1, 0, 0);
+    struct text none = {};
+    (void)reply;
+    if (bundled(&name, none).length > 0) {
+        bundle_keep();
+    }
+}
+
 // Asks the core to hold the calls to a module, or to let them go ahead again.
 static void hold(struct text name, bool on) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -874,7 +995,6 @@ static void stop(struct text name) {
 // old version stops and the held calls go ahead. If the new version cannot be brought
 // in, the old one carries on and the module's records are put back.
 void do_switch(const struct request *request, struct builder *reply) {
-    static uint8_t state_bytes[1 << 20];
     static uint8_t kept[name_room];
     static uint8_t beside_bytes[name_room + 8];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -898,9 +1018,9 @@ void do_switch(const struct request *request, struct builder *reply) {
         hold(name, true);
         build_record(&ask, TEXT("GIVE"));
         // A module with no state to hand over has no such operation, and says so.
-        if (send(name, &ask, &answer).length == 0 && answer.length <= sizeof state_bytes) {
-            memcpy(state_bytes, answer.bytes, answer.length);
-            state = (struct text){state_bytes, answer.length};
+        if (send(name, &ask, &answer).length == 0 && answer.length <= sizeof spare_bytes) {
+            memcpy(spare_bytes, answer.bytes, answer.length);
+            state = (struct text){spare_bytes, answer.length};
         }
         why = drives ? why : start_module(fresh, module, (struct text){}, &answer);
     }
@@ -952,6 +1072,10 @@ void do_switch(const struct request *request, struct builder *reply) {
         adopt(); // the devices found again through the ones a new driver drives
         past_of(name)->replaced = now();
         event(event_replaced, about(name, (struct text){sizes + 4, said.length - 4}));
+        struct text none = {};
+        if (bundled(&name, none).length > 0) {
+            bundle_keep(); // so that the next start-up uses the new version too
+        }
         return;
     }
     static uint8_t why_bytes[200];

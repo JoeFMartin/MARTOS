@@ -33,6 +33,11 @@ void *memset(void *to, int byte, size_t count);
 // subvalues count from 1, and 0 means the whole field or value. A missing part is empty.
 struct text record_part(struct text record, uint64_t field, uint64_t value, uint64_t subvalue);
 
+// Returns a number made from text's bytes, the same for the same bytes and very
+// likely different for different ones: for spreading identifiers evenly, and for
+// seeing that bytes kept somewhere are still whole.
+uint64_t text_hash(struct text text);
+
 // Records hold only text, so a number is its decimal digits.
 uint64_t text_number(struct text text);
 // A number that may have a sign and a fraction, in whole ten-thousandths.

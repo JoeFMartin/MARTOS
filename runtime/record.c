@@ -135,6 +135,14 @@ void build_record(struct builder *builder, struct text identifier) {
     build_text(builder, identifier);
 }
 
+uint64_t text_hash(struct text text) {
+    uint64_t value = 0xcbf29ce484222325; // the FNV-1a hash, in its 64-bit form
+    for (uint64_t at = 0; at < text.length; at++) {
+        value = (value ^ text.bytes[at]) * 0x100000001b3;
+    }
+    return value;
+}
+
 void build_part(struct builder *builder, uint8_t mark, struct text part) {
     build_text(builder, (struct text){&mark, mark != 0 ? 1 : 0});
     build_text(builder, part);

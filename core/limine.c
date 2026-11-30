@@ -59,6 +59,8 @@ struct limine_file {
     uint64_t revision;
     const uint8_t *address;
     uint64_t size;
+    const char *path;
+    const char *string; // what the loader's configuration says of the file
 };
 
 struct limine_tables {
@@ -88,15 +90,19 @@ static struct memory_region regions[most_regions];
         arch_serial_write(TEXT("MartinOS: the boot loader did not give what the core needs\n"));
         arch_halt();
     }
-    const struct limine_file *bundle = loaded->items[0];
     const struct limine_tables *firmware = tables.response;
     struct handover handover = {
         .memory = regions,
         .direct_map = map->offset,
         .firmware_tables = firmware == nullptr ? 0 : firmware->address - map->offset,
-        .bundle = bundle->address,
-        .bundle_bytes = bundle->size,
     };
+    for (uint64_t item = 0; item < loaded->count; item++) {
+        const struct limine_file *file = loaded->items[item];
+        bundle_choose(&handover, file->address, file->size);
+        // The menu's recovery entry marks a file with the word "recovery".
+        handover.recovery =
+            handover.recovery || (file->string != nullptr && file->string[0] == 'r');
+    }
     if (displays != nullptr && displays->count > 0) {
         const struct limine_framebuffer *framebuffer = displays->items[0];
         handover.display = (struct display){

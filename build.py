@@ -254,7 +254,13 @@ def build_modules():
         run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
 
         code = record_set([*declaration, b"CODE" + FIELD + built.read_bytes()])
-        modules[name] = (code, ["startup", "bundle"] in pairs)
+        # For the bundle: each setting and its default.
+        settings = [
+            f"{name}.{value.split()[0]}^{value.split()[4]}".replace("^", "\xfe").encode("latin-1")
+            for key, value in pairs
+            if key == "parameter"
+        ]
+        modules[name] = (code, ["startup", "bundle"] in pairs, settings)
     return modules
 
 
@@ -323,7 +329,7 @@ def fill_storage(image, modules):
     script.write_text("\n".join(lines) + "\n")
     run(BUILD / "host" / "storage.exe", script, image)
     lines = []
-    for name, (code, bundled) in modules.items():
+    for name, (code, bundled, settings) in modules.items():
         lines += ["> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
     script = BUILD / "install.txt"
     script.write_text("\n".join(lines) + "\n")
@@ -339,7 +345,8 @@ FOLDER, FILE = 0x10, 0x20  # directory entry attributes
 
 
 def fat16_volume(files, hidden):
-    """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content).
+    """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content),
+    and for each file in the volume's top folder the disk sector its content starts at.
     hidden is how many sectors of the disk come before the volume."""
     fat = [0xFFF8, 0xFFFF]  # entries 0 and 1 are reserved; clusters count from 2
     data = bytearray()
@@ -396,10 +403,15 @@ def fat16_volume(files, hidden):
                 data[start : start + len(inside)] = inside
                 entries += long + entry(short, FOLDER, cluster)
             else:
-                entries += long + entry(short, FILE, store(content), len(content))
+                cluster = store(content)
+                entries += long + entry(short, FILE, cluster, len(content))
+                if not own:
+                    first_data = hidden + 1 + 2 * FAT_SECTORS + ROOT_ENTRIES * 32 // SECTOR
+                    placed[name] = first_data + (cluster - 2) * (CLUSTER // SECTOR)
         return entries
 
     tree = {}
+    placed = {}
     for path, content in files.items():
         *folders, name = path.split("/")
         place = tree
@@ -436,10 +448,11 @@ def fat16_volume(files, hidden):
     table = struct.pack(f"<{len(fat)}H", *fat).ljust(FAT_SECTORS * SECTOR, b"\0")
     volume = boot.ljust(SECTOR - 2, b"\0") + b"\x55\xaa" + table * 2
     volume += root.ljust(ROOT_ENTRIES * 32, b"\0") + data
-    return volume.ljust(VOLUME_SECTORS * SECTOR, b"\0")
+    return volume.ljust(VOLUME_SECTORS * SECTOR, b"\0"), placed
 
 
 DISK_SECTORS = 262144  # 128 MiB
+BUNDLE_SECTORS = 2048  # room for each copy of the start-up bundle: 1 MiB
 BOOT_AT = 2048  # the sector the boot partition starts at
 AREA_TYPE = b"MARTINOSSTORAGE1"  # the storage area's partition type; modules/storage/blocks.c has it too
 
@@ -494,23 +507,39 @@ def main():
     core = build_core()
     modules = build_modules()
     # The start-up bundle is a set of records, each the name of a system file and then
-    # a record of that file: the modules whose declarations say "startup: bundle".
+    # a record of that file: the modules whose declarations say "startup: bundle", and
+    # their settings. It is kept twice, each copy with room to grow, so that the running
+    # system can write a new one over the older copy (modules/manager/manager.c says
+    # what the first record holds). The second copy starts out empty.
     bundle = record_set(
-        FIELD.join([b"MODULES", name.encode(), code])
-        for name, (code, bundled) in modules.items()
-        if bundled
+        [
+            *[FIELD.join([b"MODULES", name.encode(), code]) for name, (code, bundled, s) in modules.items() if bundled],
+            *[b"PARAMETERS" + FIELD + setting for name, (c, bundled, settings) in modules.items() if bundled for setting in settings],
+        ]
     )
     limine = ROOT / "boot" / "limine"
-    boot = fat16_volume(
-        {
-            "EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
-            "EFI/BOOT/limine.conf": (limine / "limine.conf").read_bytes(),
-            "core.elf": core.read_bytes(),
-            "bundle": bundle,
-        },
-        BOOT_AT,
-    )
-    IMAGE.write_bytes(disk_image(boot))
+    room = BUNDLE_SECTORS * SECTOR
+
+    def volume(first):
+        return fat16_volume(
+            {
+                "bundle.a": first.ljust(room, b"\0"),
+                "bundle.b": bytes(room),
+                "EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
+                "EFI/BOOT/limine.conf": (limine / "limine.conf").read_bytes(),
+                "core.elf": core.read_bytes(),
+            },
+            BOOT_AT,
+        )
+
+    placed = volume(b"")[1]  # laid out once to learn where the copies will be
+    check = 0xCBF29CE484222325  # the FNV-1a hash (runtime/record.c)
+    for byte in bundle:
+        check = (check ^ byte) * 0x100000001B3 % 2**64
+    heading = f"BUNDLE^1^{len(bundle)}^{check}^{placed['bundle.a']}^{placed['bundle.b']}^{BUNDLE_SECTORS}"
+    heading = record_set([heading.replace("^", "\xfe").encode("latin-1")])
+    assert len(heading) + len(bundle) <= room, "the bundle has outgrown its room"
+    IMAGE.write_bytes(disk_image(volume(heading + bundle)[0]))
     for source in (ROOT / "modules").iterdir():
         build_standin(source.name)
     fill_storage(IMAGE, modules)

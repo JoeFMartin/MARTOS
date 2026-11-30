@@ -192,6 +192,15 @@ event says why; if it fails within ROLLBACK seconds, the old code is put back. E
 replacement records an event with the old and new size. The manager itself is not
 switched while running: its new code is used from the next start.
 
+The start-up bundle stays current. It holds the modules that start before the disk
+can be read and a copy of their settings, and it is kept twice on the boot partition,
+each copy led by a record saying how new it is and the hash of the rest. When a bundle
+module is replaced or one of its settings changes, the manager writes a new bundle over
+the older copy; at the next start the core takes whichever whole copy is newer, so a
+crash while writing costs nothing. The boot loader waits a second for a key: its menu
+offers a recovery start, in which no module is given settings, so all run with their
+defaults.
+
 A module that fails is contained: the core stops it, whoever was waiting on it gets
 an error reply, and the manager starts it again fresh, with the devices it drove. One
 that fails more than the manager's RESTARTS in its PERIOD seconds is left stopped and

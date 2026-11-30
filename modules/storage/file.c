@@ -47,14 +47,6 @@ static struct text entry_identifier(const uint8_t *entry) {
     return record_part(bytes, 0, 0, 0);
 }
 
-static uint64_t hash(struct text identifier) {
-    uint64_t value = 0xcbf29ce484222325;
-    for (uint64_t at = 0; at < identifier.length; at++) {
-        value = (value ^ identifier.bytes[at]) * 0x100000001b3;
-    }
-    return value;
-}
-
 // The largest power of two that is not more than slots.
 static uint64_t level(uint64_t slots) {
     uint64_t power = 1;
@@ -66,8 +58,8 @@ static uint64_t level(uint64_t slots) {
 
 // Growing hashing: slots up to the split point have been divided in two already.
 static uint64_t slot_of(struct text identifier, uint64_t slots) {
-    uint64_t slot = hash(identifier) % level(slots);
-    return slot < slots - level(slots) ? hash(identifier) % (2 * level(slots)) : slot;
+    uint64_t slot = text_hash(identifier) % level(slots);
+    return slot < slots - level(slots) ? text_hash(identifier) % (2 * level(slots)) : slot;
 }
 
 // Returns the first block of a slot's chain, or 0.
