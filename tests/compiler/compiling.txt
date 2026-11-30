@@ -30,6 +30,17 @@ restart compiler
 > COMPILE^^PARAMETERS
 < ERROR^PARAMETERS/PARAMETERS.C line 3: The compiler expected a value, not ;
 
+restart storage
+= SYSTEM
+> WRITE^SOURCE
+> PARAMETERS/PARAMETERS.C^#include "declared.h"^static const char said[] = "not closed;
+< OK
+
+restart compiler
+= SYSTEM
+> COMPILE^^PARAMETERS
+< ERROR^PARAMETERS/PARAMETERS.C line 2: The line ends before the quotes are closed.
+
 # A function the declaration promises but the source does not have.
 restart storage
 = SYSTEM

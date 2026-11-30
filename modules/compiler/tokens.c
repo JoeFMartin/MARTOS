@@ -262,26 +262,29 @@ static bool lex(struct reader *reader, struct token *token, bool same_line) {
         token->is_unsigned =
             has_u || (base != 10 && ((!token->is_wide && token->number > INT32_MAX) ||
                                      token->number > INT64_MAX));
-    } else if (byte == '\'') {
-        reader->at++;
-        token->kind = token_number;
-        token->number = quoted(reader);
-        reader->at++;
-    } else if (byte == '"') {
-        // The bytes it stands for are never more than the characters it is written with.
+    } else if (byte == '\'' || byte == '"') {
+        // What is in quotes: one character, a number; or text, whose bytes are never
+        // more than the characters it is written with. The closing quote must be on
+        // the same line.
         uint64_t length = 0;
-        for (uint64_t at = 1; ahead(reader, at) != '"' && reader->at + at < reader->text.length;) {
+        for (uint64_t at = 1; ahead(reader, at) != byte && ahead(reader, at) != field_mark &&
+                              reader->at + at < reader->text.length;) {
             at += ahead(reader, at) == '\\' ? 2 : 1;
             length = at;
         }
         uint8_t *bytes = keep(length + 1);
-        token->kind = token_text;
-        token->text.bytes = bytes;
         reader->at++;
-        while (ahead(reader, 0) != '"' && reader->at < reader->text.length) {
+        while (ahead(reader, 0) != byte && ahead(reader, 0) != field_mark &&
+               reader->at < reader->text.length) {
             bytes[token->text.length++] = quoted(reader);
         }
+        if (ahead(reader, 0) != byte) {
+            fail(TEXT("The line ends before the quotes are closed."), (struct text){});
+        }
         reader->at++;
+        token->kind = byte == '"' ? token_text : token_number;
+        token->number = bytes[0];
+        token->text.bytes = bytes;
         return true;
     } else {
         static const char pairs[] = "->++--<<>><=>===!=&&||+=-=*=/=%=&=|=^=";
