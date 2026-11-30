@@ -10,3 +10,4 @@ operation: READ
 operation: SCAN
 operation: WRITE
 operation: DELETE
+operation: GIVE

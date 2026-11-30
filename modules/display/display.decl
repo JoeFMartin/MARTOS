@@ -17,3 +17,5 @@ operation: CLOSE
 operation: KEY
 operation: ALERT
 operation: SETTINGS
+operation: GIVE
+operation: TAKE

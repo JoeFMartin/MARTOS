@@ -480,3 +480,105 @@ void do_alert(const struct request *request, struct builder *reply) {
     }
     show();
 }
+
+// GIVE and TAKE: the display's state, handed from one version of the module to the
+// next when it is replaced (spec section 4, "Replacing a module while running"). Only
+// the manager may ask. The state is these records:
+//     SCREEN  the height kept clear, the last window number, the last raise, and the
+//             numbers of the window with the keyboard and of the terminal's window
+//     WINDOW  its number, owner, title, place (x, y, width, height) and when raised;
+//             then, if there was room, FRAME, a raw record: the window's last frame
+//     ALERT   an alert not yet acknowledged: its event, how often, and its text
+void do_give(const struct request *request, struct builder *reply) {
+    static uint8_t bytes[1 << 20];
+    const uint64_t screen_numbers[] = {(uint64_t)kept_clear, numbers, raises,
+                                       focus == nullptr ? 0 : focus->number,
+                                       terminal == nullptr ? 0 : terminal->number};
+    if (!text_same(request->module, TEXT("MANAGER"))) {
+        reply_error(reply, TEXT("Only the manager may ask that."));
+        return;
+    }
+    *reply = (struct builder){.bytes = bytes, .capacity = sizeof bytes};
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("SCREEN"));
+    for (uint64_t index = 0; index < sizeof screen_numbers / sizeof *screen_numbers; index++) {
+        build_number(reply, field_mark, screen_numbers[index]);
+    }
+    for (const struct window *window = windows; window < windows + most_windows; window++) {
+        const int64_t place[] = {window->x, window->y, window->wide, window->high};
+        if (window->number == 0) {
+            continue;
+        }
+        build_record(reply, TEXT("WINDOW"));
+        build_number(reply, field_mark, window->number);
+        build_field(reply, (struct text){window->owner, window->owner_length});
+        build_field(reply, (struct text){window->title, window->title_length});
+        for (uint64_t index = 0; index < sizeof place / sizeof *place; index++) {
+            build_field(reply, place[index] < 0 ? TEXT("-") : (struct text){});
+            build_number(reply, 0, (uint64_t)(place[index] < 0 ? -place[index] : place[index]));
+        }
+        build_number(reply, field_mark, window->raised);
+        if (reply->length + window->frame_length + 64 < reply->capacity) {
+            build_record(reply, TEXT("FRAME"));
+            build_field(reply, (struct text){window->frame, window->frame_length});
+        }
+    }
+    for (uint64_t index = 0; index < alert_count; index++) {
+        build_record(reply, TEXT("ALERT"));
+        build_number(reply, field_mark, alerts[index].event);
+        build_number(reply, field_mark, alerts[index].times);
+        build_field(reply, (struct text){alerts[index].text, alerts[index].length});
+    }
+}
+
+void do_take(const struct request *request, struct builder *reply) {
+    struct window *window = nullptr; // the window the records now being read describe
+    struct text record = {};
+    uint64_t with_keyboard = 0;
+    uint64_t whole_screen = 0;
+    if (!text_same(request->module, TEXT("MANAGER"))) {
+        reply_error(reply, TEXT("Only the manager may ask that."));
+        return;
+    }
+    for (struct text rest = request->records; set_next(&rest, &record);) {
+        struct text kind = record_part(record, 0, 0, 0);
+        if (text_same(kind, TEXT("SCREEN"))) {
+            kept_clear = number(record, 1);
+            numbers = (uint64_t)number(record, 2);
+            raises = (uint64_t)number(record, 3);
+            with_keyboard = (uint64_t)number(record, 4);
+            whole_screen = (uint64_t)number(record, 5);
+        } else if (text_same(kind, TEXT("WINDOW")) &&
+                   (window == nullptr || window + 1 < windows + most_windows)) {
+            struct text owner = record_part(record, 2, 0, 0);
+            struct text title = record_part(record, 3, 0, 0);
+            window = window == nullptr ? windows : window + 1;
+            window->number = (uint64_t)number(record, 1);
+            window->owner_length = owner.length <= sizeof window->owner ? owner.length : 0;
+            memcpy(window->owner, owner.bytes, window->owner_length);
+            window->title_length = title.length <= sizeof window->title ? title.length : 0;
+            memcpy(window->title, title.bytes, window->title_length);
+            window->x = number(record, 4);
+            window->y = number(record, 5);
+            window->wide = number(record, 6);
+            window->high = number(record, 7);
+            window->raised = (uint64_t)number(record, 8);
+            window->frame_length = 0;
+            focus = window->number == with_keyboard ? window : focus;
+            terminal = window->number == whole_screen ? window : terminal;
+        } else if (text_same(kind, TEXT("FRAME")) && window != nullptr &&
+                   record_raw(record).length <= frame_room) {
+            window->frame_length = record_raw(record).length;
+            memcpy(window->frame, record_raw(record).bytes, window->frame_length);
+        } else if (text_same(kind, TEXT("ALERT")) && alert_count < most_alerts) {
+            struct text text = record_part(record, 3, 0, 0);
+            alerts[alert_count].event = (uint64_t)number(record, 1);
+            alerts[alert_count].times = (uint64_t)number(record, 2);
+            alerts[alert_count].length = text.length <= sizeof alerts[0].text ? text.length : 0;
+            memcpy(alerts[alert_count].text, text.bytes, alerts[alert_count].length);
+            alert_count++;
+        }
+    }
+    load_font();
+    show();
+}

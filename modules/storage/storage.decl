@@ -17,3 +17,4 @@ operation: READ
 operation: SCAN
 operation: DELETE
 operation: TIMER
+operation: GIVE

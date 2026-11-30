@@ -176,6 +176,22 @@ The date and time work: the device finder reports the PC's battery-backed clock,
 clock driver reads it, and CLOCK (a stored sentence, LIST TIME) shows the time. Events,
 changes and tasks carry real dates. The clock cannot be set from the system yet.
 
+A module can be replaced while it runs, by writing its new built form to CODE (from
+the terminal, COPY OLDCODE name TO CODE puts the previous version back, and COPY CODE
+name TO CODE brings the same code in afresh). A new version that drops an operation
+another module says it uses is refused. Otherwise the manager installs it and then
+switches: the core holds calls and posted messages to the module, the old version
+finishes what it has accepted and gives its state (operation GIVE), the new version is
+started beside it with the devices the module drives, takes the state (operation
+TAKE), and is given the module's name and account; held calls go ahead with the new
+version. The terminal and the display hand over all they show; the storage engine and
+the events module first write what is waiting. A driver's new version makes its
+device ready afresh, and devices found again through it are given to their drivers
+again. If the new version cannot be brought in, the old one carries on and a critical
+event says why; if it fails within ROLLBACK seconds, the old code is put back. Each
+replacement records an event with the old and new size. The manager itself is not
+switched while running: its new code is used from the next start.
+
 A module that fails is contained: the core stops it, whoever was waiting on it gets
 an error reply, and the manager starts it again fresh, with the devices it drove. One
 that fails more than the manager's RESTARTS in its PERIOD seconds is left stopped and
@@ -184,7 +200,7 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: replacing a module while it runs, the pointer and moving and
+Not there yet, in the order planned: the pointer and moving and
 resizing windows,
 parameters for the core and the rest of the modules' constants, moving memory to
 disk, replacing and restarting modules, device confinement, more than one processor.

@@ -232,3 +232,11 @@ void do_delete(const struct request *request, struct builder *reply) {
     (void)request;
     reply_error(reply, TEXT("Events are removed only as they grow old."));
 }
+
+// GIVE: the manager's request when this module is about to be replaced. The events
+// still waiting go to the disk, and then there is nothing to hand over.
+void do_give(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    flush();
+}

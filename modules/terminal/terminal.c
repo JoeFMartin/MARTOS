@@ -285,3 +285,59 @@ void do_enter(const struct request *request, struct builder *reply) {
     (void)request;
     reply_error(reply, TEXT("An account is entered only by a sentence typed at the terminal."));
 }
+
+// GIVE and TAKE: the terminal's state, handed from one version of the module to the
+// next when it is replaced (spec section 4, "Replacing a module while running"): its
+// window, its account, the lines it shows and the earlier sentences, each a record.
+void do_give(const struct request *request, struct builder *reply) {
+    const uint64_t sizes[] = {window, wide, high, cell_wide, cell_high};
+    uint64_t shown = line_count < most_lines ? line_count : most_lines;
+    uint64_t kept = earlier_count < most_earlier ? earlier_count : most_earlier;
+    (void)request;
+    *reply = (struct builder){.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("WINDOW"));
+    for (uint64_t index = 0; index < sizeof sizes / sizeof *sizes; index++) {
+        build_number(reply, field_mark, sizes[index]);
+    }
+    build_record(reply, TEXT("ACCOUNT"));
+    build_field(reply, (struct text){account, account_length});
+    for (uint64_t index = line_count - shown; index < line_count; index++) {
+        build_record(reply, TEXT("LINE"));
+        build_number(reply, field_mark, lines[index % most_lines].tone);
+        build_field(reply, (struct text){lines[index % most_lines].bytes,
+                                         lines[index % most_lines].length});
+    }
+    for (uint64_t index = earlier_count - kept; index < earlier_count; index++) {
+        build_record(reply, TEXT("EARLIER"));
+        build_field(reply, (struct text){earlier[index % most_earlier],
+                                         earlier_lengths[index % most_earlier]});
+    }
+}
+
+void do_take(const struct request *request, struct builder *reply) {
+    uint64_t *const sizes[] = {&window, &wide, &high, &cell_wide, &cell_high};
+    struct text record = {};
+    (void)reply;
+    for (struct text rest = request->records; set_next(&rest, &record);) {
+        struct text kind = record_part(record, 0, 0, 0);
+        struct text text = record_part(record, text_same(kind, TEXT("LINE")) ? 2 : 1, 0, 0);
+        if (text_same(kind, TEXT("WINDOW"))) {
+            for (uint64_t index = 0; index < sizeof sizes / sizeof *sizes; index++) {
+                *sizes[index] = text_number(record_part(record, index + 1, 0, 0));
+            }
+        } else if (text_same(kind, TEXT("ACCOUNT")) && text.length <= sizeof account) {
+            memcpy(account, text.bytes, text.length);
+            account_length = text.length;
+        } else if (text_same(kind, TEXT("LINE")) && text.length <= line_room) {
+            uint64_t place = line_count++ % most_lines;
+            memcpy(lines[place].bytes, text.bytes, text.length);
+            lines[place].length = text.length;
+            uint64_t tone = text_number(record_part(record, 1, 0, 0));
+            lines[place].tone = tone == typed ? typed : tone == wrong ? wrong : plain;
+        } else if (text_same(kind, TEXT("EARLIER")) && text.length <= sizeof input) {
+            memcpy(earlier[earlier_count % most_earlier], text.bytes, text.length);
+            earlier_lengths[earlier_count++ % most_earlier] = text.length;
+        }
+    }
+}

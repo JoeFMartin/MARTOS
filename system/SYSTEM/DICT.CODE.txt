@@ -1,0 +1,3 @@
+#! STRUCTURED ALL
+# A record is a module's name and then its built form, which is not text.
+MODULE^0^WORD^Module^12

@@ -556,3 +556,12 @@ void do_timer(const struct request *request, struct builder *reply) {
         blocks_flush();
     }
 }
+
+// GIVE: the manager's request when the engine is about to be replaced (spec section 4,
+// "Replacing a module while running"). All its state is on the disk once what waits
+// is written, so it has nothing to hand over.
+void do_give(const struct request *request, struct builder *reply) {
+    if (!text_same(request->module, TEXT("MANAGER")) || !blocks_flush()) {
+        reply_error(reply, TEXT("What was waiting could not be written."));
+    }
+}

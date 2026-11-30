@@ -1,0 +1,21 @@
+# The terminal hands its state from one version to the next when it is replaced: what
+# one takes, it gives again.
+from MANAGER
+> TAKE
+> WINDOW^3^1280^800^16^16
+> ACCOUNT^JOE
+> LINE^1^JOE> count orders
+> LINE^0^3 records
+> LINE^2^There is no file of that name.
+> EARLIER^count orders
+> EARLIER^list parts
+< OK
+> GIVE
+< OK
+< WINDOW^3^1280^800^16^16
+< ACCOUNT^JOE
+< LINE^1^JOE> count orders
+< LINE^0^3 records
+< LINE^2^There is no file of that name.
+< EARLIER^count orders
+< EARLIER^list parts

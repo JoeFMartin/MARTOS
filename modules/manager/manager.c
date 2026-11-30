@@ -30,12 +30,14 @@ static struct device {
 static uint64_t device_count;
 
 // When each module last failed, to tell a module that fails once from one that
-// cannot be kept running.
+// cannot be kept running; and when it was last replaced, to tell a new version that
+// fails from the start.
 constexpr uint64_t most_remembered = 8;
-static struct {
+static struct past {
     uint8_t name[name_room];
     uint64_t times[most_remembered];
     uint64_t count;
+    uint64_t replaced; // 0 if never, or if its old version has been brought back since
 } failures[most_modules];
 
 static struct text name_of(const uint8_t *name) {
@@ -164,35 +166,50 @@ static struct text give(struct device *device, struct text name, struct text mod
         name_set(device->driver, name);
     }
     while (why.length == 0 && set_next(&answer, &found)) {
-        if (device_count == most_devices || found.length > sizeof devices[0].record) {
+        // A device found again has been made ready afresh, so whatever drives it must
+        // be told to drive it again: it is left without a driver for adopt to see to.
+        struct device *place = devices;
+        while (place < devices + device_count &&
+               !text_same(record_part((struct text){place->record, place->length}, 0, 0, 0),
+                          record_part(found, 0, 0, 0))) {
+            place++;
+        }
+        if (place == devices + most_devices || found.length > sizeof devices[0].record) {
             return TEXT("Too many devices to keep track of.");
         }
-        memcpy(devices[device_count].record, found.bytes, found.length);
-        devices[device_count++].length = found.length;
+        memcpy(place->record, found.bytes, found.length);
+        place->length = found.length;
+        place->driver[0] = 0;
+        device_count += place == devices + device_count ? 1 : 0;
     }
     return why;
 }
 
-// Reads a module's built form: from the bundle if it is there, else from the system
-// account's CODE file.
-static struct text load(struct text name, struct text *module) {
+// Reads a module's built form from the system account's CODE file, or OLDCODE, into
+// memory of the manager's own, where it stays until the next is read.
+static struct text stored(struct text file, struct text name, struct text *module) {
+    static uint8_t bytes[1 << 20];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     struct text code = {};
-    struct text why = {};
-    *module = bundled(&name, (struct text){});
-    if (module->length > 0) {
-        return why;
-    }
     build_record(&ask, TEXT("READ"));
-    build_field(&ask, TEXT("CODE"));
+    build_field(&ask, file);
     build_field(&ask, name);
-    why = send(TEXT("STORAGE"), &ask, &answer);
-    if (why.length == 0 && !set_next(&answer, &code)) {
+    struct text why = send(TEXT("STORAGE"), &ask, &answer);
+    if (why.length == 0 && (!set_next(&answer, &code) || code.length > sizeof bytes)) {
         why = TEXT("There is no module of that name.");
     }
-    *module = record_raw(code);
+    if (why.length == 0) {
+        memcpy(bytes, code.bytes, code.length);
+        *module = record_raw((struct text){bytes, code.length});
+    }
     return why;
+}
+
+// Reads a module's built form: from the bundle if it is there, else from CODE.
+static struct text load(struct text name, struct text *module) {
+    *module = bundled(&name, (struct text){});
+    return module->length > 0 ? (struct text){} : stored(TEXT("CODE"), name, module);
 }
 
 // Says whether a list of words with spaces between them has this word.
@@ -266,26 +283,58 @@ static struct text disk_driver_of(struct text index, struct text kind) {
     return (struct text){};
 }
 
+// Reads the module index into memory of the manager's own.
+static struct text index_read(struct text *index) {
+    static uint8_t index_bytes[1 << 16];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("MODULES"));
+    struct text why = send(TEXT("STORAGE"), &ask, index);
+    if (why.length > 0 || index->length > sizeof index_bytes) {
+        return why.length > 0 ? why : TEXT("The module index is too big to read.");
+    }
+    memcpy(index_bytes, index->bytes, index->length);
+    index->bytes = index_bytes;
+    return why;
+}
+
+// Gives each device that has no driver to the module that drives its kind, if there
+// is one: the bundle's, or else one the module index marks as needed at start-up.
+// More devices may be found as that goes on.
+static struct text adopt(void) {
+    struct text index = {};
+    struct text why = index_read(&index);
+    for (uint64_t at = 0; why.length == 0 && at < device_count; at++) {
+        struct device *device = &devices[at];
+        struct text kind = record_part((struct text){device->record, device->length}, 1, 0, 0);
+        struct text name = {};
+        struct text module = bundled(&name, kind);
+        if (device->driver[0] != 0) {
+            continue;
+        }
+        if (module.length == 0) {
+            name = record_part(disk_driver_of(index, kind), 0, 0, 0);
+            why = name.length > 0 ? load(name, &module) : why;
+        }
+        if (why.length == 0 && module.length > 0) {
+            why = give(device, name, module);
+        }
+    }
+    return why;
+}
+
 // With storage running, starts the modules the module index marks as needed at
 // start-up (spec section 8, "Startup order"). First those that drive devices: each
 // device one of them drives is given to it, taken from the bundle's driver if it had
 // one, and the devices found through it get the same treatment in their turn. Then
 // the rest.
 static struct text start_from_disk(void) {
-    static uint8_t index_bytes[1 << 16];
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text index = {};
     struct text entry = {};
     struct text module = {};
     struct text answer = {};
-    build_record(&ask, TEXT("SCAN"));
-    build_field(&ask, TEXT("MODULES"));
-    struct text why = send(TEXT("STORAGE"), &ask, &index);
-    if (why.length > 0 || index.length > sizeof index_bytes) {
-        return why.length > 0 ? why : TEXT("The module index is too big to read.");
-    }
-    memcpy(index_bytes, index.bytes, index.length);
-    index.bytes = index_bytes;
+    struct text why = index_read(&index);
     for (uint64_t at = 0; why.length == 0 && at < device_count; at++) {
         struct device *device = &devices[at];
         struct text kind = record_part((struct text){device->record, device->length}, 1, 0, 0);
@@ -396,33 +445,44 @@ void do_start(const struct request *request, struct builder *reply) {
     }
 }
 
-// Says whether a module has failed as often as the parameter RESTARTS allows within
-// the number of seconds the parameter PERIOD gives, counting a failure now if told
-// of one. Such a module is left stopped (spec section 4, "When a module fails").
-static bool keeps_failing(struct text name, bool failed_now) {
+// Returns the time, in hundredths of a second since the system started.
+static uint64_t now(void) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text answer = {};
     build_record(&ask, TEXT("TIME"));
     send(TEXT("CORE"), &ask, &answer);
-    uint64_t now = text_number(record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+    return text_number(record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+}
+
+// Returns what is remembered of a module's past.
+static struct past *past_of(struct text name) {
     uint64_t entry = 0;
     while (entry < most_modules - 1 && failures[entry].name[0] != 0 &&
            !text_same(name_of(failures[entry].name), name)) {
         entry++;
     }
     name_set(failures[entry].name, name);
+    return &failures[entry];
+}
+
+// Says whether a module has failed as often as the parameter RESTARTS allows within
+// the number of seconds the parameter PERIOD gives, counting a failure now if told
+// of one. Such a module is left stopped (spec section 4, "When a module fails").
+static bool keeps_failing(struct text name, bool failed_now) {
+    struct past *past = past_of(name);
+    uint64_t time = now();
     uint64_t recent = 0;
-    for (uint64_t index = 0; index < failures[entry].count; index++) {
-        if (now - failures[entry].times[index] < parameter_period * 100) {
-            failures[entry].times[recent++] = failures[entry].times[index];
+    for (uint64_t index = 0; index < past->count; index++) {
+        if (time - past->times[index] < parameter_period * 100) {
+            past->times[recent++] = past->times[index];
         }
     }
-    failures[entry].count = recent;
+    past->count = recent;
     if (recent >= parameter_restarts || recent == most_remembered) {
         return true;
     }
     if (failed_now) {
-        failures[entry].times[failures[entry].count++] = now;
+        past->times[past->count++] = time;
     }
     return false;
 }
@@ -441,47 +501,73 @@ void do_want(const struct request *request, struct builder *reply) {
     }
 }
 
+// Starts a module that is not running, fresh, with the devices it drove.
+static struct text restart(struct text name) {
+    struct text module = {};
+    struct text why = load(name, &module);
+    bool drove = false;
+    for (uint64_t index = 0; why.length == 0 && index < device_count; index++) {
+        if (text_same(name_of(devices[index].driver), name)) {
+            devices[index].driver[0] = 0;
+            why = give(&devices[index], name, module);
+            drove = true;
+        }
+    }
+    if (drove && why.length == 0) {
+        settle(name);
+        adopt(); // the devices found again through the ones it drives
+    } else if (!drove && why.length == 0) {
+        why = start_plain(name, module);
+    }
+    return why;
+}
+
+// Writes a module's name, a colon and something about it, as the detail of an event.
+static struct text about(struct text name, struct text what) {
+    static uint8_t bytes[300];
+    struct builder detail = {.bytes = bytes, .capacity = sizeof bytes};
+    build_record(&detail, name);
+    build_text(&detail, TEXT(": "));
+    build_text(&detail, what);
+    return (struct text){bytes + 4, detail.length - 4};
+}
+
+static struct text install(struct text name, struct text module, uint64_t *old_size);
+
+// Puts a module's old code back in place of its new: the records only.
+static struct text back(struct text name) {
+    struct text module = {};
+    uint64_t size = 0;
+    struct text why = stored(TEXT("OLDCODE"), name, &module);
+    return why.length > 0 ? why : install(name, module, &size);
+}
+
 // FAILED: the core's request when it has stopped a module that failed. Field 1 is the
 // module's name. The module is started again, fresh, with the devices it drove,
-// unless it keeps failing: then it is left stopped.
+// unless it keeps failing: then it is left stopped. One that fails soon after it was
+// replaced, within the seconds the parameter ROLLBACK gives, gets its old code back.
 void do_failed(const struct request *request, struct builder *reply) {
     static uint8_t kept[name_room];
-    struct text module = {};
     (void)reply;
     name_set(kept, record_part(request->record, 1, 0, 0));
     struct text name = name_of(kept);
+    struct past *past = past_of(name);
     uint8_t *place = running_place(name);
     if (place != nullptr) {
         place[0] = 0;
     }
-    struct text why = keeps_failing(name, true) ? TEXT("it keeps failing") : load(name, &module);
-    if (why.length == 0) {
-        bool drove = false;
-        for (uint64_t index = 0; why.length == 0 && index < device_count; index++) {
-            if (text_same(name_of(devices[index].driver), name)) {
-                // Read the code afresh for each device: a copy read from disk does
-                // not outlast the next request.
-                devices[index].driver[0] = 0;
-                why = load(name, &module);
-                why = why.length > 0 ? why : give(&devices[index], name, module);
-                drove = true;
-            }
-        }
-        if (drove && why.length == 0) {
-            settle(name);
-        } else if (!drove) {
-            why = start_plain(name, module);
+    if (past->replaced != 0 && now() - past->replaced < parameter_rollback * 100) {
+        past->replaced = 0;
+        if (back(name).length == 0) {
+            event(event_rolledback,
+                  about(name, TEXT("its new version failed, so the old one is back")));
         }
     }
+    struct text why = keeps_failing(name, true) ? TEXT("it keeps failing") : restart(name);
     if (why.length == 0) {
         event(event_restarted, name);
     } else {
-        uint8_t bytes[200];
-        struct builder detail = {.bytes = bytes, .capacity = sizeof bytes};
-        build_record(&detail, name);
-        build_text(&detail, TEXT(" was left stopped: "));
-        build_text(&detail, why);
-        event(event_stopped, (struct text){bytes + 4, detail.length - 4});
+        event(event_stopped, about(name, why));
     }
 }
 
@@ -679,8 +765,59 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
     return why;
 }
 
+// Says whether a module's declaration has this operation.
+static bool operates(struct text module, struct text operation) {
+    struct text line = {};
+    while (set_next(&module, &line)) {
+        if (text_same(record_part(line, 0, 0, 0), TEXT("operation")) &&
+            text_same(record_part(line, 1, 0, 0), operation)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Says which operation, that another module's declaration says it uses, a new version
+// of a module would drop (spec section 4, "Replacing a module while running"): the
+// reason the new version is refused, or nothing.
+static struct text dropped(struct text name, struct text module) {
+    static uint8_t bytes[200];
+    struct builder said = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text index = {};
+    struct text entry = {};
+    if (index_read(&index).length > 0) {
+        return (struct text){};
+    }
+    while (said.length == 0 && set_next(&index, &entry)) {
+        struct text uses = record_part(entry, 5, 0, 0);
+        for (uint64_t value = 1; record_part(uses, 0, value, 0).length > 0; value++) {
+            struct text words = record_part(uses, 0, value, 0);
+            for (uint64_t start = 0, at = 0, word = 0; at <= words.length; at++) {
+                if (at < words.length && words.bytes[at] != ' ') {
+                    continue;
+                }
+                struct text one = {words.bytes + start, at - start};
+                start = at + 1;
+                if (word++ == 0 && !text_same(one, name)) {
+                    break; // this line is about another module
+                }
+                if (word > 1 && said.length == 0 && !operates(module, one)) {
+                    build_record(&said, record_part(entry, 0, 0, 0));
+                    build_text(&said, TEXT(" uses "));
+                    build_text(&said, name);
+                    build_text(&said, TEXT(" "));
+                    build_text(&said, one);
+                    build_text(&said, TEXT(", which the new version does not have."));
+                }
+            }
+        }
+    }
+    return said.length > 0 ? (struct text){bytes + 4, said.length - 4} : (struct text){};
+}
+
 // WRITE: installs each record sent, a module's name and then its built form, in the
-// file CODE. Only the system account may.
+// file CODE. Only the system account may. If the module is running, the manager then
+// posts itself SWITCH, to bring the new version in once this request is out of the way.
 void do_write(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text record = {};
@@ -689,12 +826,149 @@ void do_write(const struct request *request, struct builder *reply) {
                           ? (struct text){}
                           : TEXT("Only the system account installs modules, by writing to CODE.");
     while (why.length == 0 && set_next(&records, &record)) {
+        struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+        struct text name = record_part(record, 0, 0, 0);
         uint64_t old_size = 0;
-        why = install(record_part(record, 0, 0, 0), record_raw(record), &old_size);
+        why = dropped(name, record_raw(record));
+        why = why.length > 0 ? why : install(name, record_raw(record), &old_size);
+        if (why.length == 0 && running_place(name) != nullptr && !text_same(name, module_name)) {
+            build_record(&ask, TEXT("SWITCH"));
+            build_field(&ask, name);
+            build_number(&ask, field_mark, old_size);
+            module_post(module_name, built(&ask));
+        }
     }
     if (why.length > 0) {
         reply_error(reply, why);
     }
+}
+
+// Asks the core to hold the calls to a module, or to let them go ahead again.
+static void hold(struct text name, bool on) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("HOLD"));
+    build_field(&ask, name);
+    build_field(&ask, on ? (struct text){} : TEXT("OFF"));
+    send(TEXT("CORE"), &ask, &answer);
+}
+
+// Asks the core to stop a module, and forgets that it was running.
+static void stop(struct text name) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    uint8_t *place = running_place(name);
+    build_record(&ask, TEXT("STOP"));
+    build_field(&ask, name);
+    if (place != nullptr && send(TEXT("CORE"), &ask, &answer).length == 0) {
+        place[0] = 0;
+    }
+}
+
+// SWITCH: brings in the new version of a running module (spec section 4, "Replacing a
+// module while running"). Field 1 is the module and field 2 the size of its old code.
+// Calls to the module are held. The old version finishes the requests it has
+// accepted and then gives its state, by its operation GIVE, if it has one. The new
+// version is started beside it under another name, with the devices the module
+// drives, takes the state by its operation TAKE, and is given the module's name; the
+// old version stops and the held calls go ahead. If the new version cannot be brought
+// in, the old one carries on and the module's records are put back.
+void do_switch(const struct request *request, struct builder *reply) {
+    static uint8_t state_bytes[1 << 20];
+    static uint8_t kept[name_room];
+    static uint8_t beside_bytes[name_room + 8];
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct builder beside = {.bytes = beside_bytes, .capacity = sizeof beside_bytes};
+    struct text module = {};
+    struct text answer = {};
+    struct text record = {};
+    struct text state = {};
+    (void)reply;
+    name_set(kept, record_part(request->record, 1, 0, 0));
+    struct text name = name_of(kept);
+    if (!text_same(request->module, module_name) || running_place(name) == nullptr) {
+        return;
+    }
+    build_record(&beside, TEXT("NEW."));
+    build_text(&beside, name);
+    struct text fresh = {beside_bytes + 4, beside.length - 4};
+    struct text why = stored(TEXT("CODE"), name, &module);
+    bool drives = set_find(module, TEXT("drives")).length > 0;
+    if (why.length == 0) {
+        hold(name, true);
+        build_record(&ask, TEXT("GIVE"));
+        // A module with no state to hand over has no such operation, and says so.
+        if (send(name, &ask, &answer).length == 0 && answer.length <= sizeof state_bytes) {
+            memcpy(state_bytes, answer.bytes, answer.length);
+            state = (struct text){state_bytes, answer.length};
+        }
+        why = drives ? why : start_module(fresh, module, (struct text){}, &answer);
+    }
+    for (uint64_t index = 0; drives && why.length == 0 && index < device_count; index++) {
+        if (text_same(name_of(devices[index].driver), name)) {
+            why = give(&devices[index], fresh, module);
+        }
+    }
+    if (why.length == 0 && operates(module, TEXT("TAKE"))) {
+        ask.length = 0;
+        build_record(&ask, TEXT("TAKE"));
+        for (struct text rest = state; set_next(&rest, &record);) {
+            build_record(&ask, record);
+        }
+        why = send(fresh, &ask, &answer);
+    }
+    if (why.length == 0) {
+        ask.length = 0;
+        build_record(&ask, TEXT("SWAP"));
+        build_field(&ask, name);
+        build_field(&ask, fresh);
+        why = send(TEXT("CORE"), &ask, &answer);
+    }
+    // Whichever version runs now, it runs under the module's name.
+    uint8_t *place = running_place(fresh);
+    if (place != nullptr && why.length == 0) {
+        place[0] = 0;
+    }
+    for (uint64_t index = 0; index < device_count; index++) {
+        if (text_same(name_of(devices[index].driver), fresh)) {
+            name_set(devices[index].driver, name);
+        }
+    }
+    if (why.length == 0) {
+        // The event carries the old size and the new (spec section 9).
+        uint8_t sizes[64];
+        struct builder said = {.bytes = sizes, .capacity = sizeof sizes};
+        build_record(&said, (struct text){});
+        build_number(&said, 0, text_number(record_part(request->record, 2, 0, 0)));
+        build_text(&said, TEXT(" bytes of code before, "));
+        build_number(&said, 0, record_raw(set_find(module, TEXT("CODE"))).length);
+        build_text(&said, TEXT(" now"));
+        settle(name);
+        if (!drives && !operates(module, TEXT("TAKE")) && operates(module, TEXT("BEGIN"))) {
+            ask.length = 0;
+            build_record(&ask, TEXT("BEGIN"));
+            module_post(name, built(&ask));
+        }
+        adopt(); // the devices found again through the ones a new driver drives
+        past_of(name)->replaced = now();
+        event(event_replaced, about(name, (struct text){sizes + 4, said.length - 4}));
+        return;
+    }
+    static uint8_t why_bytes[200];
+    why.length = why.length < sizeof why_bytes ? why.length : sizeof why_bytes;
+    memcpy(why_bytes, why.bytes, why.length);
+    why.bytes = why_bytes;
+    stop(fresh);
+    back(name);
+    if (drives) {
+        // The new version may have made the devices ready its own way: the old one
+        // starts afresh.
+        stop(name);
+        restart(name);
+    } else {
+        hold(name, false);
+    }
+    event(event_notreplaced, about(name, why));
 }
 
 // The manager serves two system files, which are not on disk but are what it and the
@@ -753,6 +1027,13 @@ static void serve(const struct request *request, struct builder *reply) {
                 build_record(reply, record);
             }
         }
+    } else if (text_same(file, TEXT("CODE")) && !stopping && everything) {
+        // Reading the code is the storage engine's work: the request is passed on.
+        struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+        build_record(&ask, request->record);
+        struct text answer = module_call(TEXT("STORAGE"), built(&ask));
+        memcpy(reply_bytes, answer.bytes, answer.length < sizeof reply_bytes ? answer.length : 0);
+        reply->length = answer.length < sizeof reply_bytes ? answer.length : reply->length;
     } else if (text_same(file, TEXT("DEVICES")) && !stopping) {
         for (uint64_t index = 0; index < device_count; index++) {
             record = (struct text){devices[index].record, devices[index].length};

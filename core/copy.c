@@ -53,6 +53,7 @@ struct copy {
     uint64_t timer_at;        // the tick at which it is to get the request TIMER; 0 if none
     uint64_t timer_every;     // and how many ticks later again; 0 if only once
     bool timed;               // its timer has run out and it has not yet been told
+    bool held;                // it is being replaced: only the manager's calls reach it
     uint64_t memory_end;      // where the next memory it asks for will go
     bool signalled;           // its device signalled and it has not yet waited for that
     struct text from_core[2]; // a request from the core itself that it has yet to receive
@@ -210,6 +211,10 @@ static void stop(struct copy *copy) {
         if (other->serving == copy) {
             other->serving = nullptr;
         }
+        if (other->state == calling &&
+            text_same(name_text(&other->wanted), name_text(&copy->module))) {
+            other->asked = false; // it was waiting out a replacement that will not finish now
+        }
         for (struct copy **link = &other->callers; *link != nullptr; link = &(*link)->next_caller) {
             if (*link == copy) {
                 *link = copy->next_caller;
@@ -265,6 +270,17 @@ static bool grant(struct copy *copy, struct text memory, uint64_t *first) {
 
 static void line_up(struct copy *caller, struct copy *target);
 static void want(void);
+static void offer(struct copy *copy);
+
+// Lines up at a copy every caller that was waiting for a module of its name.
+static void release(struct copy *copy) {
+    for (struct copy *other = copies; other < copies + most_copies; other++) {
+        if (other->state == calling &&
+            text_same(name_text(&other->wanted), name_text(&copy->module))) {
+            line_up(other, copy);
+        }
+    }
+}
 
 // Starts a running copy of a module from its built code, with the device memory it is
 // granted, if any. Returns why not, or nothing.
@@ -305,11 +321,7 @@ static struct text start(struct text module, struct text account, struct span im
     name_set(&copy->module, module);
     name_set(&copy->account, account);
     context_start(&copy->context, entry, stack_top);
-    for (struct copy *other = copies; other < copies + most_copies; other++) {
-        if (other->state == calling && text_same(name_text(&other->wanted), module)) {
-            line_up(other, copy);
-        }
-    }
+    release(copy);
     return (struct text){};
 }
 
@@ -472,6 +484,47 @@ static void core_operation(struct copy *caller, struct span request) {
                                                  : (struct text){};
         if (why.length == 0) {
             stop(copy);
+        }
+    } else if (text_same(operation, TEXT("HOLD"))) {
+        // HOLD: while a module is replaced (spec section 4), calls to the running
+        // module named in field 1 wait, and so do messages posted to it; only the
+        // manager's calls reach it. With OFF in field 2 they go ahead again.
+        struct copy *copy = find(record_part(record, 1, 0, 0));
+        why = copy == nullptr ? TEXT("No such module is running.") : (struct text){};
+        if (copy != nullptr) {
+            copy->held = !text_same(record_part(record, 2, 0, 0), TEXT("OFF"));
+            if (!copy->held) {
+                release(copy);
+                if (copy->state == receiving) {
+                    offer(copy);
+                }
+            }
+        }
+    } else if (text_same(operation, TEXT("SWAP"))) {
+        // SWAP: stops the running module named in field 1 and gives its name to the
+        // one named in field 2, which gets the calls and the posted messages that waited.
+        struct copy *old = find(record_part(record, 1, 0, 0));
+        struct copy *fresh = find(record_part(record, 2, 0, 0));
+        why = old == nullptr || fresh == nullptr || old == manager || old == fresh
+                  ? TEXT("There are no two such modules to swap.")
+                  : (struct text){};
+        if (why.length == 0) {
+            uint64_t *last = &fresh->posts;
+            while (*last != 0) {
+                last = &((struct post *)memory_at(*last))->next;
+            }
+            *last = old->posts;
+            fresh->post_count += old->post_count;
+            old->posts = 0;
+            struct name account = old->account;
+            stop(old);
+            fresh->account = account; // it carries on for the account the old one ran for
+            fresh->module = (struct name){};
+            name_set(&fresh->module, record_part(record, 1, 0, 0));
+            release(fresh);
+            if (fresh->state == receiving) {
+                offer(fresh);
+            }
         }
     } else if (text_same(operation, TEXT("GRANT"))) {
         // GRANT: lets the running module named in field 1 reach the device memory in
@@ -673,14 +726,16 @@ static void call(struct copy *caller) {
     if (text_same(name, TEXT("CORE"))) {
         core_operation(caller, (struct span){caller->space, trap_argument(&caller->context, 3),
                                              trap_argument(&caller->context, 4)});
-    } else if (target != nullptr) {
+    } else if (target != nullptr && (!target->held || caller == manager)) {
         line_up(caller, target);
         take(target);
-    } else if (caller == manager || name.length == 0) {
+    } else if (target == nullptr && (caller == manager || name.length == 0)) {
         answer_error(caller, TEXT("No module of that name is running."));
     } else {
+        // The module is not running, so the manager is asked to start it; or it is
+        // being replaced, and the call waits for the new version.
         caller->state = calling;
-        caller->asked = false;
+        caller->asked = target != nullptr;
         name_set(&caller->wanted, name);
         want();
     }
@@ -748,7 +803,7 @@ static void offer(struct copy *copy) {
         hand_over(copy, nullptr, &account, TEXT("CORE"), &request, 1);
         *(copy->signalled ? &copy->signalled : &copy->timed) = false;
     }
-    if (copy->state == receiving && copy->posts != 0) {
+    if (copy->state == receiving && copy->posts != 0 && !copy->held) {
         uint64_t page = copy->posts;
         const struct post *post = memory_at(page);
         struct span request = {0, (uint64_t)post->bytes, post->length};

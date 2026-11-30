@@ -47,3 +47,16 @@ restart storage
 > READ^CODE^TOY
 < OK^2
 < TOY^*name^TOY*CODE^new code
+
+# A new version that drops an operation another module says it uses is refused
+# before anything changes.
+restart manager
+> WRITE^CODE
+> BOY^%08%00%00%00name^BOY%17%00%00%00job^Plays with the toy.%0E%00%00%00operation^PLAY%10%00%00%00uses^TOY^GO^SPIN%10%00%00%00library^ABCD1234%08%00%00%00CODE^boy
+< OK
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%0F%00%00%00job^Plays less.%0C%00%00%00operation^GO%10%00%00%00library^ABCD1234%09%00%00%00CODE^less
+< ERROR^BOY uses TOY SPIN, which the new version does not have.
+> WRITE^CODE
+> TOY^%08%00%00%00name^TOY%14%00%00%00job^Plays and spins.%0C%00%00%00operation^GO%0E%00%00%00operation^SPIN%10%00%00%00library^ABCD1234%0A%00%00%00CODE^spins
+< OK
