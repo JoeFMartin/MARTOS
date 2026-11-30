@@ -8,7 +8,7 @@ this repository follows it.
 ## Build, run, test
 
     py build.py     builds everything into build/martinos.img, a disk image
-    py run.py       starts that image in QEMU
+    py run.py       starts that image in QEMU, full screen
     py test.py      tests each module alone, then the whole system in QEMU
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
@@ -329,8 +329,16 @@ So moving, raising or uncovering a window asks nothing of its program, and a key
 at the terminal sends one line of pixels to the screen, not all of it. A colour of eight
 digits is partly see-through, its last two saying how solid it is (FFFFFF80 is white,
 half solid), and so is a picture a program sends, pixel by pixel; one routine does all
-the mixing. A window's picture takes as much memory as the screen's, and one account's
-windows may take as much as the display's parameter PICTURES says, in megabytes.
+the mixing. A window's picture takes memory by the window's size (in pieces that hold
+a power of two of pixels, kept for the next window when one closes, since the core does
+not take memory back), and one account's windows may take as much as the display's
+parameter PICTURES says, in megabytes.
+
+The system starts at the resolution the screen itself prefers: the firmware and the boot
+loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's
+size and shows it full screen (Ctrl+Alt+F leaves and enters full screen, Ctrl+Alt+G
+gives the mouse back); `py run.py window` starts it in a window of 1280 by 800, which
+is also what the tests use. Choosing another resolution by a parameter is not built.
 `tests/display/pictures.txt` holds the display to the screen it must show, pixel for
 pixel, at each line "screen" (a number made from every pixel; a wrong one is answered
 with the right one).

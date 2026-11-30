@@ -1,4 +1,8 @@
-"""Starts the built disk image in QEMU:  py run.py [extra QEMU options]
+"""Starts the built disk image in QEMU:  py run.py [window] [extra QEMU options]
+
+The system fills this computer's main screen, at the screen's own resolution: QEMU's
+keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back.
+"py run.py window" starts it in a window of 1280 by 800 instead.
 
 The folder share, beside this file, is in the machine as a USB stick, for bringing
 modules in (spec section 11): what is in it when QEMU starts is what the stick holds,
@@ -14,7 +18,15 @@ from build import BUILD, IMAGE, ROOT, tool
 SERIAL_LOG = BUILD / "serial.log"
 
 
-def command(*extra, image=IMAGE, stick=None):
+def screen_size():
+    """Returns the width and height of this computer's main screen, in its own pixels."""
+    import ctypes
+
+    ctypes.windll.user32.SetProcessDPIAware()
+    return ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
+
+
+def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
     """Returns the QEMU command line that starts a disk image, with a USB stick. The
     stick is a folder, of which QEMU makes a FAT volume to be read only, or the image of
     a stick, which can be written; if none is given, the image share.img beside this
@@ -31,11 +43,15 @@ def command(*extra, image=IMAGE, stick=None):
     return [
         qemu,
         *("-machine", "q35"),
-        *("-m", "256M"),
+        *("-m", "512M"),
         *("-smp", "2"),
         *("-drive", f"if=pflash,format=raw,readonly=on,file={firmware}"),
         *("-drive", f"if=none,id=disk,format=raw,file={image}"),
         *("-device", "nvme,drive=disk,serial=martinos"),
+        # The machine's screen says which resolution it prefers, and the firmware and the
+        # boot loader start the system at that.
+        *("-vga", "none"),
+        *("-device", f"VGA,xres={screen[0]},yres={screen[1]},vgamem_mb=64"),
         *("-device", "qemu-xhci"),
         *("-device", "usb-kbd"),
         *("-device", "usb-mouse"),
@@ -50,4 +66,6 @@ def command(*extra, image=IMAGE, stick=None):
 
 
 if __name__ == "__main__":
-    sys.exit(subprocess.run(command(*sys.argv[1:])).returncode)
+    if sys.argv[1:2] == ["window"]:
+        sys.exit(subprocess.run(command(*sys.argv[2:])).returncode)
+    sys.exit(subprocess.run(command("-full-screen", *sys.argv[1:], screen=screen_size())).returncode)

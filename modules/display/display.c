@@ -61,6 +61,7 @@ struct window {
     int64_t x, y, wide, high; // where its contents are on the screen
     uint64_t raised;          // the window raised last is in front
     uint32_t *pixels;         // its picture: what its last frame draws, a row after a row
+    uint64_t room;            // how many pixels the memory at pixels can hold
     bool redo; // the picture is of another size, or other colours: all of it is to be drawn
     uint64_t frame_length;
     uint8_t frame[frame_room]; // its last frame: a set of drawing instructions
@@ -435,6 +436,97 @@ static void mend(void) {
     pointer_show(false);
 }
 
+// Asks the core for memory for so many pixels. Returns null if there is none to be had.
+static uint32_t *pixels_new(uint64_t count) {
+    uint8_t bytes[96];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    build_record(&ask, TEXT("MEMORY"));
+    build_number(&ask, field_mark, count * sizeof(uint32_t));
+    struct text answer = module_call(TEXT("CORE"), built(&ask));
+    if (reply_failed(&answer, &why)) {
+        return nullptr;
+    }
+    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
+    return (uint32_t *)at;
+}
+
+// Memory for the windows' pictures (spec section 12, "Window pictures"). The core
+// gives memory and does not take it back, so a picture's memory is kept when its
+// window closes or changes its size, for the next picture it suits. A piece holds a
+// number of pixels that is a power of two, so that there are few sizes of piece and a
+// window being resized seldom needs another.
+constexpr uint64_t most_pieces = 64;
+static struct {
+    uint32_t *pixels;
+    uint64_t room;
+    bool taken;
+} pieces[most_pieces];
+
+static uint64_t room_for(int64_t wide, int64_t high) {
+    uint64_t room = 4096;
+    while (room < (uint64_t)(wide * high)) {
+        room *= 2;
+    }
+    return room;
+}
+
+static uint32_t *pixels_take(uint64_t room) {
+    uint64_t place = most_pieces;
+    for (uint64_t index = 0; index < most_pieces; index++) {
+        if (pieces[index].pixels != nullptr && !pieces[index].taken && pieces[index].room == room) {
+            pieces[index].taken = true;
+            return pieces[index].pixels;
+        }
+        place = pieces[index].pixels == nullptr && place == most_pieces ? index : place;
+    }
+    if (place == most_pieces) {
+        return nullptr;
+    }
+    pieces[place].pixels = pixels_new(room);
+    pieces[place].room = room;
+    pieces[place].taken = pieces[place].pixels != nullptr;
+    return pieces[place].pixels;
+}
+
+static void pixels_give(const uint32_t *pixels) {
+    for (uint64_t index = 0; pixels != nullptr && index < most_pieces; index++) {
+        pieces[index].taken = pieces[index].taken && pieces[index].pixels != pixels;
+    }
+}
+
+// Sees that a window has memory for a picture of the size the window is now. The
+// pictures of one account's windows may take so much memory and no more (the parameter
+// PICTURES, in megabytes); the terminal's window and the system account's are not
+// counted. Returns why the window could not be given what it needs, or nothing.
+static struct text suit(struct window *window) {
+    uint64_t room = room_for(window->wide, window->high);
+    uint64_t held = room;
+    struct text whose = {window->account, window->account_length};
+    if (window->pixels != nullptr && window->room == room) {
+        return (struct text){};
+    }
+    for (const struct window *other = windows; other < windows + most_windows; other++) {
+        if (other->number != 0 && other != window && other != terminal &&
+            text_same(whose, (struct text){other->account, other->account_length})) {
+            held += other->room;
+        }
+    }
+    if (window != terminal && !text_same(whose, TEXT("SYSTEM")) &&
+        held * sizeof(uint32_t) > parameter_pictures << 20) {
+        return TEXT("That account's windows may not take more memory: close one first.");
+    }
+    uint32_t *pixels = pixels_take(room);
+    if (pixels == nullptr) {
+        return TEXT("There is no memory for the window's picture.");
+    }
+    pixels_give(window->pixels);
+    window->pixels = pixels;
+    window->room = room;
+    window->redo = true;
+    return (struct text){};
+}
+
 // Tells a window's owner what has happened to the window: the request named, with
 // the window's number, its width and height, and the width and height of a character.
 static void tell(const struct window *window, struct text what) {
@@ -453,6 +545,9 @@ static void tell(const struct window *window, struct text what) {
 static void shut(struct window *window) {
     tell(window, TEXT("CLOSED"));
     spoil_window(window);
+    pixels_give(window->pixels);
+    window->pixels = nullptr;
+    window->room = 0;
     for (uint64_t index = 0; index < most_pictures; index++) {
         pictures[index].window =
             pictures[index].window == window->number ? 0 : pictures[index].window;
@@ -474,23 +569,6 @@ static struct window *window_of(const struct request *request, bool owned) {
     return nullptr;
 }
 
-// Asks the core for memory for a picture as big as the screen: what the screen's own
-// picture takes, and each window's, since a window can be as big. Returns null if there
-// is none to be had.
-static uint32_t *screenful(void) {
-    uint8_t bytes[96];
-    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
-    struct text why = {};
-    build_record(&ask, TEXT("MEMORY"));
-    build_number(&ask, field_mark, (uint64_t)(width * height) * sizeof *picture);
-    struct text answer = module_call(TEXT("CORE"), built(&ask));
-    if (reply_failed(&answer, &why)) {
-        return nullptr;
-    }
-    uint64_t at = text_number(record_part(set_find(answer, TEXT("AT")), 1, 0, 0));
-    return (uint32_t *)at;
-}
-
 // DRIVE: takes charge of the display. The record sent along is the device's; its field
 // 5 holds width, height, row bytes and pixel bytes.
 void do_drive(const struct request *request, struct builder *reply) {
@@ -504,8 +582,8 @@ void do_drive(const struct request *request, struct builder *reply) {
         reply_error(reply, TEXT("The display must have pixels of four bytes."));
         return;
     }
-    picture = screenful();
-    fresh = screenful();
+    picture = pixels_new((uint64_t)(width * height));
+    fresh = pixels_new((uint64_t)(width * height));
     if (picture == nullptr || fresh == nullptr) {
         picture = nullptr;
         reply_error(reply, TEXT("There is no memory for the screen's picture."));
@@ -540,6 +618,30 @@ static void load_font(void) {
 
 static void confine(struct window *window);
 
+// Where a window is and how big.
+struct place {
+    int64_t x, y, wide, high;
+};
+
+// A window may be of another size than it was: then its picture is too, and its frame
+// is drawn again. A window that cannot have the memory for that stays as it was.
+// Returns whether the size changed.
+static bool resized(struct window *window, const struct place *was) {
+    if (window->wide == was->wide && window->high == was->high) {
+        return false;
+    }
+    if (suit(window).length > 0) {
+        window->x = was->x;
+        window->y = was->y;
+        window->wide = was->wide;
+        window->high = was->high;
+        return false;
+    }
+    window->redo = true;
+    redraw(window);
+    return true;
+}
+
 // OPEN: opens a window for the calling module. Field 1 is its title, fields 2 and 3
 // the width and height it would like. The terminal's window is the whole screen, and
 // its field 4 is how many lines of text at the bottom must always stay in view. The reply's
@@ -557,30 +659,10 @@ void do_open(const struct request *request, struct builder *reply) {
     load_font();
     struct text title = record_part(request->record, 1, 0, 0);
     uint64_t open_already = 0;
-    uint64_t its_own = 1; // how many windows the account will have, the terminal's aside
     for (const struct window *other = windows; other < windows + most_windows; other++) {
         open_already += other->number != 0 && other != terminal ? 1 : 0;
-        its_own += other->number != 0 && other != terminal &&
-                           text_same(request->account,
-                                     (struct text){other->account, other->account_length})
-                       ? 1
-                       : 0;
     }
-    // A window's picture takes as much memory as the screen's. The pictures of one
-    // account's windows may take so much and no more (the parameter PICTURES, in
-    // megabytes); the system account's are not counted.
     bool terminals = text_same(request->module, TEXT("TERMINAL")) && terminal == nullptr;
-    if (!terminals && !text_same(request->account, TEXT("SYSTEM")) &&
-        its_own * (uint64_t)(width * height) * sizeof *picture > parameter_pictures << 20) {
-        reply_error(reply,
-                    TEXT("That account's windows may not take more memory: close one first."));
-        return;
-    }
-    window->pixels = window->pixels != nullptr ? window->pixels : screenful();
-    if (window->pixels == nullptr) {
-        reply_error(reply, TEXT("There is no memory for the window's picture."));
-        return;
-    }
     window->number = ++numbers;
     window->owner_length =
         request->module.length < sizeof window->owner ? request->module.length : 0;
@@ -612,9 +694,16 @@ void do_open(const struct request *request, struct builder *reply) {
             window->y = (height - kept_clear - window->high + strip) / 2;
         }
     }
+    confine(window);
+    struct text why = suit(window);
+    if (why.length > 0) {
+        terminal = terminal == window ? nullptr : terminal;
+        window->number = 0;
+        reply_error(reply, why);
+        return;
+    }
     spoil_window(focus);
     focus = window; // a new program gets the keyboard at once
-    confine(window);
     redraw(window);
     spoil_window(window);
     build_record(reply, TEXT("OK"));
@@ -861,8 +950,7 @@ void do_take(const struct request *request, struct builder *reply) {
     // resized, and sends its pictures again.
     for (struct window *told = windows; told < windows + most_windows; told++) {
         if (told->number != 0) {
-            told->pixels = screenful();
-            told->redo = true;
+            suit(told);
             redraw(told);
             tell(told, TEXT("RESIZED"));
         }
@@ -959,8 +1047,7 @@ void do_pointer(const struct request *request, struct builder *reply) {
     } else if (held && taken != nullptr) {
         int64_t right = taken->x + taken->wide;
         int64_t bottom = taken->y + taken->high;
-        int64_t wide = taken->wide;
-        int64_t high = taken->high;
+        struct place was = {.x = taken->x, .y = taken->y, .wide = taken->wide, .high = taken->high};
         spoil_window(taken);
         if (taken_edges == 0) {
             taken->x = pointer_x - taken_x;
@@ -981,10 +1068,7 @@ void do_pointer(const struct request *request, struct builder *reply) {
             taken->high = pointer_y - taken->y;
         }
         confine(taken);
-        if (wide != taken->wide || high != taken->high) {
-            taken->redo = true; // its picture is of another size: its frame is drawn again
-            redraw(taken);
-        }
+        resized(taken, &was);
         spoil_window(taken);
     } else if (!held && pointer_held) {
         if (taken != nullptr && taken_edges != 0) {
@@ -1076,8 +1160,8 @@ void do_write(const struct request *request, struct builder *reply) {
             return;
         }
         int64_t *const place[] = {&window->x, &window->y, &window->wide, &window->high};
-        int64_t wide = window->wide;
-        int64_t high = window->high;
+        struct place was = {
+            .x = window->x, .y = window->y, .wide = window->wide, .high = window->high};
         spoil_window(window);
         for (uint64_t index = 0; index < sizeof place / sizeof *place; index++) {
             if (record_part(record, 4 + index, 0, 0).length > 0) {
@@ -1093,9 +1177,7 @@ void do_write(const struct request *request, struct builder *reply) {
             spoil_window(focus);
             focus = window;
         }
-        if (wide != window->wide || high != window->high) {
-            window->redo = true;
-            redraw(window);
+        if (resized(window, &was)) {
             tell(window, TEXT("RESIZED"));
         }
         spoil_window(window);
