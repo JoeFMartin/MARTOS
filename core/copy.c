@@ -1353,18 +1353,22 @@ static void timers(void) {
     }
 }
 
-void copy_enter(void) {
+bool copy_enter(void) {
     while (atomic_flag_test_and_set(&lock)) {
     }
     me = arch_processor();
     current = theirs[me].current;
     turn_left = theirs[me].turn_left;
-    if (current != nullptr && current->doomed) {
+    bool doomed = current != nullptr && current->doomed;
+    if (doomed) {
         // Another processor wanted this copy stopped while it ran here.
         current->doomed = false;
         stop(current);
     }
+    return !doomed;
 }
+
+void copy_gone(struct context *live) { run(live); }
 
 void copy_leave(void) {
     for (struct copy *copy = copies; copy < copies + most_copies; copy++) {

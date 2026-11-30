@@ -121,8 +121,13 @@ void interrupt_arrived(struct context *context) {
         }
         arch_halt();
     }
-    copy_enter();
-    if (context->vector == trap_vector) {
+    // If the copy that was running here was stopped on the way in, its trap or its
+    // fault is nobody's any more; a clock tick or a device's signal still counts.
+    bool gone = !copy_enter();
+    bool its_own = context->vector == trap_vector || context->vector < first_device_vector;
+    if (gone && its_own) {
+        // Nothing is carried out for it.
+    } else if (context->vector == trap_vector) {
         copy_trap(context);
     } else if (from_module && context->vector == page_fault &&
                copy_absent(context, cpu_fault_address())) {
@@ -139,6 +144,9 @@ void interrupt_arrived(struct context *context) {
     } else if (context->vector != spurious_vector) {
         interrupt_acknowledge();
         copy_signal(context, context->vector - first_signal_vector);
+    }
+    if (gone) {
+        copy_gone(context);
     }
     copy_leave();
 }
