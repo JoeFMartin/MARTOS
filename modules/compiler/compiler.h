@@ -21,8 +21,11 @@ void *lend(uint64_t bytes);
 uint64_t lent(void);
 void hand_back(uint64_t mark);
 
-// Reads the source records a module is made from: its own and the runtime library's.
-void source_load(struct text module);
+// Reads the source records a module is made from. Its own are those of its folder in
+// the file SOURCE of the account that asks, if that account has such a file with
+// source for it, and else in the system's; the runtime library's are the system's
+// (spec section 11, "Who may install").
+void source_load(struct text module, struct text account);
 // Each record of a folder whose name ends as given, in turn; index starts at 0.
 bool source_next(uint64_t *index, struct text folder, struct text ending, struct text *name);
 // The lines of one record of a folder; false if there is no such record.

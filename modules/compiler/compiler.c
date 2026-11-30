@@ -48,7 +48,7 @@ void do_compile(const struct request *request, struct builder *reply) {
                                                                           : typed.bytes[at];
     }
     memcpy(name_bytes + module.length, ".DECL", 5);
-    source_load(module);
+    source_load(module, request->account);
     // Which runtime library the module is built with: the first digits of a number
     // that is different for any other source of it (spec section 9).
     for (uint64_t digit = 0; digit < sizeof library_bytes; digit++) {

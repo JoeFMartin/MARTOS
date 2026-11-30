@@ -261,7 +261,11 @@ file as its bytes. A folder's name with / after it stands for all its files, so
     COPY OUTSIDE CALC/ TO SOURCE
     COMPILE CALC
 
-brings a module in, builds it and installs it with its verbs. The stick must be there
+brings a module in, builds it and installs it with its verbs, for every account. Any
+other account brings one in for itself: CREATE SOURCE gives it a file SOURCE of its own,
+which the word then means there, and COMPILE builds a module from the account's SOURCE
+if it has the module's source, with the runtime library from the system's, and installs
+it for that account alone. The stick must be there
 when the system starts, is only read, and must hold a FAT volume (FAT16 or FAT32, with
 long names; not exFAT); a file of more than 4 megabytes is not served. Only QEMU's
 stick has been tried, never a real one.
@@ -381,7 +385,7 @@ going while the system runs; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
 a long chain's output as it comes; removing a module; writing to a stick, plugging one
-in while the system runs, and an account's own SOURCE file (the rest of spec section 11). One fault is known and not yet
+in while the system runs (the rest of spec section 11). One fault is known and not yet
 found: once in many runs of the whole-system test the core has faulted while modules
 were being replaced (it now says how it got there).
 

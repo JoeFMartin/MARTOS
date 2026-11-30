@@ -93,3 +93,32 @@ restart compiler
 = SYSTEM
 > COMPILE^^HELLO
 < ERROR^The declaration does not say the module's name.
+
+# An account keeps the source of its own modules in a file SOURCE of its own. The
+# compiler builds from that, with the runtime library from the system's, and installs
+# the module for the account, its verb in the account's vocabulary.
+restart storage
+= HOME
+> CREATE^SOURCE^STRUCTURED
+< OK
+> WRITE^SOURCE
+> PUP/PUP.DECL^name: PUP^job: Wags.^lifetime: per-run^operation: WAG^verb: WAG WAG
+> PUP/PUP.C^#include "declared.h"^^void do_wag(const struct request *request, struct builder *reply) %7B^    (void)request;^    build_record(reply, TEXT("OK"));^    build_field(reply, TEXT("Wag."));^    module_end();^%7D
+< OK
+
+restart compiler
+= HOME
+> COMPILE^^PUP
+< OK^PUP compiled: * bytes.
+
+restart storage
+= HOME
+> READ^MODULES^PUP
+< OK^1
+< PUP^Wags.^*
+> READ^VOCABULARY^WAG
+< OK^1
+< WAG^VERB^PUP^WAG
+= SYSTEM
+> READ^MODULES^PUP
+< OK^

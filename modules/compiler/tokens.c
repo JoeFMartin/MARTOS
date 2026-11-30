@@ -69,7 +69,9 @@ static bool ends(struct text name, struct text ending) {
                      ending);
 }
 
-void source_load(struct text module) {
+// Reads one file SOURCE: the account's own, or the system's and with it the runtime
+// library. The module's records are taken if they are wanted.
+static void source_scan(struct text module, bool own, bool wanted) {
     uint8_t ask_bytes[96];
     uint64_t next = 0;
     do {
@@ -79,7 +81,7 @@ void source_load(struct text module) {
         struct text record = {};
         build_record(&ask, TEXT("SCAN"));
         build_field(&ask, TEXT("SOURCE"));
-        build_part(&ask, value_mark, TEXT("SYSTEM"));
+        build_part(&ask, own ? 0 : value_mark, own ? (struct text){} : TEXT("SYSTEM"));
         build_field(&ask, (struct text){});
         if (next != 0) {
             build_number(&ask, 0, next);
@@ -89,14 +91,17 @@ void source_load(struct text module) {
         struct text all = answer;
         set_next(&all, &status);
         if (reply_failed(&answer, &why)) {
-            fail(why, (struct text){});
+            if (!own) {
+                fail(why, (struct text){}); // an account need not have a file SOURCE
+            }
             return;
         }
         next = text_number(record_part(status, 2, 0, 0));
         while (set_next(&answer, &record)) {
             struct text name = record_part(record, 0, 0, 0);
             struct text lines = record_raw(record);
-            if ((in_folder(name, module) || in_folder(name, TEXT("RUNTIME"))) &&
+            if (((wanted && in_folder(name, module)) ||
+                 (!own && in_folder(name, TEXT("RUNTIME")))) &&
                 source_count < most_sources) {
                 uint8_t *copy = keep(record.length);
                 memcpy(copy, record.bytes, record.length);
@@ -106,6 +111,13 @@ void source_load(struct text module) {
             }
         }
     } while (next != 0);
+}
+
+void source_load(struct text module, struct text account) {
+    if (!text_same(account, TEXT("SYSTEM"))) {
+        source_scan(module, true, true);
+    }
+    source_scan(module, false, source_count == 0);
 }
 
 void source_add(struct text folder, struct text file, struct text lines) {
