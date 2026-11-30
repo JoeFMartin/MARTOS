@@ -50,7 +50,7 @@ static void build_hex(struct builder *builder, uint64_t value, int digits) {
 // Learns what the device in a slot is and writes a record for each interface: its
 // kind is USB. and its class, subclass and protocol; what else its driver needs is
 // the slot, the interface, and the address, packet size and interval of the endpoint
-// its data comes in at.
+// its data comes in at at intervals, or of each endpoint that carries data in bulk.
 static bool describe(uint64_t slot, struct builder *reply) {
     static uint8_t described[4096];
     enum { get_descriptor = 6, set_configuration = 9, whole = 0x0200, interface = 4, endpoint = 5 };
@@ -83,12 +83,12 @@ static bool describe(uint64_t slot, struct builder *reply) {
             build_number(reply, 0, slot);
             build_number(reply, value_mark, piece[2]);
             open = true;
-        } else if (piece[1] == endpoint && at + 7 <= all.length && open && (piece[2] & 0x80) != 0 &&
-                   (piece[3] & 3) == 3) {
+        } else if (piece[1] == endpoint && at + 7 <= all.length && open &&
+                   ((piece[3] & 3) == 2 || ((piece[2] & 0x80) != 0 && (piece[3] & 3) == 3))) {
             build_number(reply, value_mark, piece[2]);
             build_number(reply, value_mark, piece[4] | (uint64_t)piece[5] << 8);
             build_number(reply, value_mark, piece[6]);
-            open = false;
+            open = (piece[3] & 3) == 2; // only the first of those that send at intervals
         }
     }
     return true;
@@ -127,9 +127,9 @@ void do_drive(const struct request *request, struct builder *reply) {
     }
 }
 
-// CONTROL: passes a control transfer on to the controller's driver, for a module that
-// drives a USB device. The fields and the reply are that driver's.
-void do_control(const struct request *request, struct builder *reply) {
+// CONTROL, ENDPOINT and TRANSFER: pass a request on to the controller's driver, for a
+// module that drives a USB device. The fields and the reply are that driver's.
+static void pass(const struct request *request, struct builder *reply) {
     // The request as it arrived, a set of records, goes on unchanged: it starts four
     // bytes before its first record, at that record's length.
     struct text whole = {request->record.bytes - 4,
@@ -146,6 +146,12 @@ void do_control(const struct request *request, struct builder *reply) {
         build_record(reply, record);
     }
 }
+
+void do_control(const struct request *request, struct builder *reply) { pass(request, reply); }
+
+void do_endpoint(const struct request *request, struct builder *reply) { pass(request, reply); }
+
+void do_transfer(const struct request *request, struct builder *reply) { pass(request, reply); }
 
 // LISTEN: has the data that arrives from a device posted to the calling module, as
 // requests INPUT. Field 1 is the slot, field 2 the endpoint's address, field 3 the

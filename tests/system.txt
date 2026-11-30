@@ -5,6 +5,10 @@ type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
 type select devices with driver = NVME to found
 type enter system
+type copy outside hi/ to source
+wait 2
+type compile hi
+wait 8
 type copy code terminal to code
 type copy code storage to code
 type copy code display to code
@@ -27,6 +31,12 @@ type y
 < OK^1
 < PCI.0.3.0^PCI.010802^NVME^*^^1B36.0010
 = SYSTEM
+> READ^SOURCE^HI/HI.DECL
+< OK^1
+< HI/HI.DECL^name: HI^*
+> READ^VOCABULARY^HI
+< OK^1
+< HI^VERB^HI^SAY
 > READ^PARAMETERS^READER.CONFIRMOVER]STORAGE.WRITEWAIT
 < OK^*
 < READER.CONFIRMOVER^8^1^NUMBER^0^1000000^LIVE

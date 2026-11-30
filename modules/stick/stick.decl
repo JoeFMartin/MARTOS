@@ -1,0 +1,10 @@
+name: STICK
+job: Reads and writes the blocks of a USB storage device.
+startup: yes
+priority: interactive
+drives: USB.080650
+uses: USB ENDPOINT TRANSFER
+operation: DRIVE
+operation: SIZE
+operation: READ
+operation: WRITE

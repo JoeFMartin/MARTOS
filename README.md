@@ -248,6 +248,24 @@ are such lines too, in the declarations of QUERY, READER, TERMINAL and the progr
 compiled from that account (COMPILE SKETCH in HOME). The core is not compiled inside
 the system yet.
 
+Modules are shared as their source (spec section 11). A USB stick holding a module's
+folder, as it is in `modules/`, is all another system needs: in QEMU the folder `share`
+beside `run.py` is that stick, holding whatever is in the folder when QEMU starts. The
+USB storage driver (`modules/stick`) reads the stick's blocks, and the FAT reader
+(`modules/fat`) serves the files on it as two files of records. OUTSIDE has every text
+file, named by its path with a line in each field, as SOURCE has; OUTSIDE.RAW has every
+file as its bytes. A folder's name with / after it stands for all its files, so
+
+    LIST OUTSIDE
+    ENTER SYSTEM
+    COPY OUTSIDE CALC/ TO SOURCE
+    COMPILE CALC
+
+brings a module in, builds it and installs it with its verbs. The stick must be there
+when the system starts, is only read, and must hold a FAT volume (FAT16 or FAT32, with
+long names; not exFAT); a file of more than 4 megabytes is not served. Only QEMU's
+stick has been tried, never a real one.
+
 `py test.py` holds the compiler to the modules' own tests: it has it build every module
 and runs each module's tests again on the result, and it has the compiler as built by
 itself build itself again, which must give the same image byte for byte. `py test.py
@@ -362,7 +380,8 @@ Not there yet: sending a request without waiting for the reply; devices coming a
 going while the system runs; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; removing a module. One fault is known and not yet
+a long chain's output as it comes; removing a module; writing to a stick, plugging one
+in while the system runs, and an account's own SOURCE file (the rest of spec section 11). One fault is known and not yet
 found: once in many runs of the whole-system test the core has faulted while modules
 were being replaced (it now says how it got there).
 

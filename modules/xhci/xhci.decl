@@ -9,5 +9,6 @@ operation: PORTS
 operation: ATTACH
 operation: CONTROL
 operation: ENDPOINT
+operation: TRANSFER
 operation: LISTEN
 operation: SIGNAL

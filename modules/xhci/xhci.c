@@ -131,8 +131,9 @@ static uint32_t event_next;
 static uint32_t event_cycle = 1;
 struct outcome {
     bool done;
-    uint32_t code; // 1 is success
+    uint32_t code; // 1 is success, and 13 that less data came than there was room for
     uint32_t slot;
+    uint32_t left; // how much of the data asked for did not come
 };
 static struct outcome command_outcome;
 static struct outcome transfer_outcome;
@@ -153,26 +154,28 @@ static void take_events(void) {
     while ((events[4 * event_next + 3] & 1) == event_cycle) {
         const uint32_t *event = events + 4 * event_next;
         uint32_t kind = event[3] >> 10 & 63;
-        struct outcome outcome = {.done = true, .code = event[2] >> 24, .slot = event[3] >> 24};
+        struct outcome outcome = {.done = true,
+                                  .code = event[2] >> 24,
+                                  .slot = event[3] >> 24,
+                                  .left = event[2] & 0xffffff};
         uint32_t endpoint = event[3] >> 16 & 31;
         if (kind == kind_command_event) {
             command_outcome = outcome;
-        } else if (kind == kind_transfer_event && endpoint == 1) {
-            transfer_outcome = outcome;
-        } else if (kind == kind_transfer_event && outcome.slot <= most_slots) {
+        } else if (kind == kind_transfer_event &&
+                   (endpoint == 1 || outcome.slot > most_slots ||
+                    slots[outcome.slot].endpoints[endpoint].listener_length == 0)) {
+            transfer_outcome = outcome; // a transfer this driver is waiting for
+        } else if (kind == kind_transfer_event) {
             struct listening *listening = &slots[outcome.slot].endpoints[endpoint];
             struct builder input = {.bytes = bytes, .capacity = sizeof bytes};
             build_record(&input, TEXT("INPUT"));
             build_number(&input, field_mark, outcome.slot);
             build_number(&input, field_mark, endpoint);
             build_record(&input, TEXT("DATA"));
-            build_field(&input,
-                        (struct text){listening->data, listening->length - (event[2] & 0xffffff)});
-            if (listening->listener_length > 0) {
-                module_post((struct text){listening->listener, listening->listener_length},
-                            built(&input));
-                listen_again(outcome.slot, endpoint);
-            }
+            build_field(&input, (struct text){listening->data, listening->length - outcome.left});
+            module_post((struct text){listening->listener, listening->listener_length},
+                        built(&input));
+            listen_again(outcome.slot, endpoint);
         }
         if (++event_next == ring_entries) {
             event_next = 0;
@@ -420,15 +423,19 @@ void do_control(const struct request *request, struct builder *reply) {
     build_field(reply, (struct text){slot->data, in ? length : 0});
 }
 
-// ENDPOINT: sets up an endpoint that sends data in at intervals. Field 1 is the slot,
-// field 2 the endpoint's address, field 3 the most one packet holds and field 4 the
-// interval, as a power of two of eighths of a millisecond.
+// ENDPOINT: sets up an endpoint. Field 1 is the slot, field 2 the endpoint's address
+// and field 3 the most one packet holds. It is one that sends data in at intervals,
+// field 4 the interval as a power of two of eighths of a millisecond; or, if field 5
+// is BULK, one that carries data in bulk when asked (TRANSFER), in or out as its
+// address says.
 void do_endpoint(const struct request *request, struct builder *reply) {
     uint64_t number = text_number(record_part(request->record, 1, 0, 0));
     uint32_t address = (uint32_t)text_number(record_part(request->record, 2, 0, 0));
     uint32_t packet = (uint32_t)text_number(record_part(request->record, 3, 0, 0));
     uint32_t interval = (uint32_t)text_number(record_part(request->record, 4, 0, 0));
     uint32_t endpoint = 2 * (address & 15) + (address >> 7);
+    bool bulk = text_same(record_part(request->record, 5, 0, 0), TEXT("BULK"));
+    uint32_t kind = !bulk ? 7 : address >> 7 != 0 ? 6 : 2;
     struct slot *slot = &slots[number <= most_slots ? number : 0];
     if (number == 0 || number > most_slots || slot->input == nullptr || endpoint < 2) {
         reply_error(reply, TEXT("There is no such USB device or endpoint."));
@@ -444,16 +451,56 @@ void do_endpoint(const struct request *request, struct builder *reply) {
         return;
     }
     context(slot, 0)[1] = 1 | 1u << endpoint;
-    context(slot, 1)[0] = (context(slot, 1)[0] & 0x07ffffff) | endpoint << 27;
+    if (context(slot, 1)[0] >> 27 < endpoint) {
+        context(slot, 1)[0] = (context(slot, 1)[0] & 0x07ffffff) | endpoint << 27;
+    }
     uint32_t *described = context(slot, endpoint + 1);
-    described[0] = interval << 16;
-    described[1] = 3 << 1 | 7 << 3 | packet << 16; // data in, at intervals
+    described[0] = bulk ? 0 : interval << 16;
+    described[1] = 3 << 1 | kind << 3 | packet << 16; // three tries, and which kind it is
     described[2] = (uint32_t)listening->ring.physical | 1;
     described[3] = (uint32_t)(listening->ring.physical >> 32);
     described[4] = packet << 16 | packet;
     if (!send_command(slot->input_physical, kind_configure << 10 | (uint32_t)number << 24)) {
         reply_error(reply, TEXT("The USB controller refused the endpoint."));
     }
+}
+
+// TRANSFER: carries data in bulk to or from the endpoint whose address is field 2, of
+// the device in the slot of field 1: a page at most. Data going out comes in a raw
+// record with the request. Field 3 is how much to bring in; what came is the raw
+// record DATA of the reply.
+void do_transfer(const struct request *request, struct builder *reply) {
+    uint64_t number = text_number(record_part(request->record, 1, 0, 0));
+    uint32_t address = (uint32_t)text_number(record_part(request->record, 2, 0, 0));
+    uint64_t length = text_number(record_part(request->record, 3, 0, 0));
+    uint32_t endpoint = 2 * (address & 15) + (address >> 7);
+    bool in = address >> 7 != 0;
+    struct text records = request->records;
+    struct text out = {};
+    struct slot *slot = &slots[number <= most_slots ? number : 0];
+    struct listening *bulk = &slot->endpoints[endpoint];
+    if (!in && set_next(&records, &out)) {
+        out = record_raw(out);
+        length = out.length;
+    }
+    if (number == 0 || number > most_slots || bulk->data == nullptr || bulk->listener_length > 0 ||
+        length > page) {
+        reply_error(reply, TEXT("There is no such USB endpoint, or that is too much data."));
+        return;
+    }
+    memcpy(bulk->data, out.bytes, in ? 0 : length);
+    transfer_outcome.done = false;
+    ring_put(&bulk->ring, bulk->data_physical, (uint32_t)length,
+             kind_normal << 10 | report | (in ? 1 << 2 : 0));
+    write32(doorbells + 4 * number, endpoint);
+    wait_for(&transfer_outcome);
+    if (transfer_outcome.code != 1 && transfer_outcome.code != 13) {
+        reply_error(reply, TEXT("The USB device did not carry the data."));
+        return;
+    }
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("DATA"));
+    build_field(reply, (struct text){bulk->data, in ? length - transfer_outcome.left : 0});
 }
 
 // LISTEN: from now on, posts the data that arrives at an endpoint to the module named

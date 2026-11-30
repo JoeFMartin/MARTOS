@@ -3,7 +3,9 @@ job: Finds the devices on a USB bus and says what each one is.
 startup: yes
 priority: interactive
 drives: USBBUS
-uses: XHCI PORTS ATTACH CONTROL ENDPOINT LISTEN
+uses: XHCI PORTS ATTACH CONTROL ENDPOINT LISTEN TRANSFER
 operation: DRIVE
 operation: CONTROL
+operation: ENDPOINT
+operation: TRANSFER
 operation: LISTEN
