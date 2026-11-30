@@ -304,7 +304,7 @@ static struct text rules_of(const struct request *request) {
         do {
             versions.length = 0;
             build_record(&versions, (struct text){});
-            if (file_scan(text_number(record_part(record, 1, 0, 0)), &slot, &rules, &versions) !=
+            if (file_scan(text_number(record_part(record, 1, 0, 0)), &slot, &rules, &versions, 0) !=
                 fine) {
                 break;
             }
@@ -492,8 +492,9 @@ void do_read(const struct request *request, struct builder *reply) {
 }
 
 // SCAN: replies with the records of a file, a part at a time. Field 2 says where to
-// carry on from, and is empty to begin. In the reply's first record, field 1 holds
-// the records' versions and field 2 where to carry on, which is empty at the end.
+// carry on from, and is empty to begin; field 3 may say how many records a part is to
+// hold, about. In the reply's first record, field 1 holds the records' versions and
+// field 2 where to carry on, which is empty at the end.
 void do_scan(const struct request *request, struct builder *reply) {
     uint64_t file = file_of(request, reply, false);
     uint64_t slot = text_number(record_part(request->record, 2, 0, 0));
@@ -501,7 +502,8 @@ void do_scan(const struct request *request, struct builder *reply) {
         return;
     }
     begin_reply();
-    if (file_scan(file, &slot, &records, &head) != fine) {
+    if (file_scan(file, &slot, &records, &head,
+                  text_number(record_part(request->record, 3, 0, 0))) != fine) {
         reply_error(reply, TEXT("The disk could not be read, or a record is too big."));
         return;
     }

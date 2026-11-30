@@ -171,7 +171,7 @@ static enum outcome build(struct text listing, struct text shared, uint64_t file
         struct builder versions = {.bytes = entry_bytes[1], .capacity = entry_room};
         struct text record = {};
         build_record(&versions, (struct text){});
-        if (file_scan(file, &slot, &records, &versions) != fine) {
+        if (file_scan(file, &slot, &records, &versions, 0) != fine) {
             return failed;
         }
         for (struct text rest = built(&records); set_next(&rest, &record);) {
@@ -224,7 +224,7 @@ enum outcome index_settle(struct text account, struct text name, bool keep) {
         struct builder versions = {.bytes = entry_bytes[1], .capacity = entry_room};
         struct text record = {};
         build_record(&versions, (struct text){});
-        if (file_scan(names, &slot, &records, &versions) != fine) {
+        if (file_scan(names, &slot, &records, &versions, 0) != fine) {
             return failed;
         }
         for (struct text rest = built(&records); set_next(&rest, &record);) {

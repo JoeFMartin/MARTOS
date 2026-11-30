@@ -25,6 +25,7 @@ static uint8_t found_bytes[2][1 << 16]; // vocabulary records: the account's, th
 static uint8_t ask_bytes[8 << 20];      // a request being written
 static uint8_t passed_bytes[8 << 20];   // records one sentence passes to the next
 static uint8_t reply_bytes[8 << 20];
+static uint8_t shown_bytes[8 << 20]; // the lines the last sentence of a line has to show
 static struct builder ask = {.bytes = ask_bytes, .capacity = sizeof ask_bytes};
 
 static struct text kind_of(const struct word *word) { return record_part(word->meaning, 1, 0, 0); }
@@ -304,7 +305,7 @@ static struct text sender; // the module that sent the sentence being read
 // the reply has been written: an error or a question.
 static bool carry_out(uint64_t first, uint64_t end, struct text line, struct text *file,
                       struct text incoming, bool confirmed, bool last, struct builder *reply,
-                      struct text *status, struct text *answer) {
+                      struct text *status, struct text *answer, struct text stream) {
     const struct word *verb = &words[first];
     if (!is_kind(verb, TEXT("VERB"))) {
         reply_error(reply, TEXT("I do not know how to "));
@@ -451,6 +452,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             build_field(&ask, clause == clause_check && pass == 0 ? TEXT("CHECK")
                                                                   : gathered(&clauses[clause]));
         }
+        build_field(&ask, stream);
         for (struct text rest = incoming; set_next(&rest, status);) {
             build_record(&ask, *status);
         }
@@ -500,30 +502,98 @@ void do_sentence(const struct request *request, struct builder *reply) {
     if (word_count == 0) {
         return;
     }
-    for (uint64_t first = 0; first < word_count;) {
+    // The sentences the line holds, joined by THEN: where each begins and ends, and
+    // what its last reply asked to have carried to the next portion.
+    constexpr uint64_t most_stages = 8;
+    static uint8_t carries[most_stages][256];
+    static uint8_t where[32];
+    static uint8_t last_status[4096];
+    struct {
+        uint64_t first, end, carry_length;
+    } stages[most_stages];
+    uint64_t stage_count = 0;
+    bool ordered = false; // a later sentence puts its records in order, so needs them all at once
+    for (uint64_t first = 0; first < word_count && stage_count < most_stages; stage_count++) {
         uint64_t end = first;
         while (end < word_count && !text_same(role_of(&words[end]), TEXT("THEN"))) {
+            ordered =
+                ordered || (stage_count > 0 && text_same(role_of(&words[end]), TEXT("ORDER")));
             end++;
         }
-        bool last = end >= word_count;
-        if (end == first || !carry_out(first, end, line, &file, incoming, confirmed, last, reply,
-                                       &status, &answer)) {
-            if (end == first) {
-                reply_error(reply, TEXT("A sentence begins with a verb."));
-            }
+        if (end == first) {
+            reply_error(reply, TEXT("A sentence begins with a verb."));
             return;
         }
-        if (last) {
-            build_record(reply, status);
-            while (set_next(&answer, &status)) {
-                build_record(reply, status);
-            }
-        } else {
-            answer.length = answer.length < sizeof passed_bytes ? answer.length : 0;
-            memcpy(passed_bytes, answer.bytes, answer.length);
-            incoming = (struct text){passed_bytes, answer.length};
-        }
+        stages[stage_count] = (typeof(stages[0])){first, end, 0};
         first = end + 1;
+    }
+    // The records pass along a portion at a time (spec section 6, "Passing records
+    // between modules"): the first sentence gives a portion, each later one is given
+    // it in turn, and so on until the first has no more. Only the last one's replies
+    // are shown: its message as it stood at the end, and all its lines.
+    struct builder shown = {.bytes = shown_bytes, .capacity = sizeof shown_bytes};
+    uint64_t where_length = 0;
+    uint64_t status_length = 0;
+    for (bool begun = false, more = true; more; begun = true) {
+        more = false;
+        for (uint64_t stage = 0; stage < stage_count; stage++) {
+            uint8_t stream_bytes[400];
+            struct builder stream = {.bytes = stream_bytes, .capacity = sizeof stream_bytes};
+            build_record(&stream, (struct text){});
+            if (stage_count > 1) {
+                build_text(&stream, stage == 0 ? (begun ? TEXT("MORE") : TEXT("FIRST"))
+                                    : !begun   ? (more ? TEXT("FIRST") : TEXT("ONLY"))
+                                    : more     ? TEXT("MORE")
+                                               : TEXT("LAST"));
+                build_part(&stream, value_mark,
+                           (struct text){carries[stage], stages[stage].carry_length});
+                build_part(&stream, value_mark,
+                           stage == 0 ? (struct text){where, where_length} : (struct text){});
+                build_text(&stream, (struct text){&value_mark, 1});
+                if (stage == 0 && !ordered) {
+                    build_number(&stream, 0, parameter_portion);
+                }
+                // A later sentence works on the records it is given, even if a
+                // portion holds none.
+                build_part(&stream, value_mark, stage == 0 ? (struct text){} : TEXT("GIVEN"));
+            }
+            if (!carry_out(stages[stage].first, stages[stage].end, line, &file,
+                           stage == 0 ? (struct text){} : incoming, confirmed || begun,
+                           stage == stage_count - 1, reply, &status, &answer,
+                           (struct text){stream_bytes + 4, stream.length - 4})) {
+                return;
+            }
+            struct text carry = record_part(status, 3, 0, 0);
+            stages[stage].carry_length = carry.length <= sizeof carries[0] ? carry.length : 0;
+            memcpy(carries[stage], carry.bytes, stages[stage].carry_length);
+            if (stage == 0) {
+                struct text next = record_part(status, 4, 0, 0);
+                where_length = next.length <= sizeof where ? next.length : 0;
+                memcpy(where, next.bytes, where_length);
+                more = stage_count > 1 && where_length > 0;
+            }
+            if (stage < stage_count - 1) {
+                answer.length = answer.length < sizeof passed_bytes ? answer.length : 0;
+                memcpy(passed_bytes, answer.bytes, answer.length);
+                incoming = (struct text){passed_bytes, answer.length};
+            } else {
+                // Only the message is kept of the reply's first record.
+                struct text message = record_part(status, 1, 0, 0);
+                status_length = message.length <= sizeof last_status ? message.length : 0;
+                memcpy(last_status, message.bytes, status_length);
+                while (set_next(&answer, &status)) {
+                    build_record(&shown, status);
+                }
+            }
+        }
+    }
+    build_record(reply, TEXT("OK"));
+    build_field(reply, (struct text){last_status, status_length});
+    for (struct text rest = built(&shown); set_next(&rest, &status);) {
+        build_record(reply, status);
+    }
+    if (shown.full) {
+        reply_error(reply, TEXT("That is more than one reply can hold."));
     }
 }
 

@@ -210,8 +210,51 @@
 < ID  CUSTOMER  DATE
 
 > SENTENCE^EXPLAIN SHOW COPY THE ORDERS
-< OK
+< OK^
 < SHOW stands for: LIST
 < COPY is a verb of the module QUERY: Carries out the standard verbs on files of records. It takes: a file (needed); records; a selection; a target (needed);
 < THE is ignored.
 < ORDERS is a file.
+
+# Sentences joined by THEN pass their records a portion at a time. With small portions
+# a file of 300 records goes through in several, and the answers are the same.
+> SENTENCE^CREATE MANY
+< OK^1 file created
+> SENTENCE^SET DICT.MANY N FIELD TO 1
+< OK^1 record set
+> SENTENCE^SET DICT.MANY N TYPE TO NUMBER
+< OK^1 record set
+repeat 300
+> SENTENCE^SET MANY {#} N TO {#}
+< OK^1 record set
+> SETTINGS
+> PORTION^40
+< OK
+> SENTENCE^SELECT MANY THEN COUNT
+< OK^300 records
+> SENTENCE^SELECT MANY WITH N > 100 THEN SUM N
+< OK^40100
+> SENTENCE^SELECT MANY WITH N > 100 THEN SELECT WITH N <= 110 THEN COUNT
+< OK^10 records
+> SENTENCE^SELECT MANY WITH N > 297 THEN LIST BY N N
+< OK^
+< N
+< 298
+< 299
+< 300
+> SENTENCE^SELECT MANY WITH N = 1 OR N = 150 OR N = 300 THEN LIST N
+< OK^
+< N
+< *
+< *
+< *
+# A chain that writes makes one change, however many portions it took: one UNDO
+# takes all of it back.
+> SENTENCE^SELECT MANY WITH N > 100 THEN SET N TO 0
+< OK^200 records set
+> SENTENCE^SUM MANY N
+< OK^5050
+> SENTENCE^UNDO
+< OK^1 record set
+> SENTENCE^SUM MANY N
+< OK^45150

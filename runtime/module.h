@@ -28,6 +28,14 @@ enum clause {
     clause_text,      // quoted text the clauses could not take
     clause_check,     // CHECK when the sentence must be confirmed first: the operation
                       // is to say what it would do, in field 1 of its reply, and do nothing
+    clause_stream,    // for a sentence joined to others by THEN, whose records pass a
+                      // portion at a time (spec section 6): as values, which portion
+                      // this is (FIRST, MORE, LAST, or ONLY), what the operation's last
+                      // reply asked to have carried to this one, where a sentence that
+                      // reads a file is to carry on, the most records in a portion,
+                      // and GIVEN if its records are those sent along, even if none are.
+                      // The reply's first record has what to carry in field 3 and, if
+                      // there is more of the file to read, where to carry on in field 4.
 };
 
 // An operation writes its reply as a set (see record.h). One that writes nothing has

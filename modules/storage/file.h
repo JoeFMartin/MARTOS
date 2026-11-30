@@ -30,9 +30,11 @@ enum outcome file_put(uint64_t file, struct text record, uint64_t based_on);
 enum outcome file_remove(uint64_t file, struct text identifier, uint64_t based_on);
 
 // Adds the records of a file to a set, a slot at a time, starting at the slot given
-// and stopping when the set is full. Each record's version is added to versions as a
-// value. On return slot is where to carry on, or 0 when the file has been read through.
-enum outcome file_scan(uint64_t file, uint64_t *slot, struct builder *to, struct builder *versions);
+// and stopping when the set is full, or holds at least as many records as most says,
+// if that is not 0. Each record's version is added to versions as a value. On return
+// slot is where to carry on, or 0 when the file has been read through.
+enum outcome file_scan(uint64_t file, uint64_t *slot, struct builder *to, struct builder *versions,
+                       uint64_t most);
 
 // Adds a version to the list of versions a reply's first record ends with: the first
 // straight after the field mark, the rest as further values.

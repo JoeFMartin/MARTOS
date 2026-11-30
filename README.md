@@ -166,6 +166,18 @@ asks for a missing part; and has destroying more than one record confirmed. The 
 module carries out LIST, SELECT, COUNT, SUM, CREATE, SET, COPY and DELETE, and EXPLAIN
 says what a word means.
 
+Sentences joined by THEN pass their records as a stream, a portion at a time: the
+reader asks the first sentence for a portion (the storage engine reads the file in
+parts of about the reader's parameter PORTION records), gives it to each later
+sentence in turn, and carries on until the first has no more. Each operation says in
+its reply what it needs carried to its next portion (a count or total so far, the
+change its writes belong to, a list's column widths), so the modules keep no state
+between portions and one portion is in memory at a time. A chain that writes makes one
+change, which one UNDO takes back. A sentence that puts its records in order is given
+them all at once. Only the last sentence's reply is shown, and it is shown when the
+chain is done. Keys and pointer movements travel as posted records; a module that
+falls too far behind loses the newest, where the spec has the sender wait.
+
 Accounts work: ENTER, typed at the terminal, moves the terminal to another account.
 The reader hands that verb back to the terminal, the ACCOUNTS module checks the
 password if the account has one (kept only scrambled, typed as stars, never kept
@@ -260,6 +272,5 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet, in the order planned: modules owned by an account,
-records passed between modules as streams,
-moving memory to disk, device confinement, more than one processor.
+Not there yet, in the order planned: modules owned by an account, sending a request
+without waiting for the reply, moving memory to disk, device confinement, more than one processor.

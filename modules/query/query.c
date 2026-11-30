@@ -36,6 +36,30 @@ static void change_from(struct text status) {
     }
 }
 
+// A sentence joined to others by THEN gets and gives its records a portion at a time
+// (spec section 6, "Passing records between modules"; the stream clause of
+// module.h). What an operation here asks to have carried from one portion to the
+// next is, as subvalues: how many records it has dealt with so far, the change its
+// writes so far are part of, and whatever else it needs.
+static struct text stream; // the stream clause of the request in hand, or nothing
+static uint64_t carried;   // how many records were dealt with in the portions before
+static uint8_t more_bytes[24];
+static struct text more = {more_bytes, 0}; // where the file read is to be carried on from
+
+// Ends the first record of a reply, after its message: what to carry to the next
+// portion, with whatever else the operation adds as further subvalues, and where the
+// file is to be carried on from.
+static void reply_carry(struct builder *reply, uint64_t so_far, struct text also) {
+    if (stream.length == 0) {
+        return; // the request is no part of a stream
+    }
+    build_field(reply, (struct text){});
+    build_number(reply, field_mark, so_far);
+    build_part(reply, subvalue_mark, text_same(joined, TEXT("NEW")) ? (struct text){} : joined);
+    build_text(reply, also);
+    build_field(reply, more);
+}
+
 // The records an operation acts on, in order. They lie in work or in the request.
 constexpr uint64_t most_chosen = 100000;
 static struct text chosen[most_chosen];
@@ -309,14 +333,24 @@ static bool choose(const struct request *request, struct file file) {
     struct text wanted = record_part(request->record, clause_records, 0, 0);
     struct text selection = record_part(request->record, clause_selection, 0, 0);
     bool bad = false;
-    memcpy(change_bytes, "NEW", 3);
-    joined.length = 3;
+    // The change to add to is the one the portions before were part of, if any.
+    stream = record_part(request->record, clause_stream, 0, 0);
+    carried = text_number(record_part(stream, 0, 2, 1));
+    more.length = 0;
+    struct text earlier = record_part(stream, 0, 2, 2);
+    bool joining = earlier.length > 0 && earlier.length <= sizeof change_bytes;
+    memcpy(change_bytes, joining ? earlier.bytes : (const uint8_t *)"NEW",
+           joining ? earlier.length : 3);
+    joined.length = joining ? earlier.length : 3;
     names_load(file);
     work.length = 0;
     work.full = false;
-    bool found = records.length == 0 && wanted.length == 0 && from_index(file, selection, &wanted);
-    if (found && wanted.length == 0) {
-        // The index holds no record for what the selection asks.
+    bool given = text_same(record_part(stream, 0, 5, 0), TEXT("GIVEN"));
+    bool found =
+        !given && records.length == 0 && wanted.length == 0 && from_index(file, selection, &wanted);
+    if (given || (found && wanted.length == 0)) {
+        // The records are those passed in, though this portion has none; or the index
+        // holds no record for what the selection asks.
     } else if (records.length == 0 && wanted.length > 0) {
         ask_begin(TEXT("READ"), file);
         build_field(&ask, wanted);
@@ -326,10 +360,16 @@ static bool choose(const struct request *request, struct file file) {
         memcpy(work.bytes, records.bytes, records.length);
         records.bytes = work.bytes;
     } else if (records.length == 0) {
-        // The file comes a part at a time; the reply says where to carry on from.
-        for (struct text from = {}, part = {};;) {
+        // The file comes a part at a time; the reply says where to carry on from. For
+        // a stream, one part is one portion, unless the records are to be put in
+        // order, which takes them all.
+        struct text size = record_part(request->record, clause_order, 0, 0).length == 0
+                               ? record_part(stream, 0, 4, 0)
+                               : (struct text){};
+        for (struct text from = record_part(stream, 0, 3, 0), part = {};;) {
             ask_begin(TEXT("SCAN"), file);
             build_field(&ask, from);
+            build_field(&ask, size);
             if (!ask_send(file, &status, &part)) {
                 return false;
             }
@@ -337,12 +377,15 @@ static bool choose(const struct request *request, struct file file) {
                 build_record(&work, record);
             }
             from = record_part(status, 2, 0, 0);
-            if (from.length == 0) {
+            if (from.length == 0 || from.length > sizeof more_bytes) {
                 break;
             }
-            static uint8_t from_bytes[24];
-            memcpy(from_bytes, from.bytes, from.length < sizeof from_bytes ? from.length : 0);
-            from.bytes = from_bytes;
+            memcpy(more_bytes, from.bytes, from.length);
+            from.bytes = more_bytes;
+            if (text_number(size) != 0) {
+                more.length = from.length;
+                break;
+            }
         }
         records = built(&work);
     }
@@ -521,8 +564,22 @@ void do_list(const struct request *request, struct builder *reply) {
         meaning->width =
             meaning->heading.length > meaning->width ? meaning->heading.length : meaning->width;
     }
+    // In a stream, the headings come with the first portion only, and the columns keep
+    // the widths that portion gave them.
+    static uint8_t widths_bytes[128];
+    struct builder widths = {.bytes = widths_bytes, .capacity = sizeof widths_bytes};
+    struct text position = record_part(stream, 0, 1, 0);
+    bool later = text_same(position, TEXT("MORE")) || text_same(position, TEXT("LAST"));
+    build_record(&widths, (struct text){});
+    for (uint64_t column = 0; column < column_count; column++) {
+        uint64_t before = text_number(record_part(stream, 0, 2, 3 + column));
+        columns[column].width =
+            later && before > columns[column].width ? before : columns[column].width;
+        build_number(&widths, subvalue_mark, columns[column].width);
+    }
     reply_begin(reply);
-    for (uint64_t row = 0; row <= chosen_count; row++) {
+    reply_carry(reply, carried + chosen_count, (struct text){widths_bytes + 4, widths.length - 4});
+    for (uint64_t row = later ? 1 : 0; row <= chosen_count; row++) {
         build_record(reply, (struct text){});
         for (uint64_t column = 0; column < column_count; column++) {
             const struct meaning *meaning = &columns[column];
@@ -566,6 +623,7 @@ void do_select(const struct request *request, struct builder *reply) {
     }
     reply_begin(reply);
     if (target.length == 0) {
+        reply_carry(reply, carried + chosen_count, (struct text){});
         for (uint64_t index = 0; index < chosen_count; index++) {
             build_record(reply, chosen[index]);
         }
@@ -605,7 +663,8 @@ void do_select(const struct request *request, struct builder *reply) {
         reply_error(reply, why);
         return;
     }
-    build_count(reply, chosen_count, TEXT("record"), TEXT(" selected"));
+    build_count(reply, carried + chosen_count, TEXT("record"), TEXT(" selected"));
+    reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
 // COUNT: says how many records were chosen.
@@ -616,7 +675,8 @@ void do_count(const struct request *request, struct builder *reply) {
         return;
     }
     reply_begin(reply);
-    build_count(reply, chosen_count, TEXT("record"), (struct text){});
+    build_count(reply, carried + chosen_count, TEXT("record"), (struct text){});
+    reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
 // SUM: totals each name of the names clause over the chosen records.
@@ -627,10 +687,14 @@ void do_sum(const struct request *request, struct builder *reply) {
         reply_error(reply, why);
         return;
     }
+    // In a stream, each name's total so far is carried from portion to portion.
+    static uint8_t totals_bytes[256];
+    struct builder totals = {.bytes = totals_bytes, .capacity = sizeof totals_bytes};
+    build_record(&totals, (struct text){});
     reply_begin(reply);
     for (uint64_t index = 1; record_part(wanted, 0, index, 0).length > 0; index++) {
         struct meaning meaning;
-        int64_t total = 0;
+        int64_t total = text_amount(record_part(stream, 0, 2, 2 + index));
         if (!meaning_of(record_part(wanted, 0, index, 0), &meaning)) {
             reply_error(reply, why);
             return;
@@ -643,7 +707,10 @@ void do_sum(const struct request *request, struct builder *reply) {
         }
         build_text(reply, index > 1 ? TEXT("  ") : (struct text){});
         build_amount(reply, total);
+        build_text(&totals, (struct text){&subvalue_mark, 1});
+        build_amount(&totals, total);
     }
+    reply_carry(reply, carried + chosen_count, (struct text){totals_bytes + 4, totals.length - 4});
 }
 
 // CREATE: makes a file for each identifier of the records clause, of the kind the
@@ -716,7 +783,8 @@ void do_set(const struct request *request, struct builder *reply) {
         return;
     }
     reply_begin(reply);
-    build_count(reply, chosen_count, TEXT("record"), TEXT(" set"));
+    build_count(reply, carried + chosen_count, TEXT("record"), TEXT(" set"));
+    reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
 // COPY: writes the chosen records to the file the target names.
@@ -728,7 +796,8 @@ void do_copy(const struct request *request, struct builder *reply) {
         return;
     }
     reply_begin(reply);
-    build_count(reply, chosen_count, TEXT("record"), TEXT(" copied"));
+    build_count(reply, carried + chosen_count, TEXT("record"), TEXT(" copied"));
+    reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
 // DELETE: removes the chosen records; or, with no records clause, selection or
@@ -794,5 +863,6 @@ void do_delete(const struct request *request, struct builder *reply) {
         reply_error(reply, why);
         return;
     }
-    build_count(reply, chosen_count, TEXT("record"), TEXT(" deleted"));
+    build_count(reply, carried + chosen_count, TEXT("record"), TEXT(" deleted"));
+    reply_carry(reply, carried + chosen_count, (struct text){});
 }

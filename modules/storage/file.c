@@ -395,12 +395,16 @@ void version_add(struct builder *versions, uint64_t version) {
     build_number(versions, first ? 0 : value_mark, version);
 }
 
-enum outcome file_scan(uint64_t file, uint64_t *slot, struct builder *to,
-                       struct builder *versions) {
+enum outcome file_scan(uint64_t file, uint64_t *slot, struct builder *to, struct builder *versions,
+                       uint64_t most) {
     const uint8_t *heading = block_read(file);
     uint64_t slots = heading == nullptr ? 0 : get(heading, heading_slots, 8);
     uint64_t started_at = *slot;
+    uint64_t records = 0;
     for (; *slot < slots; ++*slot) {
+        if (most != 0 && records >= most) {
+            return fine; // a portion's worth: the rest is for the next time
+        }
         struct builder before = *to;
         struct builder versions_before = *versions;
         for (uint64_t block = slot_first(file, *slot); block != 0;) {
@@ -410,6 +414,7 @@ enum outcome file_scan(uint64_t file, uint64_t *slot, struct builder *to,
             }
             uint64_t end = chain_entries + get(bytes, chain_used, 8);
             for (uint64_t at = chain_entries; at < end; at += entry_size(bytes + at)) {
+                records++;
                 version_add(versions, get(bytes + at, entry_version, 4));
                 if (!entry_record(bytes + at, to)) {
                     return failed;
