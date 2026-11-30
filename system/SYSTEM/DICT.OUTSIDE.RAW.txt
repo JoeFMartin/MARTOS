@@ -1,0 +1,3 @@
+#! STRUCTURED ALL
+# Every file on a storage device from outside, as its bytes, which need not be text.
+FILE^0^WORD^File^40
