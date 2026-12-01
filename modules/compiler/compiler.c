@@ -84,14 +84,17 @@ void do_compile(const struct request *request, struct builder *reply) {
                    (struct text){made[2].bytes + 4, made[2].length - 4});
     }
     // Every C file of the module, and of the runtime library, which is compiled into
-    // every module (spec section 9).
-    for (uint64_t folder = 0; folder < 2; folder++) {
+    // every module (spec section 9); and of the library of parts, if the declaration
+    // says "with: PARTS" (spec section 14).
+    bool parts =
+        text_same(record_part(set_find(built(&made[0]), TEXT("with")), 1, 0, 0), TEXT("PARTS"));
+    for (uint64_t folder = 0; folder < (parts ? 3 : 2); folder++) {
+        struct text from = folder == 0 ? module : folder == 1 ? TEXT("RUNTIME") : TEXT("PARTS");
         uint64_t index = 0;
         struct text file = {};
-        while (failure.length == 0 &&
-               source_next(&index, folder == 0 ? module : TEXT("RUNTIME"), TEXT(".C"), &file)) {
+        while (failure.length == 0 && source_next(&index, from, TEXT(".C"), &file)) {
             uint64_t mark = lent();
-            tokens_read(folder == 0 ? module : TEXT("RUNTIME"), file);
+            tokens_read(from, file);
             parse();
             hand_back(mark);
         }

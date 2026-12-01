@@ -204,3 +204,13 @@ from TERMINAL
 < OK
 < 1^Terminal^TERMINAL^HOME^68^52^606^748^5^^LEFT
 < 3^A game^GAME^HOME^674^52^606^748^10^YES^RIGHT
+# What a frame draws may be kept within a box: here the colour fills only the box,
+# and the words after it are anywhere in the window again.
+from GAME
+> FRAME^3
+> CLIP^10^10^50^20
+> RECT^0^0^400^400^ALERT
+> CLIP
+> TEXT^70^10^^clear of the box
+< OK
+screen 0dcb8b785399e0b5

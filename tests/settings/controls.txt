@@ -1,0 +1,118 @@
+# Settings: controls over the parameters. The system account changes them.
+= SYSTEM
+> OPEN
+< OK
+> SHOWN
+< OK
+< WORDS^Looks
+< WORDS^Size of text
+< WORDS^Keyboard
+< TICK^Start to the desktop^
+< BUTTON^Restart the system
+< WORDS^Accounts
+< LIST^0^2^SYSTEM]has no password^HOME]has no password
+< LINE^An account's name^
+< LINE^Its password^
+< BUTTON^Add, or set the password
+< WORDS^
+< MENU^Dark
+< MENU^16
+< MENU^US
+< FOOT^^
+from DISPLAY
+# The looks: a press opens the menu, and a press on Light is the sentence LIGHT.
+> POINTER^1^DOWN^200^30
+< OK
+> POINTER^1^DOWN^200^85
+< OK
+# The size of text: 20.
+> POINTER^1^DOWN^200^66
+< OK
+> POINTER^1^DOWN^200^198
+< OK
+# The system starts to the desktop.
+> POINTER^1^DOWN^350^30
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Looks
+< WORDS^Size of text
+< WORDS^Keyboard
+< TICK^Start to the desktop^YES
+< BUTTON^Restart the system
+< WORDS^Accounts
+< LIST^0^2^SYSTEM]has no password^HOME]has no password
+< LINE^An account's name^
+< LINE^Its password^
+< BUTTON^Add, or set the password
+< WORDS^
+< MENU^Light
+< MENU^20
+< MENU^US
+< FOOT^The system starts that way from the next start on.^
+from DISPLAY
+# An account is made: its name, Tab, its password, Enter.
+> POINTER^1^DOWN^60^366
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^O^o
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^TAB
+< OK
+> KEY^DOWN^P^p
+< OK
+> KEY^DOWN^W^w
+< OK
+> KEY^DOWN^ENTER
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Looks
+< WORDS^Size of text
+< WORDS^Keyboard
+< TICK^Start to the desktop^YES
+< BUTTON^Restart the system
+< WORDS^Accounts
+< LIST^0^3^SYSTEM]has no password^HOME]has no password^BOB]has a password
+< LINE^An account's name^
+< LINE^Its password^
+< BUTTON^Add, or set the password
+< WORDS^
+< MENU^Light
+< MENU^20
+< MENU^US
+< FOOT^The account is there, with that password.^
+
+# Any other account sees the settings and is told who changes them.
+restart settings
+= HOME
+> OPEN
+< OK
+from DISPLAY
+> POINTER^1^DOWN^200^30
+< OK
+> POINTER^1^DOWN^200^60
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Looks
+< WORDS^Size of text
+< WORDS^Keyboard
+< TICK^Start to the desktop^YES
+< BUTTON^Restart the system
+< WORDS^Accounts
+< LIST^0^3^SYSTEM]has no password^HOME]has no password^BOB]has a password
+< LINE^An account's name^
+< LINE^Its password^
+< BUTTON^Add, or set the password
+< WORDS^The system account changes these: at the terminal, ENTER SYSTEM, then SETTINGS.
+< MENU^Light
+< MENU^20
+< MENU^US
+< FOOT^Only the system account can change a setting.^FAILED

@@ -101,7 +101,7 @@ static void source_scan(struct text module, bool own, bool wanted) {
             struct text name = record_part(record, 0, 0, 0);
             struct text lines = record_raw(record);
             if (((wanted && in_folder(name, module)) ||
-                 (!own && in_folder(name, TEXT("RUNTIME")))) &&
+                 (!own && (in_folder(name, TEXT("RUNTIME")) || in_folder(name, TEXT("PARTS"))))) &&
                 source_count < most_sources) {
                 uint8_t *copy = keep(record.length);
                 memcpy(copy, record.bytes, record.length);
@@ -450,14 +450,16 @@ static void read_source(uint64_t index, uint64_t depth) {
         } else if (text_same(word.text, TEXT("include"))) {
             lex(&reader, &name, true);
             if (name.kind == token_text) {
-                // The file is the folder's own, or else the runtime library's. What
-                // comes in angle brackets the compiler knows without reading.
+                // The file is the folder's own, or else the runtime library's, or
+                // the library of parts'. What comes in angle brackets the compiler
+                // knows without reading.
                 for (uint64_t at = 0; at < name.text.length; at++) {
                     uint8_t *byte = (uint8_t *)(uint64_t)(name.text.bytes + at);
                     *byte = *byte >= 'a' && *byte <= 'z' ? *byte - 32 : *byte;
                 }
                 uint64_t found = source_of(unit_folder, name.text);
                 found = found < most_sources ? found : source_of(TEXT("RUNTIME"), name.text);
+                found = found < most_sources ? found : source_of(TEXT("PARTS"), name.text);
                 if (found == most_sources || depth > 16) {
                     fail(TEXT("There is no source record to include called "), name.text);
                 } else {

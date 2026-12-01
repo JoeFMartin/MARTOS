@@ -1,0 +1,89 @@
+# Files: the account's files, a file's records and a record's fields.
+restart reader
+= HOME
+> SENTENCE^CREATE NOTES
+< OK^1 file created
+
+restart storage
+= HOME
+> WRITE^NOTES
+> 1^Hello^a]b
+> 2^Milk and eggs
+> 10^Ten
+< OK
+> WRITE^DICT.NOTES
+> TEXT^1^TEXT^Text^30
+> TAGS^2^TEXT^Tags^10
+< OK
+
+restart browse
+= HOME
+> OPEN
+< OK
+> SHOWN
+< OK
+< LIST^0^7^CODE]RAW^DICT.NOTES]STRUCTURED^MODULES]STRUCTURED^NOTES]STRUCTURED^OLDCODE]RAW^PARAMETERS]STRUCTURED^VOCABULARY]STRUCTURED
+< WORDS^The files of HOME
+< BUTTON^Open
+< FOOT^^
+from DISPLAY
+# A raw file's records are not shown.
+> POINTER^1^DOWN^100^90
+< OK
+> POINTER^1^DOWN^100^90
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^1^7^CODE]RAW^DICT.NOTES]STRUCTURED^MODULES]STRUCTURED^NOTES]STRUCTURED^OLDCODE]RAW^PARAMETERS]STRUCTURED^VOCABULARY]STRUCTURED
+< WORDS^The files of HOME
+< BUTTON^Open
+< FOOT^A raw file holds bytes, not fields: its records are not shown.^
+from DISPLAY
+# A press on a file chooses it and a press again opens it: its records are listed in
+# the order of their identifiers.
+> POINTER^1^DOWN^100^165
+< OK
+> POINTER^1^DOWN^100^165
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^0^3^1]Hello    a, b^2]Milk and eggs^10]Ten
+< LIST^0^0
+< BUTTON^Back
+< WORDS^NOTES
+< BUTTON^Edit
+< FOOT^^
+from DISPLAY
+# A record chosen has its fields shown, by the names the file's dictionary gives them.
+> POINTER^1^DOWN^100^90
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^1^3^1]Hello    a, b^2]Milk and eggs^10]Ten
+< LIST^0^2^TEXT]Hello^TAGS]a, b
+< BUTTON^Back
+< WORDS^NOTES
+< BUTTON^Edit
+< FOOT^^
+from DISPLAY
+# Edit is the sentence EDIT, and Back lists the files again. (With the stand-in for
+# the core the editor runs for the system account, which has no file NOTES, and says
+# so at the foot; in the system it opens the record: that is looked at in QEMU.)
+> POINTER^1^DOWN^800^25
+< OK
+> POINTER^1^UP^800^25
+< OK
+> POINTER^1^DOWN^30^25
+< OK
+> POINTER^1^UP^30^25
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^0^7^CODE]RAW^DICT.NOTES]STRUCTURED^MODULES]STRUCTURED^NOTES]STRUCTURED^OLDCODE]RAW^PARAMETERS]STRUCTURED^VOCABULARY]STRUCTURED
+< WORDS^The files of HOME
+< BUTTON^Open
+< FOOT^There is no file of that name.^FAILED

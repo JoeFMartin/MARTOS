@@ -1,0 +1,96 @@
+# Programs: the modules installed, in the order of their names, and what the one
+# chosen does and may call.
+= HOME
+> OPEN
+< OK
+> SHOWN
+< OK
+< LIST^1^*^ACCOUNTS^BACKUP^BROWSE^*
+< LIST^0^*^Does]Keeps the accounts and checks who may enter them.^Belongs to]the system^Starts]when it is called^Runs]as one copy^Size]* bytes^May call]STORAGE READ SCAN WRITE CREATE^]MANAGER ACT^Answers]ENTER, WHO, READ, SCAN, WRITE, DELETE
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^^
+from DISPLAY
+> POINTER^1^DOWN^100^50
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^2^*^ACCOUNTS^BACKUP^BROWSE^*
+< LIST^0^*^Does]Copies the account's files to a storage device from outside, and puts them back.^Belongs to]the system^*
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^^
+from DISPLAY
+# Remove is the sentence DELETE CODE with the module's name, for a module of the
+# account's own; the system's are the system account's to remove.
+> POINTER^1^DOWN^100^430
+< OK
+> POINTER^1^UP^100^430
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^2^*
+< LIST^0^*
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^That module is the system's: the system account removes it.^
+from DISPLAY
+# The sketch program is this account's own: Remove takes it out, and the list no
+# longer has it.
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^UP
+< OK
+> KEY^DOWN^UP
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^28^34^*^SETTINGS^SKETCH^STICK^*
+< LIST^0^*^Does]Draws the lines the pointer is pressed along, in a window.^Belongs to]this account^*
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^That module is the system's: the system account removes it.^
+from DISPLAY
+> POINTER^1^DOWN^100^430
+< OK
+> POINTER^1^UP^100^430
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^28^33^*^SETTINGS^STICK^*
+< LIST^0^*
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^1 record deleted^
+from DISPLAY
+# Bring in wants a name.
+> POINTER^1^DOWN^500^430
+< OK
+> POINTER^1^UP^500^430
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^*
+< LIST^*
+< BUTTON^Remove
+< LINE^A module on the stick^
+< BUTTON^Bring in from the stick
+< FOOT^Type the module's name first: its folder on the stick.^

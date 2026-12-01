@@ -3,7 +3,7 @@
 // parameter GROUND names this module; if not, it does nothing. A bar runs along the
 // top, with a corner that shows the overview (every window at once, to pick one from),
 // the date and time, and the account; a dock runs down the left, with a mark
-// for each program of the file DOCK. Pressing a mark starts the program, by the
+// for each program of the file DOCK, with its picture. Pressing a mark starts the program, by the
 // sentence its record holds, or brings its window to the front; pressing the mark of
 // the window that has the keyboard puts that window out of sight. The rest of the
 // screen is the work area, which the display keeps other windows within.
@@ -14,6 +14,7 @@ constexpr uint64_t dock_wide = 68;
 constexpr uint64_t mark = 44; // a program's mark: a square of this side
 constexpr uint64_t gap = 12;
 constexpr uint64_t most_marks = 16;
+constexpr uint64_t icon_side = 12;    // a mark's picture is so many dots each way
 constexpr uint64_t corner_wide = 100; // the bar's corner that shows the overview
 static const struct text light = {(const uint8_t *)"F4F4F6", 6}; // what is written on the dark
 
@@ -171,8 +172,31 @@ static void draw(void) {
         uint64_t x = (dock_wide - mark) / 2;
         uint64_t y = bar_high + gap + (place - 1) * (mark + gap);
         build_box(&frame, x, y, mark, mark, 10, colour.length > 0 ? colour : TEXT("HIGHLIGHT"));
-        build_words(&frame, x + mark / 2, y + (mark - 22) / 2 - 2,
-                    (struct text){title.bytes, title.length > 0 ? 1 : 0}, 22, TEXT("CENTRE"));
+        // The mark's picture, if it has one: a row of dots is three hexadecimal
+        // digits, and each run of dots in it a box. If not, the title's first letter.
+        struct text icon = record_part(record, 5, 0, 0);
+        for (uint64_t row = 0; icon.length == 3 * icon_side && row < icon_side; row++) {
+            uint64_t dots = 0;
+            for (uint64_t digit = 0; digit < 3; digit++) {
+                uint8_t byte = icon.bytes[3 * row + digit];
+                dots = dots << 4 | (byte <= '9' ? byte - '0' : (byte | 0x20) - 'a' + 10u);
+            }
+            for (uint64_t first = 0, after = 0; first < icon_side; first = after + 1) {
+                for (after = first;
+                     after < icon_side && (dots >> (icon_side - 1 - after) & 1) != 0;) {
+                    after++;
+                }
+                if (after > first) {
+                    build_box(&frame, x + (mark - 2 * icon_side) / 2 + 2 * first,
+                              y + (mark - 2 * icon_side) / 2 + 2 * row, 2 * (after - first), 2, 0,
+                              light);
+                }
+            }
+        }
+        if (icon.length != 3 * icon_side) {
+            build_words(&frame, x + mark / 2, y + (mark - 22) / 2 - 2,
+                        (struct text){title.bytes, title.length > 0 ? 1 : 0}, 22, TEXT("CENTRE"));
+        }
         if (open.length > 0) {
             // Running: a dot beside the mark, longer if its window has the keyboard.
             bool keys = text_same(record_part(open, 9, 0, 0), TEXT("YES"));

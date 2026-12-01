@@ -1,0 +1,200 @@
+# The parts programs are made of (spec section 14), tried in the sample: one of each.
+# SHOWN says what the window shows, a record to a part.
+= HOME
+> OPEN
+< OK
+> SHOWN
+< OK
+< WORDS^Press, tick, type and choose.
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^
+< LIST^0^40^Row 1]1^Row 2]4^Row 3]9^Row 4]16^Row 5]25^Row 6]36^Row 7]49
+< MENU^First
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+# A button acts when the pointer is let go on it, and not when it is let go elsewhere.
+> POINTER^1^DOWN^30^60
+< OK
+> POINTER^1^UP^30^60
+< OK
+> POINTER^1^DOWN^30^60
+< OK
+> POINTER^1^UP^300^300
+< OK
+# A press ticks a box, and another clears it.
+> POINTER^1^DOWN^140^60
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^The box is ticked
+< BUTTON^Press
+< TICK^A tick box^YES
+< LINE^A line to type in^
+< LIST^0^40^Row 1]1^Row 2]4^Row 3]9^Row 4]16^Row 5]25^Row 6]36^Row 7]49
+< MENU^First
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+> POINTER^1^DOWN^140^60
+< OK
+# A press on a line gives it the keyboard. What is typed goes in where the cursor is;
+# Left, Right, Home and End move it, Backspace and Delete take out a character, and
+# Enter acts on the line.
+> POINTER^1^DOWN^100^98
+< OK
+> KEY^DOWN^H^h
+< OK
+> KEY^DOWN^I^i
+< OK
+> KEY^DOWN^LEFT
+< OK
+> KEY^DOWN^BACKSPACE
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^1^!
+< OK
+> KEY^DOWN^HOME
+< OK
+> KEY^DOWN^DELETE
+< OK
+> KEY^DOWN^ENTER
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Entered: !
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^!
+< LIST^0^40^Row 1]1^Row 2]4^Row 3]9^Row 4]16^Row 5]25^Row 6]36^Row 7]49
+< MENU^First
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+# A press on a list's row chooses it, and a press on the row chosen opens it. The
+# arrows and the page keys choose too, and the list keeps the row chosen in sight;
+# the wheel moves the rows and leaves the choice.
+> POINTER^1^DOWN^100^160
+< OK
+> POINTER^1^DOWN^100^160
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Opened: Row 1
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^!
+< LIST^1^40^Row 1]1^Row 2]4^Row 3]9^Row 4]16^Row 5]25^Row 6]36^Row 7]49
+< MENU^First
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+> KEY^DOWN^DOWN
+< OK
+> KEY^DOWN^PAGEDOWN
+< OK
+> POINTER^1^WHEEL^100^200^-2
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Chosen: Row 8
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^!
+< LIST^8^40^Row 8]64^Row 9]81^Row 10]100^Row 11]121^Row 12]144^Row 13]169^Row 14]196
+< MENU^First
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+# A press opens a menu, and a press on one of its rows chooses it. Tab gives the
+# keyboard to the next part that takes it.
+> POINTER^1^DOWN^300^60
+< OK
+> POINTER^1^DOWN^300^110
+< OK
+> KEY^DOWN^TAB
+< OK
+> KEY^DOWN^X^x
+< OK
+# A window of another size has its parts placed again.
+> RESIZED^1^460^300^16^16
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Typed: x!
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^x!
+< LIST^8^40^Row 8]64^Row 9]81^Row 10]100^Row 11]121
+< MENU^Second
+< BUTTON^Ask
+< FOOT^^
+from DISPLAY
+# A sentence that destroys something is asked about at the window's foot: No lets it
+# be, and Yes carries it out and tells the program so.
+> POINTER^1^DOWN^400^60
+< OK
+> POINTER^1^UP^400^60
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Asked
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^x!
+< LIST^8^40^Row 8]64^Row 9]81^Row 10]100^Row 11]121
+< MENU^Second
+< BUTTON^Ask
+< FOOT^Delete the whole file SAMPLED?^ASKING
+from DISPLAY
+> POINTER^1^DOWN^420^315
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Asked
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^x!
+< LIST^8^40^Row 8]64^Row 9]81^Row 10]100^Row 11]121
+< MENU^Second
+< BUTTON^Ask
+< FOOT^Nothing was done.^
+from DISPLAY
+> POINTER^1^DOWN^400^60
+< OK
+> POINTER^1^UP^400^60
+< OK
+> POINTER^1^DOWN^340^315
+< OK
+from TEST
+> SHOWN
+< OK
+< WORDS^Agreed, and carried out
+< BUTTON^Press
+< TICK^A tick box^
+< LINE^A line to type in^x!
+< LIST^8^40^Row 8]64^Row 9]81^Row 10]100^Row 11]121
+< MENU^Second
+< BUTTON^Ask
+< FOOT^SAMPLED deleted^
+from DISPLAY
+> CLOSED
+< OK
+
+# The system shutting down ends a program as closing its window does.
+restart sample
+= HOME
+> OPEN
+< OK
+from MANAGER
+> CLOSING
+< OK

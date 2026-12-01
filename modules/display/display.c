@@ -445,6 +445,8 @@ static int64_t number(struct text record, uint64_t field) {
 //     TEXT   x, y, colour, the text; then, if wanted, a font's name and a size, and
 //            CENTRE or RIGHT if x is the text's middle or its end
 //     ROUND  x, y, width, height, the radius of its rounded corners, colour
+//     CLIP   x, y, width, height: what follows is drawn only within that box; with
+//            no box, anywhere in the window again
 //     IMAGE  x, y, the name of a picture sent before
 static void round(int64_t x, int64_t y, int64_t wide, int64_t high, int64_t radius, uint32_t colour,
                   uint32_t corners);
@@ -472,6 +474,14 @@ static void draw(const struct window *window) {
                            : text_same(where, TEXT("RIGHT")) ? measure(face, words)
                                                              : 0;
             write_in(face, x - back, y, colour_of(record_part(record, 3, 0, 0)), words);
+        } else if (text_same(kind, TEXT("CLIP"))) {
+            bool all = record_part(record, 3, 0, 0).length == 0;
+            int64_t right = x + number(record, 3);
+            int64_t bottom = y + number(record, 4);
+            clip.left = all || x < 0 ? 0 : x;
+            clip.top = all || y < 0 ? 0 : y;
+            clip.right = all || right > window->wide ? window->wide : right;
+            clip.bottom = all || bottom > window->high ? window->high : bottom;
         } else if (text_same(kind, TEXT("ROUND"))) {
             round(x, y, number(record, 3), number(record, 4), number(record, 5),
                   colour_of(record_part(record, 6, 0, 0)), 15);

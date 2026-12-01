@@ -1,0 +1,16 @@
+name: PROGRAMS
+job: Shows the modules installed and what each may call, in a window; removes one, or brings one in.
+lifetime: per-run
+priority: interactive
+with: PARTS
+uses: DISPLAY OPEN FRAME
+uses: READER SENTENCE
+uses: STORAGE SCAN
+operation: OPEN
+operation: POINTER
+operation: KEY
+operation: RESIZED
+operation: CLOSED
+operation: CLOSING
+operation: SHOWN
+verb: PROGRAMS OPEN

@@ -43,6 +43,7 @@ message signals in the two PCI drivers, NVMe and xHCI.
     runtime/         the runtime library compiled into every module: records and messages
       abi.h          what the core and the runtime library agree on
       x86_64/        its assembly: the trap into the core, and copying and filling memory
+    parts/           the library of parts, compiled into the modules that say "with: PARTS"
     modules/         one folder per module: its source and its declaration file (.decl)
     system/          what the system account's files hold at first, one folder per file
     boot/limine/     Limine 12.11.3, the existing boot loader, with its config and licences
@@ -582,7 +583,7 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-The system can start to a desktop (spec section 14; stages 1 and 2 of it are built). The
+The system can start to a desktop (spec section 14; all four stages of it are built). The
 display module's parameter GROUND names the module whose window is the whole screen
 behind every other: TERMINAL, as it always was, or DESKTOP. The sentences DESKTOP and
 TERMINAL set it, for the next start. The ground may keep some of the screen's edges
@@ -609,8 +610,35 @@ it stands for; a press on one picks it, and Escape or a press elsewhere ends it.
 Windows have a soft shadow, and strips rounded top corners and their title in the
 proportional font SANS. For that a frame's TEXT may name a font and a size and say
 CENTRE or RIGHT, and ROUND draws a box with rounded corners; the display keeps what it
-has drawn of each font and size it is asked for. The rest of section 14 is not built:
-the library of parts, and the programs Files, Settings, Programs, Tasks and Help.
+has drawn of each font and size it is asked for.
+
+Programs with windows are made of parts (`parts/`): a button, a list that scrolls, a
+line to type in, a tick box and a menu, and plain words. A module whose declaration
+says `with: PARTS` is built with the library, by the build and by the system's own
+compiler alike; no other module carries it. Such a program has one window, the
+panel: it says what its parts are (`panel_add`), places them for the room there is
+(`panel_lay`, which it defines), and is told when one is acted on (`panel_act`). The
+library does the rest: it draws the parts with the display's ordinary instructions
+(the display knows nothing of buttons; one instruction was added for them, CLIP, which
+keeps what follows within a box), and it has the module's operations POINTER, KEY,
+RESIZED, CLOSED and CLOSING. A program does things as people do, by sentences: the
+library sends one to the shared reader (`panel_tell`) and shows at the window's foot
+what the system said; a sentence that must be agreed to is asked about there, with Yes
+and No. The library's operation SHOWN says what a window shows, a record to a part,
+which is how these programs are tested (tests/sample tries each part).
+
+Five programs are built so, each started from the dock or by its verb: Files (BROWSE:
+the account's files, a file's records, a record's fields by their dictionary names,
+and the editor on a record), Settings (SETTINGS: the looks, the size of text, the
+keyboard, starting to the desktop, the accounts; the system account changes them, as
+at the terminal), Programs (PROGRAMS: the modules installed, whose each is and what it
+may call; removes one, brings one in from the stick and compiles it), Tasks (RUNNING:
+what is running, read again every two seconds, and stopping one) and Help (MANUAL: the
+guide's topics, to read and to search). SAMPLE shows one of each part. A mark of the
+dock has a picture, twelve rows of twelve dots, in its record of the file DOCK. Not
+built: anything in Settings about the disk, which the system cannot yet say how full
+it is; and entering the system account from the desktop, which is still the terminal's
+ENTER.
 
 `py run.py` starts QEMU again when the system restarts itself: run on this computer's
 processor, QEMU cannot always restart the machine, so it is told to end instead, and

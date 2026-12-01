@@ -135,7 +135,13 @@ restart storage
 
 # Deleting a module's record of CODE removes the module: its record in the index, its
 # settings and the verbs it gave the vocabulary; its code is kept in OLDCODE. A module
-# that another uses stays, and so does one the system cannot start without.
+# that another uses stays, and so does one the system cannot start without, and one
+# that a word of the vocabulary names as serving a file.
+restart storage
+= SYSTEM
+> WRITE^VOCABULARY
+> BOYS^FILE^SYSTEM^BOYS^BOY
+< OK
 restart manager
 = SYSTEM
 > DELETE^CODE^TOY
@@ -143,7 +149,9 @@ restart manager
 > DELETE^CODE^STORAGE
 < ERROR^The system cannot start without STORAGE.
 > DELETE^CODE^PARAMETERS
-< ERROR^PARAMETERS serves the file PARAMETERS.
+< ERROR^SETTINGS uses PARAMETERS.
+> DELETE^CODE^BOY
+< ERROR^BOY serves the file BOYS.
 > DELETE^CODE^NOTHING
 < ERROR^No module of that name is installed here.
 > DELETE^CODE^TOP

@@ -1,0 +1,26 @@
+# Tasks: the window opens and takes the pointer, the keyboard and the timer. With the
+# stand-in for the core nothing is running, so the tasks themselves are looked at in
+# QEMU; the parts the window is made of are tested in tests/sample.
+= HOME
+> OPEN
+< OK
+from DISPLAY
+> POINTER^1^DOWN^40^50
+< OK
+> POINTER^1^DOWN^40^320
+< OK
+> POINTER^1^UP^40^320
+< OK
+> KEY^DOWN^DOWN
+< OK
+> RESIZED^1^400^300^16^16
+< OK
+from CORE
+> TIMER
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^0^0
+< BUTTON^Stop
+< FOOT^^

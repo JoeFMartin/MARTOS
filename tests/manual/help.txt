@@ -1,0 +1,42 @@
+# Help: the guide's topics in the order of their names, START shown first; the topics
+# that hold what is typed in the search line; and the topic pressed on.
+= HOME
+> OPEN
+< OK
+> SHOWN
+< OK
+< LIST^*^ACCOUNTS^BACKUP^*^START^*
+< LINE^Search^
+< LIST^0^*^MartinOS: you type a sentence, and the system carries it out.^*
+< FOOT^^
+from DISPLAY
+# Tab takes the keyboard from the topics to the search line.
+> KEY^DOWN^TAB
+< OK
+> KEY^DOWN^S^s
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^I^i
+< OK
+> KEY^DOWN^C^c
+< OK
+> KEY^DOWN^K^k
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^1^*^BACKUP^*
+< LINE^Search^stick
+< LIST^0^*^Keeping your work safe.^*
+< FOOT^^
+from DISPLAY
+> POINTER^1^DOWN^60^90
+< OK
+from TEST
+> SHOWN
+< OK
+< LIST^2^*^BACKUP^*
+< LINE^Search^stick
+< LIST^0^*
+< FOOT^^

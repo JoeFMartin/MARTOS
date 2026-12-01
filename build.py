@@ -21,6 +21,8 @@ ROOT = pathlib.Path(__file__).parent
 BUILD = ROOT / os.environ.get("MARTINOS_BUILD", "build")
 IMAGE = BUILD / "martinos.img"
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
+PARTS = ROOT / "parts"  # the library of parts, for the modules that say "with: PARTS"
+PARTS_ANSWERS = {"POINTER", "KEY", "RESIZED", "CLOSED", "CLOSING", "SHOWN"}  # the operations it has
 
 # Programs are looked for on PATH, then where their Windows installers put them.
 TOOL_PATH = os.pathsep.join(
@@ -213,13 +215,15 @@ def build_modules():
     """Builds every module. Returns, for each, what built_form says."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
+    parts = compile_into(BUILD / "parts", PARTS.glob("*.c"))
     modules = {}
     for source in sorted((ROOT / "modules").iterdir()):
         folder = BUILD / "modules" / source.name
         name, pairs, declaration, table = declare(source / f"{source.name}.decl", folder)
-        objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
+        objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}", f"-I{PARTS}")
         built = folder / f"{source.name}.elf"
-        run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
+        with_parts = parts if ["with", "PARTS"] in pairs else []
+        run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *with_parts, *shared, "-o", built)
 
         modules[name] = built_form(name, pairs, declaration, built)
     return modules
@@ -233,11 +237,13 @@ def build_standin(name):
     program = BUILD / "host" / f"{name}.exe"
     program.parent.mkdir(exist_ok=True)
     sources = [*source.glob("*.c"), folder / "declared.c", *(ROOT / "runtime").glob("*.c")]
+    if "with: PARTS" in (source / f"{name}.decl").read_text().splitlines():
+        sources += PARTS.glob("*.c")
     run(
         tool("clang"), "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
         # This computer's own C library has these two, so the runtime library's get other names here.
         "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset",
-        f"-I{ROOT / 'runtime'}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
+        f"-I{ROOT / 'runtime'}", f"-I{PARTS}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
     )  # fmt: skip
     return program
 
@@ -269,6 +275,7 @@ def source_records():
     in each field."""
     found = [(path.parent.name, path) for path in sorted((ROOT / "modules").glob("*/*.*"))]
     found += [("runtime", path) for path in sorted((ROOT / "runtime").rglob("*.[chs]"))]
+    found += [("parts", path) for path in sorted(PARTS.glob("*.[ch]"))]
     found += [("core", path) for path in sorted((ROOT / "core").rglob("*.*"))]
     records = [
         FIELD.join([f"{folder}/{path.name}".upper().encode(), *path.read_text().encode().splitlines()])
@@ -401,7 +408,9 @@ def reports():
 
     sizes.txt        every module's built size, largest first
     untested.txt     operations no module test sends: for each module, the operations
-                     of its declaration that no request in tests/<module>/ names
+                     of its declaration that no request in tests/<module>/ names; the
+                     operations the library of parts answers for a module are tested
+                     once, in tests/sample
     duplication.txt  passages of source that are the same in two places, or the same
                      but for their names and numbers"""
     folder = BUILD / "reports"
@@ -424,7 +433,10 @@ def reports():
     untested = []
     for declaration in sorted((ROOT / "modules").glob("*/*.decl")):
         operations = re.findall(r"^operation: (\w+)", declaration.read_text(), re.MULTILINE)
-        missing = [name for name in operations if name not in sent.get(declaration.stem, set())]
+        tested = sent.get(declaration.stem, set())
+        if "with: PARTS" in declaration.read_text().splitlines():
+            tested = tested | (sent.get("sample", set()) & PARTS_ANSWERS)
+        missing = [name for name in operations if name not in tested]
         if missing:
             untested.append(f"{declaration.stem.upper()}: {' '.join(missing)}")
     (folder / "untested.txt").write_text("\n".join(untested) + "\n")
@@ -432,7 +444,7 @@ def reports():
     # Duplication: runs of lines that match in two places. A line is compared without
     # its comment and spacing; in the second pass also with every name and number
     # replaced, so that copies with the names changed are found too.
-    sources = sorted(path for part in ("core", "runtime", "modules") for path in (ROOT / part).rglob("*.c"))
+    sources = sorted(path for part in ("core", "runtime", "parts", "modules") for path in (ROOT / part).rglob("*.c"))
 
     def lines_of(path, loose):
         kept = []
@@ -738,7 +750,7 @@ def main():
     # One tool formats all source the same way (spec section 9).
     sources = [
         path
-        for folder in ("core", "runtime", "modules", "tools")
+        for folder in ("core", "runtime", "parts", "modules", "tools")
         for path in (ROOT / folder).rglob("*.[ch]")
     ]
     run(tool("clang-format"), "-i", *sources)
