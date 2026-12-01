@@ -48,9 +48,11 @@ screen d444fc9bbd02da96
 from HID
 > POINTER^300^60^0
 < OK
+timer
 screen 8f65b8f7950acdca
 > POINTER^0^0^1
 < OK
+timer
 screen 22d37d9b581ef94c
 > POINTER^150^90^1
 < OK
@@ -58,6 +60,7 @@ screen 22d37d9b581ef94c
 < OK
 > POINTER^0^0^0
 < OK
+timer
 screen 4b3ecb061a5bd6bc
 
 # The window under it draws again, though it is partly covered now.
@@ -89,6 +92,7 @@ from HID
 < OK
 > POINTER^0^0^0
 < OK
+timer
 screen 7cbb80214e3e1db0
 
 # A critical alert is shown in front of everything, and goes when acknowledged.

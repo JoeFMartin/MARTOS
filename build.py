@@ -33,6 +33,7 @@ C_FLAGS = [
     "-O2",
     "-fno-pic",
     "-mgeneral-regs-only",  # nothing saves floating-point registers yet
+    "-DCOPIES_IN_ASSEMBLY",  # memcpy and memset are the processor's own (runtime/x86_64/bytes.s)
     f"-I{ROOT / 'runtime'}",
     "-Weverything",
     "-Werror",
@@ -91,6 +92,7 @@ def build_core():
         *(ROOT / "core").glob("*.c"),
         *(ROOT / "core" / PROCESSOR).glob("*.[cs]"),
         ROOT / "runtime" / "record.c",  # the core reads and writes records too
+        ROOT / "runtime" / PROCESSOR / "bytes.s",
         table,
     ]
     core = BUILD / "core.elf"

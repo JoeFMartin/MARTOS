@@ -40,6 +40,10 @@ uint64_t text_word(struct text text, uint64_t at, bool forward) {
     return at;
 }
 
+// Copying and filling: here in C, for the system's own compiler and for the tests on
+// the development computer. What the build makes for the machine uses the processor's
+// own instructions for them instead (x86_64/bytes.s).
+#ifndef COPIES_IN_ASSEMBLY
 void *memcpy(void *restrict to, const void *restrict from, size_t count) {
     for (size_t at = 0; at < count; at++) {
         ((uint8_t *)to)[at] = ((const uint8_t *)from)[at];
@@ -53,6 +57,7 @@ void *memset(void *to, int byte, size_t count) {
     }
     return to;
 }
+#endif
 
 // Returns the piece of text at this position, counting from 0, where mark divides pieces.
 static struct text piece(struct text text, uint8_t mark, uint64_t position) {

@@ -179,8 +179,15 @@ static void fill(int64_t x, int64_t y, int64_t wide, int64_t high, uint32_t colo
     int64_t bottom = y + high > clip.bottom ? clip.bottom : y + high;
     for (int64_t row = top; row < bottom; row++) {
         uint32_t *pixels = clip.pixels + row * clip.wide;
+        if (colour >> 24 == 0) {
+            // Wholly solid: the pixels are simply the colour.
+            for (int64_t column = left; column < right; column++) {
+                pixels[column] = colour;
+            }
+            continue;
+        }
         for (int64_t column = left; column < right; column++) {
-            pixels[column] = colour >> 24 == 0 ? colour : blend(pixels[column], colour);
+            pixels[column] = blend(pixels[column], colour);
         }
     }
 }
@@ -469,6 +476,8 @@ static void place(const struct window *window) {
 // Puts together again the part of the screen that has changed, and shows it: the
 // terminal's picture, then the other windows' from the back to the front, each with its
 // strip, none reaching into the part kept clear; then the newest alert; then the pointer.
+static bool mend_due; // the screen is to be mended when the core's timer says (see POINTER)
+
 static void mend(void) {
     int64_t left = spoiled.left < 0 ? 0 : spoiled.left;
     int64_t top = spoiled.top < 0 ? 0 : spoiled.top;
@@ -1272,7 +1281,27 @@ void do_pointer(const struct request *request, struct builder *reply) {
         pass_pointer(under, TEXT("WHEEL"), number(request->record, 4));
     }
     pointer_held = held;
-    mend();
+    // The pointer itself is shown where it is now at once. What its moving has spoiled
+    // of the screen is mended a moment on, once for every move made in that moment: a
+    // pointer says where it is far more often than the screen can be put together.
+    pointer_show(false);
+    if (spoiled.right > spoiled.left && !mend_due) {
+        uint8_t bytes[32];
+        struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, 1);
+        module_call(TEXT("CORE"), built(&ask));
+        mend_due = true;
+    }
+}
+
+// TIMER: the moment is up: what pointer moves spoiled is mended.
+void do_timer(const struct request *request, struct builder *reply) {
+    (void)reply;
+    if (text_same(request->module, TEXT("CORE"))) {
+        mend_due = false;
+        mend();
+    }
 }
 
 // The display serves the system file WINDOWS (spec section 7, "What the screen

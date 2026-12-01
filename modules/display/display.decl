@@ -6,7 +6,7 @@ memory: 262144
 drives: DISPLAY
 uses: STORAGE READ
 uses: FONT METRICS GLYPH
-uses: CORE MEMORY
+uses: CORE MEMORY TIMER
 parameter: BACKGROUND TEXT - - 0C0F14 live
 parameter: TEXT TEXT - - D8DEE9 live
 parameter: HIGHLIGHT TEXT - - 5E81AC live
@@ -34,6 +34,7 @@ operation: ALERT
 operation: SETTINGS
 operation: IMAGE
 operation: POINTER
+operation: TIMER
 operation: GONE
 operation: READ
 operation: SCAN

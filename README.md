@@ -13,6 +13,12 @@ this repository follows it.
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
 after `py run.py` is passed on to QEMU, for example `py run.py -display none`.
+`py run.py` has this computer's processor run the machine's code itself where it can
+(the Windows Hypervisor Platform, KVM on Linux, the Hypervisor framework on a Mac),
+which is many times quicker than QEMU working each instruction out; where it cannot,
+QEMU says so and works them out. The tests work every instruction out, so that they
+run the same anywhere; `py test.py system fast` runs the whole-system test the quick
+way.
 Every test but one is a file in `tests/<module>/`: requests for that one module and
 the replies expected, run on this computer with a stand-in for the core
 (`tools/standin.c` explains the format). `tests/system.txt` is the whole-system test:
@@ -36,7 +42,7 @@ message signals in the two PCI drivers, NVMe and xHCI.
       limine.c       the only file that knows which boot loader is used
     runtime/         the runtime library compiled into every module: records and messages
       abi.h          what the core and the runtime library agree on
-      x86_64/        its one assembly routine
+      x86_64/        its assembly: the trap into the core, and copying and filling memory
     modules/         one folder per module: its source and its declaration file (.decl)
     system/          what the system account's files hold at first, one folder per file
     boot/limine/     Limine 12.11.3, the existing boot loader, with its config and licences
@@ -575,6 +581,19 @@ a critical alert says so. A module that takes more than 30 seconds to reply is t
 as failed. If the manager itself fails, the core starts it again. LIST TASKS shows
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
+
+What keeps the screen quick. The processor's interrupt controller is driven in
+whichever of its two modes it is found in: a machine that hosts this one may have
+switched it to the second (x2APIC), whose registers are the processor's own and not in
+memory, and the core once stopped there. Memory is copied and filled by the
+processor's own instructions (`runtime/x86_64/bytes.s`), eight bytes at a time, in
+everything the build makes for the machine. And the display mends the screen once a
+hundredth of a second for all the moves a pointer made in that time, where it used to
+put the screen together again for each: a window dragged across the screen now keeps
+up with the hand. Measured in QEMU at 1920 by 1080, with and without the processor's
+help: a sentence is carried out and shown in about a tenth of a second, and the screen
+is settled about a twentieth of a second after a drag ends, where it was a second or
+more behind. Changing a window's size still draws the window again for every move.
 
 Not there yet: sending a request without waiting for the reply; sharing an
 account's module with other accounts and changing its settings through the parameters

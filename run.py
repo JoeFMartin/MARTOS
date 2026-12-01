@@ -11,7 +11,9 @@ goes to backups first). A disk is never made smaller.
 
 The system fills this computer's main screen, at the screen's own resolution: QEMU's
 keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back.
-"py run.py window" starts it in a window of 1280 by 800 instead.
+"py run.py window" starts it in a window of 1280 by 800 instead. The machine runs on
+this computer's processor itself where the computer allows it (on Windows, the Windows
+Hypervisor Platform must be switched on), and is much slower where it does not.
 
 The folder share, beside this file, is in the machine as a USB stick, for bringing
 modules in (spec section 11): what is in it when QEMU starts is what the stick holds,
@@ -63,11 +65,15 @@ def screen_size():
     return ctypes.windll.user32.GetSystemMetrics(0), ctypes.windll.user32.GetSystemMetrics(1)
 
 
-def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
+def command(*extra, image=IMAGE, stick=None, screen=(1280, 800), fast=False):
     """Returns the QEMU command line that starts a disk image, with a USB stick. The
     stick is a folder, of which QEMU makes a FAT volume to be read only, or the image of
     a stick, which can be written; if none is given, the image share.img beside this
-    file if there is one, and else the folder share."""
+    file if there is one, and else the folder share. With fast, QEMU has this computer's
+    processor run the machine's code itself where it can, which is many times quicker
+    than working each instruction out: by the Windows hypervisor, KVM on Linux or the
+    Hypervisor framework on a Mac. QEMU takes the first that works; working each
+    instruction out, the last, always does."""
     stick = stick or (ROOT / "share.img" if (ROOT / "share.img").is_file() else ROOT / "share")
     if not stick.is_file():
         stick.mkdir(exist_ok=True)
@@ -98,6 +104,7 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
         # The serial port's text goes to this terminal and to the log file.
         *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),
         *("-serial", "chardev:serial"),
+        *(["-accel", {"win32": "whpx", "linux": "kvm", "darwin": "hvf"}.get(sys.platform, "tcg"), "-accel", "tcg"] if fast else []),
         *extra,
     ]
 
@@ -126,7 +133,7 @@ if __name__ == "__main__":
         (ROOT / "share.img").write_bytes(stick_image(ROOT / "share"))
         print("A stick that can be written to: share.img, holding what the folder share holds")
     if "window" in asked:
-        sys.exit(subprocess.run(command(*extra, image=disk)).returncode)
+        sys.exit(subprocess.run(command(*extra, image=disk, fast=True)).returncode)
     # QEMU's other kind of window (GTK) shows a full screen a few rows too low, which
     # hides the input line; this kind shows it pixel for pixel.
-    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *extra, image=disk, screen=screen_size())).returncode)
+    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *extra, image=disk, screen=screen_size(), fast=True)).returncode)

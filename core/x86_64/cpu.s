@@ -75,6 +75,17 @@ cpu_forget:
     invlpg [rdi]
     ret
 
+# void cpu_register_set(uint32_t which, uint64_t value)
+# Why not C: the processor's model-specific registers are written only by WRMSR.
+.global cpu_register_set
+cpu_register_set:
+    mov ecx, edi
+    mov eax, esi
+    mov rdx, rsi
+    shr rdx, 32
+    wrmsr
+    ret
+
 # uint64_t cpu_register(uint32_t which)
 # Why not C: the processor's model-specific registers are read only by RDMSR.
 .global cpu_register
