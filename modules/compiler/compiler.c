@@ -63,6 +63,20 @@ void do_compile(const struct request *request, struct builder *reply) {
                         &made[0], &made[1], &made[2], &why)) {
         fail(why, (struct text){});
     }
+    if (failure.length == 0 && record_part(request->record, clause_check, 0, 0).length > 0) {
+        // Asked to check: the manager says whether installing the module should be
+        // agreed to first (its operation CHECK), from the declaration alone.
+        build_record(&ask, TEXT("CHECK"));
+        build_field(&ask, TEXT("CODE"));
+        build_record(&ask, module);
+        build_field(&ask, built(&made[0]));
+        struct text answer = module_call(TEXT("MANAGER"), built(&ask));
+        set_next(&answer, &record);
+        build_record(reply, TEXT("OK"));
+        build_field(reply, record_part(record, 1, 0, 0));
+        build_field(reply, record_part(record, 2, 0, 0));
+        return;
+    }
     if (failure.length == 0) {
         source_add(module, TEXT("DECLARED.H"),
                    (struct text){made[1].bytes + 4, made[1].length - 4});

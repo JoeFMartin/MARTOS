@@ -173,3 +173,17 @@ restart storage
 < OK^
 > READ^PARAMETERS^PET.MEALS
 < OK^
+
+# CHECK says whether an install should be agreed to first: a module new to whoever
+# installs it, and a new version that would call a module the old one did not.
+restart manager
+= SYSTEM
+> CHECK^CODE
+> KITE^%09%00%00%00name^KITE%16%00%00%00job^Flies in the wind.%16%00%00%00uses^STORAGE^READ^SCAN%11%00%00%00uses^DISPLAY^OPEN%10%00%00%00library^ABCD1234%09%00%00%00CODE^kite
+< OK^Install KITE, which is new here? It uses STORAGE READ SCAN; DISPLAY OPEN.^4294967295
+> CHECK^CODE
+> BOY^%08%00%00%00name^BOY%17%00%00%00job^Plays with the toy.%0E%00%00%00operation^PLAY%10%00%00%00uses^TOY^GO^SPIN%10%00%00%00library^ABCD1234%08%00%00%00CODE^boy
+< OK^^0
+> CHECK^CODE
+> BOY^%08%00%00%00name^BOY%17%00%00%00job^Plays with the toy.%0E%00%00%00operation^PLAY%10%00%00%00uses^TOY^GO^SPIN%0E%00%00%00uses^FAT^WRITE%10%00%00%00library^ABCD1234%08%00%00%00CODE^boy
+< OK^BOY would now also use FAT WRITE. Install it?^4294967295

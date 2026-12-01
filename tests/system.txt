@@ -19,6 +19,7 @@ type enter system
 type copy outside hi/ to source
 wait 2
 type compile hi
+type y
 wait 8
 type copy code terminal to code
 type copy code storage to code

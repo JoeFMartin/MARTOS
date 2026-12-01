@@ -1308,10 +1308,30 @@ void do_set(const struct request *request, struct builder *reply) {
     reply_carry(reply, carried + chosen_count, (struct text){});
 }
 
-// COPY: writes the chosen records to the file the target names.
+// COPY: writes the chosen records to the file the target names. Asked to check, it
+// asks the module that serves the target, if that is not the storage engine, what the
+// write would do that the user should agree to first: that module's operation CHECK,
+// given the records. A module that has no such operation has nothing to ask.
 void do_copy(const struct request *request, struct builder *reply) {
     struct file file = file_from(record_part(request->record, clause_file, 0, 0));
     struct file to = file_from(record_part(request->record, clause_target, 0, 0));
+    if (record_part(request->record, clause_check, 0, 0).length > 0) {
+        struct text status = {};
+        struct text answer = {};
+        reply_begin(reply);
+        if (text_same(to.server, storage) || !choose(request, file)) {
+            return;
+        }
+        ask_begin(TEXT("CHECK"), to);
+        for (uint64_t index = 0; index < chosen_count; index++) {
+            build_record(&ask, chosen[index]);
+        }
+        if (ask_send(to, &status, &answer)) {
+            build_text(reply, record_part(status, 1, 0, 0));
+            build_field(reply, record_part(status, 2, 0, 0));
+        }
+        return;
+    }
     if (!choose(request, file) || !write_chosen(to, nullptr, request)) {
         reply_error(reply, why);
         return;

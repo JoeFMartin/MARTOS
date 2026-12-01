@@ -28,6 +28,7 @@ operation: ENDED
 operation: TIMER
 operation: ACT
 operation: WRITE
+operation: CHECK
 operation: SWITCH
 operation: CHANGED
 operation: FOUND

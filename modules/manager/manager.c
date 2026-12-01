@@ -1150,6 +1150,68 @@ static struct text take_out(struct text file, struct text identifiers) {
     return identifiers.length > 0 ? send(TEXT("STORAGE"), &ask, &answer) : (struct text){};
 }
 
+// Says whether a module, by its record in the module index, uses another: each value of
+// what it uses is the other module's name and then the operations.
+static bool uses(struct text entry, struct text name) {
+    struct text used = record_part(entry, 5, 0, 0);
+    for (uint64_t value = 1; record_part(used, 0, value, 0).length > 0; value++) {
+        struct text words = record_part(used, 0, value, 0);
+        if (words.length > name.length && words.bytes[name.length] == ' ' &&
+            text_same((struct text){words.bytes, name.length}, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// CHECK: says what writing the records sent, the built forms of modules, to the file
+// CODE would do that the user should agree to first (spec section 13). A module that
+// is new to whoever installs it is one: the reply's line asks, and says which modules
+// the newcomer's declaration lets it call and for what. So is a new version that would
+// call a module the old one did not. Field 2 of the reply's first record is then a
+// number above any limit, as a verb that destroys gives when it is checked; else 0.
+// The declaration alone is enough: the compiler asks before it has made the code.
+void do_check(const struct request *request, struct builder *reply) {
+    static uint8_t said_bytes[800];
+    struct builder said = {.bytes = said_bytes, .capacity = sizeof said_bytes};
+    struct text records = request->records;
+    struct text record = {};
+    struct text index = {};
+    struct text line = {};
+    index_read(&index);
+    while (said.length == 0 && set_next(&records, &record)) {
+        struct text form = record_raw(record);
+        struct text name = record_part(set_find(form, TEXT("name")), 1, 0, 0);
+        struct text had = set_find(index, name);
+        uint64_t listed = 0;
+        build_record(&said, had.length > 0 ? name : TEXT("Install "));
+        build_text(&said, had.length > 0 ? TEXT(" would now also use ") : name);
+        build_text(&said, had.length > 0 ? (struct text){} : TEXT(", which is new here? It uses "));
+        for (struct text rest = form; set_next(&rest, &line);) {
+            if (!text_same(record_part(line, 0, 0, 0), TEXT("uses")) ||
+                (had.length > 0 && uses(had, record_part(line, 1, 0, 0)))) {
+                continue;
+            }
+            build_text(&said, listed++ > 0 ? TEXT("; ") : (struct text){});
+            for (uint64_t word = 1; record_part(line, word, 0, 0).length > 0; word++) {
+                build_text(&said, word > 1 ? TEXT(" ") : (struct text){});
+                build_text(&said, record_part(line, word, 0, 0));
+            }
+        }
+        if (name.length == 0 || (had.length > 0 && listed == 0)) {
+            said.length = 0; // nothing to ask about this one
+        } else {
+            build_text(&said, listed == 0      ? TEXT("no other module.")
+                              : had.length > 0 ? TEXT(". Install it?")
+                                               : TEXT("."));
+        }
+    }
+    build_record(reply, TEXT("OK"));
+    build_field(reply,
+                said.length > 0 ? (struct text){said_bytes + 4, said.length - 4} : (struct text){});
+    build_number(reply, field_mark, said.length > 0 ? UINT32_MAX : 0);
+}
+
 // Says why a module cannot be removed: because the system or another module depends on
 // it, or it is running. Returns nothing if it can be. Its record in the module index
 // is entry; the index, the vocabulary and the running copies are those of the account
@@ -1166,15 +1228,10 @@ static struct text needed(const struct request *request, struct text name, struc
         build_text(&said, name);
     }
     for (index_read(&set); said.length == 0 && set_next(&set, &other);) {
-        struct text uses = record_part(other, 5, 0, 0);
-        for (uint64_t value = 1; record_part(uses, 0, value, 0).length > 0; value++) {
-            struct text words = record_part(uses, 0, value, 0);
-            if (said.length == 0 && words.length > name.length && words.bytes[name.length] == ' ' &&
-                text_same((struct text){words.bytes, name.length}, name)) {
-                build_record(&said, record_part(other, 0, 0, 0));
-                build_text(&said, TEXT(" uses "));
-                build_text(&said, name);
-            }
+        if (uses(other, name)) {
+            build_record(&said, record_part(other, 0, 0, 0));
+            build_text(&said, TEXT(" uses "));
+            build_text(&said, name);
         }
     }
     // A file word may name it as the module that serves the file.
