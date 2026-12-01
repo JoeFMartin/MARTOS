@@ -600,11 +600,12 @@ KEEPER_TYPE = b"MARTINOSKEEPER01"  # where memory moved to disk is kept; modules
 KEEPER_SECTORS = 65536  # 32 MiB
 
 
-def disk_image(boot):
-    """Returns a whole disk: a GPT partition table, the boot partition UEFI firmware
-    starts from, after it the storage area, empty, and last the keeper's area."""
-    last = DISK_SECTORS - 1
-    area_at = BOOT_AT + len(boot) // SECTOR
+def partition_table(boot_sectors, sectors):
+    """Returns what lays out a disk of so many sectors, as pairs of a sector and what
+    goes there: a GPT partition table, with the boot partition UEFI firmware starts
+    from, after it the storage area, and last the keeper's area."""
+    last = sectors - 1
+    area_at = BOOT_AT + boot_sectors
 
     def entry(kind, unique, first, final, name):
         return struct.pack("<16s16sQQQ72s", kind, unique, first, final, 0, name.encode("utf-16-le"))
@@ -626,18 +627,41 @@ def disk_image(boot):
         return fields(zlib.crc32(fields(0))).ljust(SECTOR, b"\0")
 
     # Sector 0 tells software that predates GPT that the whole disk is taken.
-    guard = struct.pack("<446xB3sB3sII48x2s", 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, last, b"\x55\xaa")
+    guard = struct.pack("<446xB3sB3sII48x2s", 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, min(last, 0xFFFFFFFF), b"\x55\xaa")
+    return [(0, guard), (1, header(1, last, 2)), (2, entries), (last - 32, entries), (last, header(last, 1, last - 32))]
+
+
+def disk_image(boot):
+    """Returns a whole disk of the size the build makes one: laid out, with the boot
+    partition filled and the storage area and the keeper's area empty."""
     disk = bytearray(DISK_SECTORS * SECTOR)
-    for sector, content in [
-        (0, guard),
-        (1, header(1, last, 2)),
-        (2, entries),
-        (BOOT_AT, boot),
-        (last - 32, entries),
-        (last, header(last, 1, last - 32)),
-    ]:
+    for sector, content in [*partition_table(len(boot) // SECTOR, DISK_SECTORS), (BOOT_AT, boot)]:
         disk[sector * SECTOR : sector * SECTOR + len(content)] = content
     return bytes(disk)
+
+
+def grow_disk(disk, megabytes):
+    """Makes a disk bigger, where it is, to so many megabytes; one that is that big
+    already is left alone. The room goes to the storage area, which the storage engine
+    takes in when it next opens the disk (modules/storage/blocks.c); the keeper's area
+    moves to the new end, empty, as it is whenever the machine is off. Returns why it
+    could not be done, or nothing."""
+    sectors = megabytes * 1024 * 1024 // SECTOR
+    try:
+        with open(disk, "r+b") as file:
+            if sectors <= file.seek(0, 2) // SECTOR:
+                return ""
+            file.seek(2 * SECTOR)
+            first, last = struct.unpack_from("<QQ", file.read(128), 32)
+            if first != BOOT_AT:
+                return "the disk is laid out another way than this build lays one out"
+            file.truncate(sectors * SECTOR)
+            for sector, content in partition_table(last + 1 - first, sectors):
+                file.seek(sector * SECTOR)
+                file.write(content)
+    except PermissionError:
+        return "the disk is in use: is MartinOS still running?"
+    return ""
 
 
 def records_of(records):

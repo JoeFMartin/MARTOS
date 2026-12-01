@@ -1,11 +1,13 @@
-"""Starts MartinOS in QEMU:  py run.py [window] [fresh] [stick] [extra QEMU options]
+"""Starts MartinOS in QEMU:  py run.py [window] [fresh] [stick] [disk N] [extra QEMU options]
 
 The machine's disk is disk.img, beside this file: it is yours, and what you make on it
 stays. It is made from the built image the first time; after that, when the system has
 been built again, the disk is brought up to the build before the machine starts: the
 system's own files and modules are replaced and everything else on the disk is kept. A
 copy of the disk as it was is left in backups. "py run.py fresh" starts over with a new
-disk (the old one goes to backups too).
+disk (the old one goes to backups too). The disk is 128 megabytes unless it is told to
+be bigger: "py run.py disk 1024" makes it 1024 megabytes, keeping what is on it (a copy
+goes to backups first). A disk is never made smaller.
 
 The system fills this computer's main screen, at the screen's own resolution: QEMU's
 keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back.
@@ -23,7 +25,7 @@ import shutil
 import subprocess
 import sys
 
-from build import BUILD, IMAGE, ROOT, stick_image, tool, update_disk
+from build import BUILD, IMAGE, ROOT, grow_disk, stick_image, tool, update_disk
 
 SERIAL_LOG = BUILD / "serial.log"
 DISK = ROOT / "disk.img"  # the machine's disk, which builds leave alone
@@ -101,9 +103,24 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800)):
 
 
 if __name__ == "__main__":
-    asked = [word for word in sys.argv[1:] if word in ("window", "fresh", "stick")]
-    extra = [word for word in sys.argv[1:] if word not in asked]
+    words = sys.argv[1:]
+    megabytes = 0
+    if "disk" in words:
+        at = words.index("disk")
+        if at + 1 == len(words) or not words[at + 1].isdigit():
+            sys.exit("Say how many megabytes: py run.py disk 1024")
+        megabytes = int(words[at + 1])
+        del words[at : at + 2]
+    asked = [word for word in words if word in ("window", "fresh", "stick")]
+    extra = [word for word in words if word not in asked]
     disk = own_disk("fresh" in asked)
+    if megabytes * 1024 * 1024 > disk.stat().st_size:
+        BACKUPS.mkdir(exist_ok=True)
+        shutil.copyfile(disk, BACKUPS / "disk-before-bigger.img")
+        why = grow_disk(disk, megabytes)
+        if why:
+            sys.exit(f"The disk could not be made bigger: {why}")
+        print(f"The disk is now {megabytes} megabytes; what was on it is kept")
     if "stick" in asked and not (ROOT / "share.img").exists():
         (ROOT / "share").mkdir(exist_ok=True)
         (ROOT / "share.img").write_bytes(stick_image(ROOT / "share"))

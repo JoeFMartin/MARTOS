@@ -3,7 +3,8 @@
 First each module alone: every file in tests/<module>/ is run through that module on
 this computer, with a stand-in for the core (tools/standin.c) and a copy of the built disk.
 A line "restart" in such a file starts the module afresh, with the disk as it was left;
-"restart" and another module's name carries on with that module instead.
+"restart" and another module's name carries on with that module instead. A line "grow"
+and a number, at the start of such a part, first makes the disk that many megabytes.
 
 Then every module again, as the system's own compiler builds it: the compiler module,
 run the same way, compiles each module from the source on the built disk, and the
@@ -28,7 +29,7 @@ import subprocess
 import sys
 import time
 
-from build import BUILD, IMAGE, ROOT, own_compiled, stick_image
+from build import BUILD, IMAGE, ROOT, grow_disk, own_compiled, stick_image
 from run import SERIAL_LOG, command
 
 SECONDS = 60  # how long the system gets to say everything
@@ -69,6 +70,10 @@ def run_tests(tests, program_of, label="", environment=None):
         # Split at the restart lines: the parts, with a module's name or None between them.
         parts = re.split(r"\nrestart(?: (\w+))?\n", test.read_text())
         for part, module in zip(parts[::2], [None, *parts[1::2]]):
+            grown = re.match(r"grow (\d+)\n", part)
+            if grown:
+                grow_disk(disk, int(grown.group(1)))
+                part = part[grown.end() :]
             result = run(program_of(module or test.parent.name), part, disk, environment)
             print(f"{test.relative_to(ROOT)}{label}: {result.stdout.strip() or 'stopped early'}")
             if result.returncode != 0:
