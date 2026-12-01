@@ -46,6 +46,19 @@
 < OK^385
 
 # Sentences joined by THEN: the records of one take the place of the next one's file.
+# DOWN after a name of BY puts the greatest first. A date is compared as it is written.
+> SENTENCE^LIST ORDERS BY QUANTITY DOWN QUANTITY CUSTOMER
+< OK^
+< QUANTITY  CUSTOMER^HEADING
+<      250  C117
+<      120  C117
+<       15  C204
+> SENTENCE^list orders with date > 2024-03-02 by customer descending by quantity customer quantity
+< OK^
+< CUSTOMER  QUANTITY^HEADING
+< C204            15
+< C117           120
+
 # BY makes groups of the records: a total, or a count, for each, and one for them all.
 > SENTENCE^SUM ORDERS QUANTITY BY CUSTOMER
 < OK^

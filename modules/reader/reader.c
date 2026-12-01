@@ -415,6 +415,11 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             at = value_at;
         } else if (text_same(role, TEXT("ORDER")) && at + 1 < end) {
             add_value(&clauses[clause_order], words[++at].capitals);
+            // DOWN after the name puts the greatest first.
+            if (at + 1 < end && text_same(role_of(&words[at + 1]), TEXT("DOWN"))) {
+                build_part(&clauses[clause_order], subvalue_mark, TEXT("DOWN"));
+                at++;
+            }
         } else if (text_same(role, TEXT("TARGET")) && at + 1 < end) {
             struct text to_file = file_reference(&words[at + 1]);
             // A plain word that is no file yet is taken as the name of a file to be.

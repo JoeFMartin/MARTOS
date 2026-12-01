@@ -21,7 +21,8 @@ enum clause {
     clause_records,   // identifiers, as values
     clause_selection, // conditions, as values; each is, as subvalues, AND or OR (empty
                       // for the first), a name, one of EQ NE GT LT GE LE, and what to compare with
-    clause_order,     // names to sort by, as values
+    clause_order,     // names to sort by, as values; each may have DOWN as a second
+                      // subvalue, to put the greatest first
     clause_names,     // names to show or act on, as values
     clause_target,    // where the result goes, or the new value
     clause_settings,  // values of the module's parameters for this run; each a name and a value

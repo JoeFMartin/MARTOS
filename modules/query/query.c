@@ -428,14 +428,17 @@ static bool selected(struct text record, struct text selection, bool *bad) {
     return result;
 }
 
-// Sorts the chosen records by the names of the order clause, by merging.
+// Sorts the chosen records by the names of the order clause, by merging: the least
+// first, or for a name with DOWN the greatest.
 static bool sort(struct text order) {
     struct meaning keys[8];
+    bool down[8];
     uint64_t key_count = 0;
     for (; key_count < 8 && record_part(order, 0, key_count + 1, 0).length > 0; key_count++) {
-        if (!meaning_of(record_part(order, 0, key_count + 1, 0), &keys[key_count])) {
+        if (!meaning_of(record_part(order, 0, key_count + 1, 1), &keys[key_count])) {
             return false;
         }
+        down[key_count] = text_same(record_part(order, 0, key_count + 1, 2), TEXT("DOWN"));
     }
     for (uint64_t width = 1; key_count > 0 && width < chosen_count; width *= 2) {
         for (uint64_t start = 0; start < chosen_count; start += 2 * width) {
@@ -449,6 +452,7 @@ static bool sort(struct text order) {
                      key < key_count && difference == 0 && left < middle && right < end; key++) {
                     difference = compare(value_of(chosen[left], &keys[key]),
                                          value_of(chosen[right], &keys[key]), keys[key].number);
+                    difference = down[key] ? -difference : difference;
                 }
                 spare[to] = left < middle && (right >= end || difference <= 0) ? chosen[left++]
                                                                                : chosen[right++];
@@ -1008,7 +1012,7 @@ static void tally(const struct request *request, struct builder *reply, struct t
     uint64_t row_count = 0;
     memset(totals, 0, sizeof totals);
     for (; keys < 8 && record_part(order, 0, keys + 1, 0).length > 0; keys++) {
-        if (!meaning_of(record_part(order, 0, keys + 1, 0), &columns[keys])) {
+        if (!meaning_of(record_part(order, 0, keys + 1, 1), &columns[keys])) {
             reply_error(reply, why);
             return;
         }
