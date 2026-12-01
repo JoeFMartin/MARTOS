@@ -505,6 +505,15 @@ static struct text start_from_disk(void) {
         why = load(record_part(entry, 0, 0, 0), &module);
         why = why.length > 0 ? why : give(device, record_part(entry, 0, 0, 0), module);
     }
+    // Every module started before its settings could be read gets them now, and so
+    // does the core: before the modules that drive nothing are started, which may ask
+    // things of those at once, and are to find them as they were set.
+    for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
+        if (running[place][0] != 0) {
+            settle(name_of(running[place]));
+        }
+    }
+    settle(TEXT("CORE"));
     for (struct text rest = index; why.length == 0 && set_next(&rest, &entry);) {
         struct text name = record_part(entry, 0, 0, 0);
         if (text_same(record_part(entry, 3, 0, 0), TEXT("yes")) && running_place(name) == nullptr &&
@@ -513,14 +522,6 @@ static struct text start_from_disk(void) {
             why = why.length > 0 ? why : start_plain(name, module);
         }
     }
-    // Every module started before its settings could be read gets them now, and so
-    // does the core.
-    for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
-        if (running[place][0] != 0 && !text_same(name_of(running[place]), TEXT("TERMINAL"))) {
-            settle(name_of(running[place]));
-        }
-    }
-    settle(TEXT("CORE"));
     return why;
 }
 

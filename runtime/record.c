@@ -93,6 +93,33 @@ uint64_t text_number(struct text text) {
     return number;
 }
 
+struct text text_time(uint64_t seconds) {
+    static uint8_t bytes[32];
+    struct builder shown = {.bytes = bytes, .capacity = sizeof bytes};
+    // The date: days counted in the calendar's cycles of 400 years, and each year
+    // from March, so that a leap day comes last.
+    uint64_t days = seconds / 86400 + 719468;
+    uint64_t in_cycle = days % 146097;
+    uint64_t year = (in_cycle - in_cycle / 1460 + in_cycle / 36524 - in_cycle / 146096) / 365;
+    uint64_t in_year = in_cycle - (365 * year + year / 4 - year / 100);
+    uint64_t month = (5 * in_year + 2) / 153;
+    const uint64_t parts[] = {
+        days / 146097 * 400 + year + (month >= 10 ? 1 : 0),
+        month < 10 ? month + 3 : month - 9,
+        in_year - (153 * month + 2) / 5 + 1,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    };
+    build_record(&shown, (struct text){});
+    for (uint64_t part = 0; part < 6; part++) {
+        build_text(&shown, (struct text){(const uint8_t *)&" -- ::"[part], part > 0 ? 1 : 0});
+        build_text(&shown, parts[part] < 10 ? TEXT("0") : (struct text){});
+        build_number(&shown, 0, parts[part]);
+    }
+    return (struct text){bytes + 4, shown.length - 4};
+}
+
 int64_t text_amount(struct text text) {
     int64_t value = 0;
     int64_t scale = 0;

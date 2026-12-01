@@ -1,0 +1,13 @@
+name: DESKTOP
+job: Shows the desktop's bar and dock, and starts and brings forward programs from them.
+startup: yes
+account: default
+priority: interactive
+uses: DISPLAY OPEN FRAME SCAN WRITE
+uses: READER SENTENCE
+uses: STORAGE SCAN
+uses: CORE TIME TIMER
+operation: BEGIN
+operation: TIMER
+operation: POINTER
+operation: KEY

@@ -22,9 +22,9 @@ from GAME
 < WINDOW^3^200^100^16^16
 > SCAN^WINDOWS
 < OK
-< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^
-< 2^Sketch^SKETCH^HOME^48^70^480^320^2^
-< 3^A game^GAME^HOME^80^102^200^100^3^YES
+< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^^
+< 2^Sketch^SKETCH^HOME^48^70^480^320^2^^
+< 3^A game^GAME^HOME^80^102^200^100^3^YES^
 
 # Pressing on a window brings it to the front and gives it the keyboard. The pointer
 # starts at the top left corner.
@@ -38,7 +38,7 @@ from HID
 from GAME
 > READ^WINDOWS^2
 < OK
-< 2^Sketch^SKETCH^HOME^48^70^480^320^4^YES
+< 2^Sketch^SKETCH^HOME^48^70^480^320^4^YES^
 
 # The window with the keyboard copies text and is given it back to paste; no other is,
 # so that a program in the background cannot read what the user copies. A key reaches
@@ -86,7 +86,7 @@ from HID
 from GAME
 > READ^WINDOWS^2
 < OK
-< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES
+< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES^
 
 # A sentence can do the same: writing the record moves and resizes the window.
 > WRITE^WINDOWS
@@ -94,7 +94,7 @@ from GAME
 < OK
 > READ^WINDOWS^3
 < OK
-< 3^A game^GAME^HOME^300^400^250^100^3^
+< 3^A game^GAME^HOME^300^400^250^100^3^^
 
 # Another account sees none of them, and deleting a record closes its window.
 = JOE
@@ -107,5 +107,5 @@ from GAME
 < OK
 > SCAN^WINDOWS
 < OK
-< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^
-< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES
+< 1^Terminal^TERMINAL^HOME^0^0^1280^800^1^^
+< 2^Sketch^SKETCH^HOME^148^120^502^320^6^YES^

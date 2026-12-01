@@ -829,7 +829,11 @@ static void core_operation(struct copy *caller, struct span request) {
         // POWER: the end of shutting down (spec section 8). Field 1 is OFF or RESTART;
         // fields 2 to 4 are the I/O port to write to, the value, and how many bytes
         // it is, as the device finder read them from the firmware's tables.
-        arch_serial_write(TEXT("MartinOS stopped\n"));
+        // What is said last tells whoever started the machine which of the two it is:
+        // a machine that hosts this one may have to be started again from outside.
+        arch_serial_write(text_same(record_part(record, 1, 0, 0), TEXT("RESTART"))
+                              ? TEXT("MartinOS restarting\n")
+                              : TEXT("MartinOS stopped\n"));
         arch_power(text_same(record_part(record, 1, 0, 0), TEXT("RESTART")),
                    text_number(record_part(record, 2, 0, 0)),
                    text_number(record_part(record, 3, 0, 0)),

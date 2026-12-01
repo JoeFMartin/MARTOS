@@ -105,8 +105,21 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800), fast=False):
         *("-chardev", f"stdio,id=serial,logfile={SERIAL_LOG}"),
         *("-serial", "chardev:serial"),
         *(["-accel", {"win32": "whpx", "linux": "kvm", "darwin": "hvf"}.get(sys.platform, "tcg"), "-accel", "tcg"] if fast else []),
+        # Run so, QEMU cannot always restart the machine itself: it ends instead, and
+        # whoever started it starts it again (see started).
+        *(["-no-reboot"] if fast else []),
         *extra,
     ]
+
+
+def started(line):
+    """Runs the machine until it is turned off: when the system restarts itself, which
+    it says last of all on the serial port, QEMU is started again. Returns how QEMU ended."""
+    while True:
+        code = subprocess.run(line).returncode
+        said = SERIAL_LOG.read_text(errors="replace").split() if SERIAL_LOG.exists() else []
+        if code != 0 or said[-2:] != ["MartinOS", "restarting"]:
+            return code
 
 
 if __name__ == "__main__":
@@ -133,7 +146,7 @@ if __name__ == "__main__":
         (ROOT / "share.img").write_bytes(stick_image(ROOT / "share"))
         print("A stick that can be written to: share.img, holding what the folder share holds")
     if "window" in asked:
-        sys.exit(subprocess.run(command(*extra, image=disk, fast=True)).returncode)
+        sys.exit(started(command(*extra, image=disk, fast=True)))
     # QEMU's other kind of window (GTK) shows a full screen a few rows too low, which
     # hides the input line; this kind shows it pixel for pixel.
-    sys.exit(subprocess.run(command("-display", "sdl", "-full-screen", *extra, image=disk, screen=screen_size(), fast=True)).returncode)
+    sys.exit(started(command("-display", "sdl", "-full-screen", *extra, image=disk, screen=screen_size(), fast=True)))

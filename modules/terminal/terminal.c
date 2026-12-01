@@ -373,10 +373,12 @@ void do_begin(const struct request *request, struct builder *reply) {
     struct builder open = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text why = {};
     (void)request;
+    // The whole screen, where the terminal is the ground (the display's parameter
+    // GROUND); under a desktop, a window of this size.
     build_record(&open, TEXT("OPEN"));
     build_field(&open, TEXT("Terminal"));
-    build_field(&open, (struct text){});
-    build_field(&open, (struct text){});
+    build_number(&open, field_mark, 920);
+    build_number(&open, field_mark, 560);
     build_number(&open, field_mark, kept_lines);
     build_number(&open, field_mark, margin);
     struct text answer = module_call(TEXT("DISPLAY"), built(&open));

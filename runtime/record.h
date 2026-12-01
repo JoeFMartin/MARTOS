@@ -50,6 +50,10 @@ uint64_t text_word(struct text text, uint64_t at, bool forward);
 // "Appearance"), and returns its code point.
 uint32_t text_character(struct text *text);
 
+// A time is kept as the seconds since the start of 1970. Returns it as it is shown, a
+// date and a time of day like 2024-03-05 14:07:09, in memory that the next call uses again.
+struct text text_time(uint64_t seconds);
+
 // Records hold only text, so a number is its decimal digits.
 uint64_t text_number(struct text text);
 // A number that may have a sign and a fraction, in whole ten-thousandths.

@@ -75,6 +75,11 @@ static uint64_t glyph_used;
 
 constexpr uint64_t most_windows = 16;
 constexpr uint64_t frame_room = 1 << 18;
+// Where a window is and how big.
+struct place {
+    int64_t x, y, wide, high;
+};
+
 struct window {
     uint64_t number; // 0 when this place is free
     uint8_t owner[32];
@@ -87,7 +92,10 @@ struct window {
     uint64_t raised;          // the window raised last is in front
     uint32_t *pixels;         // its picture: what its last frame draws, a row after a row
     uint64_t room;            // how many pixels the memory at pixels can hold
-    bool redo; // the picture is of another size, or other colours: all of it is to be drawn
+    bool redo;  // the picture is of another size, or other colours: all of it is to be drawn
+    bool small; // made smallest: out of sight until it is asked for again
+    bool large; // made largest: it fills the work area,
+    struct place before; // and this is where it was, and how big, before that
     uint64_t frame_length;
     uint8_t frame[frame_room]; // its last frame: a set of drawing instructions
 };
@@ -95,9 +103,14 @@ static struct window windows[most_windows];
 constexpr int64_t close_mark = 20; // how far in from a strip's right end its close mark is
 static struct window *terminal;    // the window that is the whole screen
 static struct window *focus;       // the window that has the keyboard
-static int64_t kept_clear;         // the height at the bottom that windows never cover:
-static int64_t kept_rows;          // so many lines of text, as the terminal asked,
-static int64_t kept_margin;        // and the margin under them
+// The window that is the whole screen is the ground's: the module the parameter GROUND
+// names, the terminal or the desktop. It may keep some of the screen's edges for what
+// it always shows there; the rest is the work area, which windows stay within.
+static int64_t kept_top;    // the height at the top that windows never cover,
+static int64_t kept_left;   // and the width at the left;
+static int64_t kept_clear;  // the height at the bottom that windows never cover:
+static int64_t kept_rows;   // so many lines of text, as the terminal asked,
+static int64_t kept_margin; // and the margin under them
 static uint64_t numbers;
 static uint64_t raises;
 
@@ -484,6 +497,8 @@ static void mend(void) {
     int64_t right = spoiled.right > width ? width : spoiled.right;
     int64_t bottom = spoiled.bottom > height ? height : spoiled.bottom;
     int64_t above = bottom < height - kept_clear ? bottom : height - kept_clear;
+    int64_t within_left = left > kept_left ? left : kept_left;
+    int64_t within_top = top > kept_top ? top : kept_top;
     spoiled.right = spoiled.left = 0;
     if (picture == nullptr || left >= right || top >= bottom) {
         pointer_show(false);
@@ -498,8 +513,8 @@ static void mend(void) {
     for (uint64_t drawn = 0, after = 0; drawn < most_windows; drawn++) {
         const struct window *next = nullptr;
         for (const struct window *window = windows; window < windows + most_windows; window++) {
-            if (window->number != 0 && window != terminal && window->raised > after &&
-                (next == nullptr || window->raised < next->raised)) {
+            if (window->number != 0 && window != terminal && !window->small &&
+                window->raised > after && (next == nullptr || window->raised < next->raised)) {
                 next = window;
             }
         }
@@ -507,12 +522,21 @@ static void mend(void) {
             break;
         }
         after = next->raised;
-        draw_on(picture, width, left, top, right, above);
+        draw_on(picture, width, within_left, within_top, right, above);
         fill(next->x - 1, next->y - strip - 1, next->wide + 2, next->high + strip + 2, dimmed);
         fill(next->x, next->y - strip, next->wide, strip, next == focus ? highlight : dimmed);
-        clip.right = right < next->x + next->wide ? right : next->x + next->wide;
+        // The strip's marks, from its end: close, make largest, make smallest.
+        int64_t marks = next->x + next->wide - 3 * close_mark;
+        int64_t middle = next->y - strip / 2;
+        clip.right = right < marks ? right : marks;
         write(next->x + 6, next->y - strip + 3, text_colour,
               (struct text){next->title, next->title_length});
+        clip.right = right < next->x + next->wide ? right : next->x + next->wide;
+        fill(marks + 4, middle + 4, close_mark - 8, 2, text_colour);
+        fill(marks + close_mark + 4, middle - 5, close_mark - 8, 2, text_colour);
+        fill(marks + close_mark + 4, middle + 4, close_mark - 8, 2, text_colour);
+        fill(marks + close_mark + 4, middle - 5, 2, 10, text_colour);
+        fill(marks + 2 * close_mark - 6, middle - 5, 2, 10, text_colour);
         write(next->x + next->wide - close_mark, next->y - strip + 3, text_colour, TEXT("x"));
         place(next);
     }
@@ -532,7 +556,8 @@ static void mend(void) {
         // The newest alert, on the line above the input line, in front of everything.
         uint8_t bytes[200];
         struct builder line = {.bytes = bytes, .capacity = sizeof bytes};
-        int64_t at = terminal != nullptr ? height - kept_clear : height - cell_high;
+        int64_t at =
+            terminal != nullptr && kept_clear > 0 ? height - kept_clear : height - cell_high;
         build_record(&line, (struct text){alerts[newest].text, alerts[newest].length});
         if (alerts[newest].times > 1) {
             build_text(&line, TEXT(" (x"));
@@ -661,6 +686,8 @@ static void tell(const struct window *window, struct text what) {
 }
 
 // Closes a window, and tells its owner: the request CLOSED.
+static struct window *front(void);
+
 static void shut(struct window *window) {
     tell(window, TEXT("CLOSED"));
     spoil_window(window);
@@ -672,7 +699,11 @@ static void shut(struct window *window) {
             pictures[index].window == window->number ? 0 : pictures[index].window;
     }
     window->number = 0;
-    focus = focus == window ? terminal : focus;
+    bool desk =
+        terminal != nullptr &&
+        !text_same((struct text){terminal->owner, terminal->owner_length}, TEXT("TERMINAL"));
+    focus = focus != window ? focus : desk ? front() : terminal;
+    spoil_window(focus);
     taken = taken == window ? nullptr : taken;
 }
 
@@ -761,11 +792,6 @@ static void load_font(void) {
 
 static void confine(struct window *window);
 
-// Where a window is and how big.
-struct place {
-    int64_t x, y, wide, high;
-};
-
 // A window may be of another size than it was: then its picture is too, and its frame
 // is drawn again. A window that cannot have the memory for that stays as it was.
 // Returns whether the size changed.
@@ -785,10 +811,65 @@ static bool resized(struct window *window, const struct place *was) {
     return true;
 }
 
+// The window in front of those in sight, to have the keyboard when another loses it;
+// the ground's, if there is none.
+static struct window *front(void) {
+    struct window *found = terminal;
+    for (struct window *window = windows; window < windows + most_windows; window++) {
+        if (window->number != 0 && window != terminal && !window->small &&
+            (found == terminal || window->raised > found->raised)) {
+            found = window;
+        }
+    }
+    return found;
+}
+
+// Puts a window out of sight, or brings it back, in front and with the keyboard.
+static void show(struct window *window, bool shown) {
+    spoil_window(window);
+    spoil_window(focus);
+    window->small = !shown;
+    window->raised = shown ? ++raises : window->raised;
+    focus = shown ? window : front();
+    spoil_window(focus);
+}
+
+// Makes a window fill the work area, or gives it back the place and size it had.
+static void enlarge(struct window *window, bool large) {
+    struct place was = {.x = window->x, .y = window->y, .wide = window->wide, .high = window->high};
+    if (window->large == large) {
+        return;
+    }
+    spoil_window(window);
+    if (large) {
+        window->before = was;
+        window->x = kept_left;
+        window->y = kept_top + strip;
+        window->wide = width - kept_left;
+        window->high = height - kept_clear - kept_top - strip;
+    } else {
+        window->x = window->before.x;
+        window->y = window->before.y;
+        window->wide = window->before.wide;
+        window->high = window->before.high;
+    }
+    window->large = large;
+    confine(window);
+    if (resized(window, &was)) {
+        tell(window, TEXT("RESIZED"));
+    } else {
+        window->large = !large; // there was no memory for a picture of that size
+    }
+    spoil_window(window);
+}
+
 // OPEN: opens a window for the calling module. Field 1 is its title, fields 2 and 3
-// the width and height it would like. The terminal's window is the whole screen, and
-// its field 4 is how many lines of text at the bottom must always stay in view, with
-// the margin under them that its field 5 gives, in pixels. The reply's
+// the width and height it would like. The window of the module the parameter GROUND
+// names is the whole screen, behind every other: its field 4 is how many lines of text
+// at the bottom must always stay in view, with the margin under them that its field 5
+// gives, in pixels, and its fields 6 and 7 how much of the top and of the left it
+// keeps for itself. A module that would open the ground's window or none says GROUND
+// in field 8, and is refused if the ground is another's. The reply's
 // record WINDOW holds the window's number, its width and height, and the width and
 // height of a character.
 void do_open(const struct request *request, struct builder *reply) {
@@ -806,7 +887,12 @@ void do_open(const struct request *request, struct builder *reply) {
     for (const struct window *other = windows; other < windows + most_windows; other++) {
         open_already += other->number != 0 && other != terminal ? 1 : 0;
     }
-    bool terminals = text_same(request->module, TEXT("TERMINAL")) && terminal == nullptr;
+    bool terminals = text_same(request->module, parameter_ground) && terminal == nullptr;
+    if (!terminals && text_same(record_part(request->record, 8, 0, 0), TEXT("GROUND"))) {
+        reply_error(reply, TEXT("The whole screen is another module's: the display's parameter "
+                                "GROUND says whose."));
+        return;
+    }
     window->number = ++numbers;
     window->owner_length =
         request->module.length < sizeof window->owner ? request->module.length : 0;
@@ -821,6 +907,7 @@ void do_open(const struct request *request, struct builder *reply) {
     window->raised = ++raises;
     window->x = window->y = 0;
     window->redo = true;
+    window->small = window->large = false;
     if (terminals) {
         terminal = window;
         window->wide = width;
@@ -828,17 +915,26 @@ void do_open(const struct request *request, struct builder *reply) {
         kept_rows = number(request->record, 4);
         kept_margin =
             record_part(request->record, 5, 0, 0).length > 0 ? number(request->record, 5) : 8;
-        kept_clear = cell_high == 0 ? 0 : kept_rows * cell_high + kept_margin;
+        kept_clear = cell_high == 0 || kept_rows == 0 ? 0 : kept_rows * cell_high + kept_margin;
+        kept_top = number(request->record, 6);
+        kept_left = number(request->record, 7);
+        // Windows open already come within the work area.
+        for (struct window *other = windows; other < windows + most_windows; other++) {
+            if (other->number != 0 && other != window) {
+                confine(other);
+            }
+        }
+        spoil_all();
     } else {
         // Where a window first appears is the parameter PLACEMENT: CENTRE, or else
         // each a little down and right of the one before.
         window->wide = number(request->record, 2) > 0 ? number(request->record, 2) : width / 2;
         window->high = number(request->record, 3) > 0 ? number(request->record, 3) : height / 2;
-        window->x = 48 + 32 * (int64_t)(open_already % 8);
-        window->y = 48 + strip + 32 * (int64_t)(open_already % 8);
+        window->x = kept_left + 48 + 32 * (int64_t)(open_already % 8);
+        window->y = kept_top + 48 + strip + 32 * (int64_t)(open_already % 8);
         if (text_same(parameter_placement, TEXT("CENTRE"))) {
-            window->x = (width - window->wide) / 2;
-            window->y = (height - kept_clear - window->high + strip) / 2;
+            window->x = kept_left + (width - kept_left - window->wide) / 2;
+            window->y = kept_top + (height - kept_clear - kept_top - window->high + strip) / 2;
         }
     }
     confine(window);
@@ -904,7 +1000,11 @@ void do_key(const struct request *request, struct builder *reply) {
     uint8_t bytes[128];
     struct builder key = {.bytes = bytes, .capacity = sizeof bytes};
     (void)reply;
-    if (text_same(record_part(request->record, 2, 0, 0), parameter_reservedkey)) {
+    if (text_same(record_part(request->record, 2, 0, 0), parameter_reservedkey) &&
+        terminal != nullptr &&
+        text_same((struct text){terminal->owner, terminal->owner_length}, TEXT("TERMINAL"))) {
+        // The reserved key gives the keyboard back to the terminal, where the terminal
+        // is the ground; under a desktop the key is the program's, like any other.
         spoil_window(focus);
         focus = terminal;
         mend();
@@ -1036,9 +1136,13 @@ void do_alert(const struct request *request, struct builder *reply) {
 //     ALERT   an alert not yet acknowledged: its event, how often, its text and account
 void do_give(const struct request *request, struct builder *reply) {
     static uint8_t bytes[1 << 20];
-    const uint64_t screen_numbers[] = {(uint64_t)kept_clear, numbers, raises,
+    const uint64_t screen_numbers[] = {(uint64_t)kept_clear,
+                                       numbers,
+                                       raises,
                                        focus == nullptr ? 0 : focus->number,
-                                       terminal == nullptr ? 0 : terminal->number};
+                                       terminal == nullptr ? 0 : terminal->number,
+                                       (uint64_t)kept_top,
+                                       (uint64_t)kept_left};
     if (!text_same(request->module, TEXT("MANAGER"))) {
         reply_error(reply, TEXT("Only the manager may ask that."));
         return;
@@ -1095,6 +1199,8 @@ void do_take(const struct request *request, struct builder *reply) {
             raises = (uint64_t)number(record, 3);
             with_keyboard = (uint64_t)number(record, 4);
             whole_screen = (uint64_t)number(record, 5);
+            kept_top = number(record, 6);
+            kept_left = number(record, 7);
         } else if (text_same(kind, TEXT("WINDOW")) &&
                    (window == nullptr || window + 1 < windows + most_windows)) {
             struct text owner = record_part(record, 2, 0, 0);
@@ -1156,12 +1262,21 @@ static void confine(struct window *window) {
     if (window == terminal) {
         return;
     }
-    window->wide = window->wide < least ? least : window->wide > width ? width : window->wide;
-    window->high = window->high < least ? least : window->high > height ? height : window->high;
+    int64_t room_wide = width - kept_left;
+    int64_t room_high = height - kept_clear - kept_top - strip;
+    window->wide = window->wide < least       ? least
+                   : window->wide > room_wide ? room_wide
+                                              : window->wide;
+    window->high = window->high < least       ? least
+                   : window->high > room_high ? room_high
+                                              : window->high;
     window->x = window->x > width - least ? width - least : window->x;
-    window->x = window->x < least - window->wide ? least - window->wide : window->x;
+    // A window may hang off the screen's left edge, but not under what the ground
+    // keeps there.
+    int64_t leftmost = kept_left > 0 ? kept_left : least - window->wide;
+    window->x = window->x < leftmost ? leftmost : window->x;
     window->y = window->y > height - kept_clear - least ? height - kept_clear - least : window->y;
-    window->y = window->y < strip ? strip : window->y;
+    window->y = window->y < kept_top + strip ? kept_top + strip : window->y;
 }
 
 // Posts a window's owner what the pointer does over the window's contents: POINTER,
@@ -1203,7 +1318,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
     pointer_y = pointer_y < 0 ? 0 : pointer_y >= height ? height - 1 : pointer_y;
     // The window under the pointer: the one in front, with its strip and edges.
     for (struct window *window = windows; window < windows + most_windows; window++) {
-        if (window->number != 0 && window != terminal && pointer_y < height - kept_clear &&
+        if (window->number != 0 && window != terminal && !window->small &&
+            pointer_y < height - kept_clear && pointer_x >= kept_left && pointer_y >= kept_top &&
             pointer_x >= window->x - edge && pointer_x < window->x + window->wide + edge &&
             pointer_y >= window->y - strip - edge && pointer_y < window->y + window->high + edge &&
             (over == nullptr || window->raised > over->raised)) {
@@ -1215,13 +1331,24 @@ void do_pointer(const struct request *request, struct builder *reply) {
     if (held && !pointer_held) {
         spoil_window(focus);
         spoil_window(over);
-        focus = over == nullptr ? terminal : over;
+        // The keyboard goes to the window pressed on, or to the ground if none is; but
+        // a press on what the ground keeps of the screen's edges leaves it where it is.
+        if (over != nullptr || (pointer_x >= kept_left && pointer_y >= kept_top)) {
+            focus = over == nullptr ? terminal : over;
+        }
+        bool on_marks = over != nullptr && pointer_y < over->y && pointer_y >= over->y - strip &&
+                        pointer_x < over->x + over->wide;
         if (over == nullptr) {
-            // Nothing to take hold of.
-        } else if (pointer_y < over->y && pointer_y >= over->y - strip &&
-                   pointer_x >= over->x + over->wide - close_mark - edge &&
-                   pointer_x < over->x + over->wide) {
+            // Nothing to take hold of: the press is the ground's.
+            if (terminal != nullptr) {
+                pass_pointer(terminal, TEXT("DOWN"), 0);
+            }
+        } else if (on_marks && pointer_x >= over->x + over->wide - close_mark - edge) {
             shut(over);
+        } else if (on_marks && pointer_x >= over->x + over->wide - 2 * close_mark) {
+            enlarge(over, !over->large);
+        } else if (on_marks && pointer_x >= over->x + over->wide - 3 * close_mark) {
+            show(over, false);
         } else {
             over->raised = ++raises;
             taken = inside ? nullptr : over;
@@ -1270,6 +1397,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
             tell(taken, TEXT("RESIZED"));
         } else if (taken == nullptr && inside) {
             pass_pointer(over, TEXT("UP"), 0);
+        } else if (taken == nullptr && over == nullptr && terminal != nullptr) {
+            pass_pointer(terminal, TEXT("UP"), 0);
         }
         taken = nullptr;
     } else if (inside) {
@@ -1354,6 +1483,9 @@ static void serve(const struct request *request, struct builder *reply) {
         }
         build_number(reply, field_mark, window->raised);
         build_field(reply, window == focus ? TEXT("YES") : (struct text){});
+        build_field(reply, window->small   ? TEXT("SMALL")
+                           : window->large ? TEXT("LARGE")
+                                           : (struct text){});
     }
     if (closing) {
         mend();
@@ -1393,12 +1525,22 @@ void do_write(const struct request *request, struct builder *reply) {
             window->raised = (uint64_t)number(record, 8);
             raises = window->raised > raises ? window->raised : raises;
         }
-        if (text_same(record_part(record, 9, 0, 0), TEXT("YES"))) {
-            spoil_window(focus);
-            focus = window;
-        }
         if (resized(window, &was)) {
             tell(window, TEXT("RESIZED"));
+        }
+        // Field 10 is how it is shown: SMALL, out of sight; LARGE, filling the work
+        // area; NORMAL, in sight and of the size it had before it was made largest.
+        // Given the keyboard, a window comes into sight and to the front.
+        struct text shown = record_part(record, 10, 0, 0);
+        bool sized = text_same(shown, TEXT("LARGE")) || text_same(shown, TEXT("NORMAL"));
+        if (sized) {
+            enlarge(window, text_same(shown, TEXT("LARGE")));
+        }
+        if (text_same(shown, TEXT("SMALL"))) {
+            show(window, false);
+        } else if (text_same(record_part(record, 9, 0, 0), TEXT("YES")) ||
+                   (sized && window->small)) {
+            show(window, true);
         }
         spoil_window(window);
     }

@@ -16,6 +16,7 @@ parameter: QUIET TEXT - - 7B88A1 live
 parameter: GOOD TEXT - - A3BE8C live
 parameter: NOTE TEXT - - EBCB8B live
 parameter: RESERVEDKEY TEXT - - ESCAPE live
+parameter: GROUND TEXT - - TERMINAL load
 parameter: FONT TEXT - - MONO live
 parameter: SIZE NUMBER 6 200 16 live
 parameter: SCALE NUMBER 1 8 2 live

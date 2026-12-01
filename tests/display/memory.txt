@@ -45,4 +45,4 @@ repeat 4
 = SYSTEM
 > OPEN^The system's^1280^800
 < OK
-< WINDOW^9^1280^800^16^16
+< WINDOW^9^1280^738^16^16

@@ -1,0 +1,97 @@
+# Under a desktop (spec section 14): the whole screen is the window of the module the
+# parameter GROUND names, which keeps some of its edges; other windows stay within the
+# rest, and can be made smallest and largest.
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+> SETTINGS
+> FONT^PLAIN8
+> GROUND^DESKTOP
+< OK
+= HOME
+# The terminal is then a program like any other: it asks as it always does, and is
+# given a window of the size it names.
+from TERMINAL
+> OPEN^Terminal^400^300^2^16
+< OK
+< WINDOW^1^400^300^16^16
+from GAME
+> OPEN^A game^^^^^^^GROUND
+< ERROR^The whole screen is another module's: the display's parameter GROUND says whose.
+# The ground keeps 30 pixels at the top and 68 at the left: a window open already
+# comes out from under them.
+from DESKTOP
+> OPEN^Desktop^^^0^0^30^68^GROUND
+< OK
+< WINDOW^2^1280^800^16^16
+> FRAME^2
+> RECT^0^0^1280^800^DIM
+> RECT^0^0^1280^30^HIGHLIGHT
+> RECT^0^30^68^770^ALERT
+< OK
+from TERMINAL
+> FRAME^1
+> TEXT^8^8^^in a window
+< OK
+screen 5adf0495baa283ed
+> SCAN^WINDOWS
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^
+
+# The strip's marks, from its end: close, make largest, make smallest. Largest fills
+# the work area; pressed again, the window is as it was.
+from HID
+> POINTER^438^59^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 0d8947f7c1018067
+from TERMINAL
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^52^1212^748^1^YES^LARGE
+> WRITE^WINDOWS
+> 1^^^^^^^^^^NORMAL
+< OK
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^YES^
+# Smallest: out of sight, and the keyboard goes to the ground. Given the keyboard
+# again, as the dock gives it, the window is back and in front.
+from HID
+> POINTER^-20^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 675f3d7919e807ab
+from TERMINAL
+> READ^WINDOWS^1]2
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^SMALL
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^
+> WRITE^WINDOWS
+> 1^^^^^^^^^YES
+< OK
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^3^YES^
+# A press on what the ground keeps is the ground's, and leaves the keyboard where it is.
+from HID
+> POINTER^-400^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+from TERMINAL
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^3^YES^

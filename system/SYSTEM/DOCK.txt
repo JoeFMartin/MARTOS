@@ -1,0 +1,6 @@
+#! STRUCTURED ALL
+# The programs in the desktop's dock (spec section 14), in the order of their numbers:
+# what each is called, the module whose window shows that it is running, the sentence
+# that starts it (none, for one that is always running), and the colour of its mark.
+1^Terminal^TERMINAL^^5E81AC
+2^Sketch^SKETCH^SKETCH^B48EAD
