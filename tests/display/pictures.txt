@@ -32,7 +32,7 @@ from SKETCH
 > TEXT^20^80^^Drawn in a window
 > RECT^400^280^200^200^DIM
 < OK
-screen acca3e1748276f7a
+screen 0d160c9614a45016
 from GAME
 > OPEN^A game^200^100
 < OK
@@ -41,7 +41,7 @@ from GAME
 > RECT^0^0^200^100^5E81AC
 > TEXT^8^8^BACKGROUND^A game
 < OK
-screen fc69d0751374e826
+screen 1c07a3cd41dd3c3c
 
 # The pointer moves; then it presses on the first window, which comes to the front
 # with the keyboard, and drags it by its strip.
@@ -49,11 +49,11 @@ from HID
 > POINTER^300^60^0
 < OK
 timer
-screen 1e3c51725e717f8a
+screen 0f5375983d185168
 > POINTER^0^0^1
 < OK
 timer
-screen e68a601c537e47bc
+screen 0473dbbf3919a79c
 > POINTER^150^90^1
 < OK
 > POINTER^-40^25^1
@@ -61,7 +61,7 @@ screen e68a601c537e47bc
 > POINTER^0^0^0
 < OK
 timer
-screen 669d19eed27fce8c
+screen 4b679de177776ab4
 
 # The window under it draws again, though it is partly covered now.
 from GAME
@@ -69,7 +69,7 @@ from GAME
 > RECT^0^0^200^100^A3BE8C
 > TEXT^8^40^BACKGROUND^Covered
 < OK
-screen 743117fb433744bc
+screen 3d357e76754179be
 
 # The terminal draws again behind them both.
 from TERMINAL
@@ -80,7 +80,7 @@ from TERMINAL
 > TEXT^0^784^HIGHLIGHT^HOME>
 > RECT^96^784^16^16^TEXT
 < OK
-screen cb8d0961aae2e8f4
+screen 722f4321a0fbddf6
 
 # An edge is dragged: the window is resized, and shows what it showed, cut off.
 from HID
@@ -93,16 +93,16 @@ from HID
 > POINTER^0^0^0
 < OK
 timer
-screen 88e5a77895322fb0
+screen fee823054405f296
 
 # A critical alert is shown in front of everything, and goes when acknowledged.
 from EVENTS
 > ALERT^7^The disk is failing^SYSTEM
 < OK
-screen 1e15146839d2f7a0
+screen 0c8e2992e6f20b26
 > ALERT^7
 < OK
-screen 88e5a77895322fb0
+screen fee823054405f296
 
 # A window is moved, raised and resized by its record; the keyboard goes back to the
 # terminal on the reserved key; and a window is closed.
@@ -110,15 +110,15 @@ from GAME
 > WRITE^WINDOWS
 > 3^^^^300^200^^^9
 < OK
-screen 588e09f9827034a0
+screen 7eaea54e6cd94675
 from HID
 > KEY^DOWN^ESCAPE
 < OK
-screen 588e09f9827034a0
+screen 7eaea54e6cd94675
 from GAME
 > DELETE^WINDOWS^3
 < OK
-screen 36728471b348d7c8
+screen b04051505c224ecc
 
 # A colour can be partly seen through: its last two digits say how solid it is. What
 # is drawn with it is mixed with what is under it in the window's picture. So is a
@@ -136,4 +136,4 @@ from SKETCH
 > RECT^300^200^40^40^A3BE8C
 > IMAGE^319^219^DOTS
 < OK
-screen 6a51d29f78cbcd72
+screen d24178eae719480e

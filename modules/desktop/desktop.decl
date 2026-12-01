@@ -3,7 +3,7 @@ job: Shows the desktop's bar and dock, and starts and brings forward programs fr
 startup: yes
 account: default
 priority: interactive
-uses: DISPLAY OPEN FRAME SCAN WRITE
+uses: DISPLAY OPEN FRAME SCAN WRITE OVERVIEW
 uses: READER SENTENCE
 uses: STORAGE SCAN
 uses: CORE TIME TIMER

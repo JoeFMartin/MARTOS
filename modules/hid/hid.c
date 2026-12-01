@@ -58,18 +58,20 @@ static void load_layout(void) {
 }
 
 // The keys that have names.
+constexpr uint8_t super_key = 227; // the left one's number among keys
 static const struct {
     uint8_t key;
     struct text name;
 } named[] = {
-    {40, {(const uint8_t *)"ENTER", 5}},     {41, {(const uint8_t *)"ESCAPE", 6}},
-    {42, {(const uint8_t *)"BACKSPACE", 9}}, {43, {(const uint8_t *)"TAB", 3}},
-    {44, {(const uint8_t *)"SPACE", 5}},     {59, {(const uint8_t *)"F2", 2}},
-    {60, {(const uint8_t *)"F3", 2}},        {74, {(const uint8_t *)"HOME", 4}},
-    {75, {(const uint8_t *)"PAGEUP", 6}},    {76, {(const uint8_t *)"DELETE", 6}},
-    {77, {(const uint8_t *)"END", 3}},       {78, {(const uint8_t *)"PAGEDOWN", 8}},
-    {79, {(const uint8_t *)"RIGHT", 5}},     {80, {(const uint8_t *)"LEFT", 4}},
-    {81, {(const uint8_t *)"DOWN", 4}},      {82, {(const uint8_t *)"UP", 2}},
+    {40, {(const uint8_t *)"ENTER", 5}},        {41, {(const uint8_t *)"ESCAPE", 6}},
+    {42, {(const uint8_t *)"BACKSPACE", 9}},    {43, {(const uint8_t *)"TAB", 3}},
+    {44, {(const uint8_t *)"SPACE", 5}},        {59, {(const uint8_t *)"F2", 2}},
+    {60, {(const uint8_t *)"F3", 2}},           {74, {(const uint8_t *)"HOME", 4}},
+    {75, {(const uint8_t *)"PAGEUP", 6}},       {76, {(const uint8_t *)"DELETE", 6}},
+    {77, {(const uint8_t *)"END", 3}},          {78, {(const uint8_t *)"PAGEDOWN", 8}},
+    {79, {(const uint8_t *)"RIGHT", 5}},        {80, {(const uint8_t *)"LEFT", 4}},
+    {81, {(const uint8_t *)"DOWN", 4}},         {82, {(const uint8_t *)"UP", 2}},
+    {super_key, {(const uint8_t *)"SUPER", 5}},
 };
 
 constexpr uint64_t report_bytes = 8;
@@ -245,6 +247,11 @@ void do_input(const struct request *request, struct builder *reply) {
     }
     if (data.length < report_bytes) {
         return;
+    }
+    // The key between Control and Alt, either of the two, is told of as a key of its
+    // own, SUPER, though a report has it among the keys held with others.
+    if (((data.bytes[0] & 0x88) != 0) != ((held[0] & 0x88) != 0)) {
+        post_key(super_key, (data.bytes[0] & 0x88) != 0, data.bytes[0]);
     }
     for (uint64_t index = 2; index < report_bytes; index++) {
         if (held[index] > 3 && !among(data.bytes, held[index])) {

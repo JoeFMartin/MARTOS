@@ -34,7 +34,7 @@ from TERMINAL
 > FRAME^1
 > TEXT^8^8^^in a window
 < OK
-screen 5adf0495baa283ed
+screen 6fbe0efdf1c9ed2d
 > SCAN^WINDOWS
 < OK
 < 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^
@@ -50,7 +50,7 @@ from HID
 > POINTER^0^0^0
 < OK
 timer
-screen 0d8947f7c1018067
+screen 1d6403e2a529fe0f
 from TERMINAL
 > READ^WINDOWS^1
 < OK
@@ -95,3 +95,112 @@ from TERMINAL
 > READ^WINDOWS^1
 < OK
 < 1^Terminal^TERMINAL^HOME^68^70^400^300^3^YES^
+
+# Alt with Tab goes from window to window: the one that has waited longest comes to
+# the front and has the keyboard.
+from GAME
+> OPEN^A game^200^100
+< OK
+< WINDOW^3^200^100^16^16
+from HID
+> KEY^DOWN^TAB^^ALT
+< OK
+> KEY^UP^TAB^^ALT
+< OK
+from TERMINAL
+> READ^WINDOWS^1]3
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^5^YES^
+< 3^A game^GAME^HOME^148^132^200^100^4^^
+# The key between Control and Alt shows the overview: every window at once, each made
+# small enough for all to be in sight. A press on one picks it, and ends the overview.
+from HID
+> KEY^DOWN^SUPER
+< OK
+> KEY^UP^SUPER
+< OK
+screen f3926c796a1e986b
+> POINTER^882^341^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen c6e60c3dd49a428f
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^148^132^200^100^6^YES^
+# The ground's module may ask for the overview too, as the desktop does from its bar,
+# and for it to end; Escape ends it as well.
+from GAME
+> OVERVIEW
+< ERROR^Only the module whose window is the whole screen shows the overview.
+from DESKTOP
+> OVERVIEW
+< OK
+screen 6f2e2f3f43f6a1ff
+> OVERVIEW
+< OK
+screen c6e60c3dd49a428f
+> OVERVIEW
+< OK
+from HID
+> KEY^DOWN^ESCAPE
+< OK
+screen c6e60c3dd49a428f
+
+# A strip pressed twice together makes its window largest.
+> POINTER^-700^-280^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^68^52^1212^748^8^YES^LARGE
+# Pulled away by its strip, a window that fills the work area is first as it was, with
+# its strip's middle under the pointer, and then goes where it is taken.
+from HID
+> POINTER^0^-80^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^300^200^1
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^400^252^200^100^9^YES^
+# Let go at a side of the work area, a moved window fills that half of it; and a
+# window can be told to fill a half.
+from HID
+> POINTER^0^0^1
+< OK
+> POINTER^2000^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 9a7580a4bb32533d
+from TERMINAL
+> WRITE^WINDOWS
+> 1^^^^^^^^^^LEFT
+< OK
+> READ^WINDOWS^1]3
+< OK
+< 1^Terminal^TERMINAL^HOME^68^52^606^748^5^^LEFT
+< 3^A game^GAME^HOME^674^52^606^748^10^YES^RIGHT

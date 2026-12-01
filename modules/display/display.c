@@ -59,13 +59,25 @@ static bool font_sought;             // the font has been looked for
 static bool outlined;                // an outline font is in use
 static bool fixed_width;             // and each of its characters moves the pen as far
 static int64_t cell_wide, cell_high; // the room a character is given: 0 while there is no font
-static int64_t line_above;           // an outline font: from a line's top to where letters stand
+
+// A face is an outline font at a size. The first is the one the parameters FONT and
+// SIZE give, which text is in unless an instruction says otherwise; the others are
+// those instructions have asked for, each measured once.
+constexpr uint64_t most_faces = 8;
+static struct face {
+    uint8_t name[16];
+    uint64_t name_length;
+    int64_t size;
+    int64_t above; // from a line's top to where its letters stand
+} faces[most_faces];
+static uint64_t face_count;
 
 // The pictures the font engine has made of characters: for each pixel, how much of it
 // the character covers. Each is asked for once, and kept until the font changes.
 constexpr uint64_t most_glyphs = 1024;
 static struct glyph {
     bool kept;
+    uint64_t face;
     uint32_t character;
     int64_t advance, left, top, wide, high;
     uint64_t at; // where in covers its picture is
@@ -92,15 +104,21 @@ struct window {
     uint64_t raised;          // the window raised last is in front
     uint32_t *pixels;         // its picture: what its last frame draws, a row after a row
     uint64_t room;            // how many pixels the memory at pixels can hold
-    bool redo;  // the picture is of another size, or other colours: all of it is to be drawn
-    bool small; // made smallest: out of sight until it is asked for again
-    bool large; // made largest: it fills the work area,
+    bool redo;      // the picture is of another size, or other colours: all of it is to be drawn
+    bool small;     // made smallest: out of sight until it is asked for again
+    unsigned large; // how it fills the work area, if it does (see fills_all),
     struct place before; // and this is where it was, and how big, before that
     uint64_t frame_length;
     uint8_t frame[frame_room]; // its last frame: a set of drawing instructions
 };
 static struct window windows[most_windows];
+// How a window may fill the work area: all of it, or its left or its right half.
+constexpr unsigned fills_all = 1;
+constexpr unsigned fills_left = 2;
+constexpr unsigned fills_right = 3;
 constexpr int64_t close_mark = 20; // how far in from a strip's right end its close mark is
+constexpr int64_t strip_round = 6; // how round the top corners of a window's strip are
+constexpr int64_t shadow = 6;      // how far a window's shadow reaches
 static struct window *terminal;    // the window that is the whole screen
 static struct window *focus;       // the window that has the keyboard
 // The window that is the whole screen is the ground's: the module the parameter GROUND
@@ -113,6 +131,9 @@ static int64_t kept_rows;   // so many lines of text, as the terminal asked,
 static int64_t kept_margin; // and the margin under them
 static uint64_t numbers;
 static uint64_t raises;
+// The overview (spec section 14): while it is shown, the work area holds every window
+// at once, each made small enough for all to be in sight, for one to be picked.
+static bool overview;
 
 // Critical alerts not yet acknowledged, oldest first (spec section 7, "Critical
 // alerts"). The same alert arriving again is counted, not added.
@@ -137,6 +158,8 @@ static int64_t pointer_x, pointer_y;
 static bool pointer_seen; // there is a pointer to show
 static bool pointer_held;
 static struct window *taken;
+static bool taken_moved;         // the window taken hold of has been moved since
+static bool spent;               // the press held now has been acted on: its end is nobody's
 static unsigned taken_edges;     // 1 left, 2 right, 4 top, 8 bottom; none to move
 static int64_t taken_x, taken_y; // from the window's corner to where it was taken hold of
 
@@ -236,22 +259,53 @@ static int64_t number(struct text record, uint64_t field);
 
 // Returns the picture of a character of the outline font, from the font engine if it
 // has not been asked for before; null if the engine has none to give.
-static const struct glyph *glyph_of(uint32_t character) {
+// Returns the face of a font at a size: the first, if no font is named, the font
+// engine has no such font, or no more faces can be kept.
+static uint64_t face_of(struct text name, int64_t size) {
+    uint8_t bytes[96];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text why = {};
+    struct text record = {};
+    size = size > 0 ? size : (int64_t)parameter_size;
+    if (name.length == 0 || name.length > sizeof faces[0].name || !outlined) {
+        return 0;
+    }
+    for (uint64_t index = 0; index < face_count; index++) {
+        if (faces[index].size == size &&
+            text_same(name, (struct text){faces[index].name, faces[index].name_length})) {
+            return index;
+        }
+    }
+    build_record(&ask, TEXT("METRICS"));
+    build_field(&ask, name);
+    build_number(&ask, field_mark, (uint64_t)size);
+    struct text answer = module_call(TEXT("FONT"), built(&ask));
+    if (face_count == most_faces || reply_failed(&answer, &why) || !set_next(&answer, &record)) {
+        return 0;
+    }
+    memcpy(faces[face_count].name, name.bytes, name.length);
+    faces[face_count].name_length = name.length;
+    faces[face_count].size = size;
+    faces[face_count].above = number(record, 1);
+    return face_count++;
+}
+
+static const struct glyph *glyph_of(uint64_t face, uint32_t character) {
     uint8_t bytes[96];
     struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
     struct text why = {};
     struct text measures = {};
     struct text pixels = {};
-    uint64_t place = character % most_glyphs;
+    uint64_t place = (character + 257 * face) % most_glyphs;
     uint64_t tried = 0;
     for (; tried < most_glyphs && glyphs[place].kept; tried++, place = (place + 1) % most_glyphs) {
-        if (glyphs[place].character == character) {
+        if (glyphs[place].character == character && glyphs[place].face == face) {
             return &glyphs[place];
         }
     }
     build_record(&ask, TEXT("GLYPH"));
-    build_field(&ask, parameter_font);
-    build_number(&ask, field_mark, parameter_size);
+    build_field(&ask, (struct text){faces[face].name, faces[face].name_length});
+    build_number(&ask, field_mark, (uint64_t)faces[face].size);
     build_number(&ask, field_mark, character);
     struct text answer = module_call(TEXT("FONT"), built(&ask));
     if (reply_failed(&answer, &why) || !set_next(&answer, &measures) ||
@@ -262,10 +316,11 @@ static const struct glyph *glyph_of(uint32_t character) {
     if (tried == most_glyphs || glyph_used + pixels.length > sizeof covers) {
         memset(glyphs, 0, sizeof glyphs); // no more room: all are forgotten, to be asked for again
         glyph_used = 0;
-        place = character % most_glyphs;
+        place = (character + 257 * face) % most_glyphs;
     }
     struct glyph *glyph = &glyphs[place];
     glyph->kept = true;
+    glyph->face = face;
     glyph->character = character;
     glyph->advance = number(measures, 1);
     glyph->left = number(measures, 2);
@@ -282,13 +337,27 @@ static const struct glyph *glyph_of(uint32_t character) {
     return glyph;
 }
 
-// Writes text, its first character's room beginning at a place. A character of an
-// outline font is mixed in by how much of each pixel it covers.
-static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
+// How wide text is in a face, in pixels.
+static int64_t measure(uint64_t face, struct text text) {
+    int64_t wide = 0;
+    while (text.length > 0) {
+        const struct glyph *glyph = outlined ? glyph_of(face, text_character(&text)) : nullptr;
+        if (!outlined) {
+            text_character(&text);
+        }
+        wide += !outlined || glyph == nullptr || (face == 0 && fixed_width) ? cell_wide
+                                                                            : glyph->advance;
+    }
+    return wide;
+}
+
+// Writes text in a face, its first character's room beginning at a place. A character
+// of an outline font is mixed in by how much of each pixel it covers.
+static void write_in(uint64_t face, int64_t x, int64_t y, uint32_t colour, struct text text) {
     while (outlined && text.length > 0) {
-        const struct glyph *glyph = glyph_of(text_character(&text));
+        const struct glyph *glyph = glyph_of(face, text_character(&text));
         int64_t left = x + (glyph == nullptr ? 0 : glyph->left);
-        int64_t top = y + line_above - (glyph == nullptr ? 0 : glyph->top);
+        int64_t top = y + faces[face].above - (glyph == nullptr ? 0 : glyph->top);
         for (int64_t row = 0; glyph != nullptr && row < glyph->high; row++) {
             if (top + row < clip.top || top + row >= clip.bottom) {
                 continue;
@@ -305,7 +374,7 @@ static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
                 }
             }
         }
-        x += fixed_width || glyph == nullptr ? cell_wide : glyph->advance;
+        x += (face == 0 && fixed_width) || glyph == nullptr ? cell_wide : glyph->advance;
     }
     if (outlined || font.length < 2) {
         return;
@@ -322,6 +391,10 @@ static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
             }
         }
     }
+}
+
+static void write(int64_t x, int64_t y, uint32_t colour, struct text text) {
+    write_in(0, x, y, colour, text);
 }
 
 // A colour in an instruction is one of the appearance's names, or six hexadecimal
@@ -369,8 +442,13 @@ static int64_t number(struct text record, uint64_t field) {
 // left corner:
 //     RECT   x, y, width, height, colour
 //     LINE   x, y, to x, to y, colour
-//     TEXT   x, y, colour, the text
+//     TEXT   x, y, colour, the text; then, if wanted, a font's name and a size, and
+//            CENTRE or RIGHT if x is the text's middle or its end
+//     ROUND  x, y, width, height, the radius of its rounded corners, colour
 //     IMAGE  x, y, the name of a picture sent before
+static void round(int64_t x, int64_t y, int64_t wide, int64_t high, int64_t radius, uint32_t colour,
+                  uint32_t corners);
+
 static void draw(const struct window *window) {
     struct text frame = {window->frame, window->frame_length};
     struct text record = {};
@@ -385,7 +463,18 @@ static void draw(const struct window *window) {
             line(x, y, number(record, 3), number(record, 4),
                  colour_of(record_part(record, 5, 0, 0)));
         } else if (text_same(kind, TEXT("TEXT"))) {
-            write(x, y, colour_of(record_part(record, 3, 0, 0)), record_part(record, 4, 0, 0));
+            // Fields 5 and 6 may name a font and a size, and field 7 say that the place
+            // given is the text's middle (CENTRE) or its end (RIGHT).
+            uint64_t face = face_of(record_part(record, 5, 0, 0), number(record, 6));
+            struct text words = record_part(record, 4, 0, 0);
+            struct text where = record_part(record, 7, 0, 0);
+            int64_t back = text_same(where, TEXT("CENTRE"))  ? measure(face, words) / 2
+                           : text_same(where, TEXT("RIGHT")) ? measure(face, words)
+                                                             : 0;
+            write_in(face, x - back, y, colour_of(record_part(record, 3, 0, 0)), words);
+        } else if (text_same(kind, TEXT("ROUND"))) {
+            round(x, y, number(record, 3), number(record, 4), number(record, 5),
+                  colour_of(record_part(record, 6, 0, 0)), 15);
         } else if (text_same(kind, TEXT("IMAGE"))) {
             for (uint64_t index = 0; index < most_pictures; index++) {
                 if (pictures[index].window != window->number ||
@@ -443,8 +532,8 @@ static void spoil_all(void) { spoil(0, 0, width, height); }
 // whose window is the whole screen, nothing has: it has neither.
 static void spoil_window(const struct window *window) {
     if (window != nullptr && window != terminal) {
-        spoil(window->x - 1, window->y - strip - 1, window->x + window->wide + 1,
-              window->y + window->high + 1);
+        spoil(window->x - 1 - shadow, window->y - strip - 1 - shadow,
+              window->x + window->wide + 1 + shadow, window->y + window->high + 3 + shadow);
     }
 }
 
@@ -473,6 +562,48 @@ static void redraw(struct window *window) {
 }
 
 // Copies onto what is being drawn on the part of a window's picture that belongs there.
+// Fills a rectangle whose corners are rounded, each a quarter of a circle of the
+// radius given; corners says which: 1 the top left, 2 the top right, 4 the bottom
+// left, 8 the bottom right. How much of a pixel at a corner's edge is inside is found
+// at sixteen places in the pixel, and the colour mixed in by that much.
+static void round(int64_t x, int64_t y, int64_t wide, int64_t high, int64_t radius, uint32_t colour,
+                  uint32_t corners) {
+    radius = radius > wide / 2 ? wide / 2 : radius;
+    radius = radius > high / 2 ? high / 2 : radius;
+    fill(x + radius, y, wide - 2 * radius, high, colour);
+    fill(x, y + radius, radius, high - 2 * radius, colour);
+    fill(x + wide - radius, y + radius, radius, high - 2 * radius, colour);
+    for (uint32_t corner = 0; corner < 4; corner++) {
+        bool right = (corner & 1) != 0;
+        bool low = (corner & 2) != 0;
+        int64_t from_x = right ? x + wide - radius : x;
+        int64_t from_y = low ? y + high - radius : y;
+        if ((corners >> corner & 1) == 0) {
+            fill(from_x, from_y, radius, radius, colour);
+            continue;
+        }
+        for (int64_t row = 0; row < radius; row++) {
+            for (int64_t column = 0; column < radius; column++) {
+                // How far the pixel's sixteen places are from the circle's middle,
+                // in quarters of a pixel, measured from the corner's inner point.
+                int64_t across = right ? column : radius - 1 - column;
+                int64_t down = low ? row : radius - 1 - row;
+                uint32_t inside = 0;
+                for (int64_t part = 0; part < 16; part++) {
+                    int64_t far_x = 4 * across + part % 4;
+                    int64_t far_y = 4 * down + part / 4;
+                    inside +=
+                        2 * (far_x * far_x + far_y * far_y) < 2 * 16 * radius * radius ? 1 : 0;
+                }
+                uint32_t through = 255 - (255 - (colour >> 24)) * inside / 16;
+                if (inside > 0) {
+                    fill(from_x + column, from_y + row, 1, 1, (colour & 0xffffff) | through << 24);
+                }
+            }
+        }
+    }
+}
+
 static void place(const struct window *window) {
     int64_t left = clip.left > window->x ? clip.left : window->x;
     int64_t right = clip.right < window->x + window->wide ? clip.right : window->x + window->wide;
@@ -486,12 +617,114 @@ static void place(const struct window *window) {
     }
 }
 
+// Where a window's small picture is in the overview: the windows share the work area
+// as a grid, in the order of their places here, and each is as big as fits its share,
+// in its own shape, and no bigger than it is. False for the ground's window and for none.
+static bool glance(const struct window *window, struct place *at) {
+    constexpr int64_t around = 30; // the room round each, its title's under it included
+    int64_t count = 0;
+    int64_t order = 0;
+    int64_t across = 1;
+    for (const struct window *other = windows; other < windows + most_windows; other++) {
+        if (other->number != 0 && other != terminal) {
+            order = other == window ? count : order;
+            count++;
+        }
+    }
+    if (window->number == 0 || window == terminal) {
+        return false;
+    }
+    while (across * across < count) {
+        across++;
+    }
+    int64_t each_wide = (width - kept_left) / across;
+    int64_t each_high = (height - kept_clear - kept_top) / ((count + across - 1) / across);
+    int64_t room_wide = each_wide - 2 * around;
+    int64_t room_high = each_high - 2 * around;
+    if (room_wide < 16 || room_high < 16) {
+        return false;
+    }
+    at->wide = window->wide;
+    at->high = window->high;
+    if (at->wide > room_wide) {
+        at->high = at->high * room_wide / at->wide;
+        at->wide = room_wide;
+    }
+    if (at->high > room_high) {
+        at->wide = at->wide * room_high / at->high;
+        at->high = room_high;
+    }
+    at->wide = at->wide < 1 ? 1 : at->wide;
+    at->high = at->high < 1 ? 1 : at->high;
+    at->x = kept_left + each_wide * (order % across) + (each_wide - at->wide) / 2;
+    at->y = kept_top + each_high * (order / across) + (each_high - at->high) / 2;
+    return true;
+}
+
+// Draws a window's picture made smaller, at the place given: each pixel is the mean of
+// those of the picture that it stands for.
+static void shrunk(const struct window *window, const struct place *at) {
+    for (int64_t row = 0; row < at->high; row++) {
+        int64_t top = row * window->high / at->high;
+        int64_t bottom = (row + 1) * window->high / at->high;
+        if (at->y + row < clip.top || at->y + row >= clip.bottom) {
+            continue;
+        }
+        for (int64_t column = 0; column < at->wide; column++) {
+            int64_t left = column * window->wide / at->wide;
+            int64_t right = (column + 1) * window->wide / at->wide;
+            uint32_t sums[3] = {};
+            uint32_t count = 0;
+            for (int64_t y = top; y < bottom; y++) {
+                const uint32_t *pixels = window->pixels + y * window->wide;
+                for (int64_t x = left; x < right; x++, count++) {
+                    sums[0] += pixels[x] & 0xff;
+                    sums[1] += pixels[x] >> 8 & 0xff;
+                    sums[2] += pixels[x] >> 16 & 0xff;
+                }
+            }
+            if (count > 0) {
+                fill(at->x + column, at->y + row, 1, 1,
+                     sums[0] / count | sums[1] / count << 8 | sums[2] / count << 16);
+            }
+        }
+    }
+}
+
+// Shows the overview: the work area dimmed, and on it each window's small picture, the
+// one with the keyboard marked, with its title under it.
+static void look(void) {
+    uint64_t face = face_of(TEXT("SANS"), 15);
+    fill(kept_left, kept_top, width - kept_left, height - kept_clear - kept_top, 0x58000000);
+    for (const struct window *window = windows; window < windows + most_windows; window++) {
+        struct place at = {};
+        struct text title = {window->title, window->title_length};
+        if (!glance(window, &at)) {
+            continue;
+        }
+        round(at.x - 4, at.y - 4, at.wide + 8, at.high + 8, 8, window == focus ? highlight : dimmed,
+              15);
+        if (window->pixels != nullptr) {
+            shrunk(window, &at);
+        }
+        if (face != 0) {
+            write_in(face, at.x + (at.wide - measure(face, title)) / 2, at.y + at.high + 8,
+                     0xf4f4f6, title);
+        } else {
+            write(at.x, at.y + at.high + 6, 0xf4f4f6, title);
+        }
+    }
+}
+
 // Puts together again the part of the screen that has changed, and shows it: the
 // terminal's picture, then the other windows' from the back to the front, each with its
 // strip, none reaching into the part kept clear; then the newest alert; then the pointer.
 static bool mend_due; // the screen is to be mended when the core's timer says (see POINTER)
 
 static void mend(void) {
+    if (overview && spoiled.right > spoiled.left) {
+        spoil_all(); // where the small pictures are depends on every window
+    }
     int64_t left = spoiled.left < 0 ? 0 : spoiled.left;
     int64_t top = spoiled.top < 0 ? 0 : spoiled.top;
     int64_t right = spoiled.right > width ? width : spoiled.right;
@@ -510,7 +743,11 @@ static void mend(void) {
     } else {
         fill(0, 0, width, height, background);
     }
-    for (uint64_t drawn = 0, after = 0; drawn < most_windows; drawn++) {
+    if (overview) {
+        draw_on(picture, width, within_left, within_top, right, above);
+        look();
+    }
+    for (uint64_t drawn = 0, after = 0; !overview && drawn < most_windows; drawn++) {
         const struct window *next = nullptr;
         for (const struct window *window = windows; window < windows + most_windows; window++) {
             if (window->number != 0 && window != terminal && !window->small &&
@@ -523,21 +760,56 @@ static void mend(void) {
         }
         after = next->raised;
         draw_on(picture, width, within_left, within_top, right, above);
-        fill(next->x - 1, next->y - strip - 1, next->wide + 2, next->high + strip + 2, dimmed);
-        fill(next->x, next->y - strip, next->wide, strip, next == focus ? highlight : dimmed);
+        // A soft shadow lies round a window that does not fill the work area: darker
+        // the nearer the window, and a little further down than up.
+        for (int64_t ring = shadow; ring > 0 && next->large == 0; ring--) {
+            uint32_t through = (uint32_t)(255 - 6 * (shadow + 1 - ring));
+            round(next->x - ring, next->y - strip - ring + 2, next->wide + 2 * ring,
+                  next->high + strip + 2 * ring, ring + strip_round, through << 24, 15);
+        }
+        round(next->x - 1, next->y - strip - 1, next->wide + 2, strip + strip_round, strip_round,
+              dimmed, 3);
+        fill(next->x - 1, next->y, next->wide + 2, next->high + 1, dimmed);
+        round(next->x, next->y - strip, next->wide, strip, strip_round,
+              next == focus ? highlight : dimmed, 3);
         // The strip's marks, from its end: close, make largest, make smallest.
         int64_t marks = next->x + next->wide - 3 * close_mark;
         int64_t middle = next->y - strip / 2;
+        uint64_t title_face = face_of(TEXT("SANS"), strip > 26 ? 15 : (int64_t)parameter_size - 2);
+        struct text title = {next->title, next->title_length};
         clip.right = right < marks ? right : marks;
-        write(next->x + 6, next->y - strip + 3, text_colour,
-              (struct text){next->title, next->title_length});
+        if (title_face != 0) {
+            // In the interface's font, in the strip's middle.
+            write_in(title_face, next->x + (next->wide - measure(title_face, title)) / 2,
+                     next->y - strip + (strip - faces[title_face].size) / 2 - 1, text_colour,
+                     title);
+        } else {
+            write(next->x + 6, next->y - strip + 3, text_colour, title);
+        }
         clip.right = right < next->x + next->wide ? right : next->x + next->wide;
-        fill(marks + 4, middle + 4, close_mark - 8, 2, text_colour);
-        fill(marks + close_mark + 4, middle - 5, close_mark - 8, 2, text_colour);
-        fill(marks + close_mark + 4, middle + 4, close_mark - 8, 2, text_colour);
-        fill(marks + close_mark + 4, middle - 5, 2, 10, text_colour);
-        fill(marks + 2 * close_mark - 6, middle - 5, 2, 10, text_colour);
-        write(next->x + next->wide - close_mark, next->y - strip + 3, text_colour, TEXT("x"));
+        for (int64_t which = 0; which < 3; which++) {
+            // Each is on a disc a little lighter than the strip, if the strip has the
+            // height for one: a line low down, a square, a cross.
+            int64_t centre = marks + which * close_mark + close_mark / 2;
+            if (strip >= 20) {
+                round(centre - 8, middle - 8, 16, 16, 8, 0xd8ffffff, 15);
+            }
+            if (which == 0) {
+                fill(centre - 4, middle + 2, 8, 2, text_colour);
+            } else if (which == 1) {
+                fill(centre - 4, middle - 4, 8, 1, text_colour);
+                fill(centre - 4, middle + 3, 8, 1, text_colour);
+                fill(centre - 4, middle - 4, 1, 8, text_colour);
+                fill(centre + 3, middle - 4, 1, 8, text_colour);
+            } else {
+                for (int64_t thick = 0; thick < 2; thick++) {
+                    line(centre - 4 + thick, middle - 4, centre + 3 + thick, middle + 3,
+                         text_colour);
+                    line(centre - 4 + thick, middle + 3, centre + 3 + thick, middle - 4,
+                         text_colour);
+                }
+            }
+        }
         place(next);
     }
     // Whose alerts are shown: the system account's and those of the account the user
@@ -765,8 +1037,12 @@ static void load_font(void) {
     build_number(&ask, field_mark, parameter_size);
     struct text answer = module_call(TEXT("FONT"), built(&ask));
     outlined = !reply_failed(&answer, &why) && set_next(&answer, &record);
+    face_count = 1;
+    faces[0].name_length = parameter_font.length < sizeof faces[0].name ? parameter_font.length : 0;
+    memcpy(faces[0].name, parameter_font.bytes, faces[0].name_length);
+    faces[0].size = (int64_t)parameter_size;
+    faces[0].above = outlined ? number(record, 1) : 0;
     if (outlined) {
-        line_above = number(record, 1);
         cell_high = number(record, 3);
         cell_wide = number(record, 4);
         fixed_width = text_same(record_part(record, 5, 0, 0), TEXT("FIXED"));
@@ -824,8 +1100,18 @@ static struct window *front(void) {
     return found;
 }
 
-// Puts a window out of sight, or brings it back, in front and with the keyboard.
+// Shows the overview, or ends it.
+static void look_over(bool on) {
+    if (overview != on) {
+        overview = on;
+        spoil_all();
+    }
+}
+
+// Puts a window out of sight, or brings it back, in front and with the keyboard: and
+// then the overview, if it was shown, has done what it is for.
 static void show(struct window *window, bool shown) {
+    look_over(overview && !shown);
     spoil_window(window);
     spoil_window(focus);
     window->small = !shown;
@@ -834,31 +1120,30 @@ static void show(struct window *window, bool shown) {
     spoil_window(focus);
 }
 
-// Makes a window fill the work area, or gives it back the place and size it had.
-static void enlarge(struct window *window, bool large) {
+// Makes a window fill the work area, all of it or a half of it as how says, or, if how
+// is 0, gives it back the place and size it had.
+static void enlarge(struct window *window, unsigned how) {
     struct place was = {.x = window->x, .y = window->y, .wide = window->wide, .high = window->high};
-    if (window->large == large) {
+    unsigned had = window->large;
+    int64_t room = width - kept_left;
+    if (had == how) {
         return;
     }
     spoil_window(window);
-    if (large) {
+    if (had == 0) {
         window->before = was;
-        window->x = kept_left;
-        window->y = kept_top + strip;
-        window->wide = width - kept_left;
-        window->high = height - kept_clear - kept_top - strip;
-    } else {
-        window->x = window->before.x;
-        window->y = window->before.y;
-        window->wide = window->before.wide;
-        window->high = window->before.high;
     }
-    window->large = large;
+    window->x = how == 0 ? window->before.x : kept_left + (how == fills_right ? room / 2 : 0);
+    window->y = how == 0 ? window->before.y : kept_top + strip;
+    window->wide = how == 0 ? window->before.wide : how == fills_all ? room : room / 2;
+    window->high = how == 0 ? window->before.high : height - kept_clear - kept_top - strip;
+    window->large = how;
     confine(window);
+    struct place to = {.wide = window->wide, .high = window->high};
     if (resized(window, &was)) {
         tell(window, TEXT("RESIZED"));
-    } else {
-        window->large = !large; // there was no memory for a picture of that size
+    } else if (window->wide != to.wide || window->high != to.high) {
+        window->large = had; // there was no memory for a picture of that size
     }
     spoil_window(window);
 }
@@ -907,7 +1192,9 @@ void do_open(const struct request *request, struct builder *reply) {
     window->raised = ++raises;
     window->x = window->y = 0;
     window->redo = true;
-    window->small = window->large = false;
+    window->small = false;
+    window->large = 0;
+    look_over(false);
     if (terminals) {
         terminal = window;
         window->wide = width;
@@ -999,15 +1286,44 @@ void do_close(const struct request *request, struct builder *reply) {
 void do_key(const struct request *request, struct builder *reply) {
     uint8_t bytes[128];
     struct builder key = {.bytes = bytes, .capacity = sizeof bytes};
+    struct text name = record_part(request->record, 2, 0, 0);
+    bool down = text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"));
     (void)reply;
-    if (text_same(record_part(request->record, 2, 0, 0), parameter_reservedkey) &&
-        terminal != nullptr &&
+    if (text_same(name, parameter_reservedkey) && terminal != nullptr &&
         text_same((struct text){terminal->owner, terminal->owner_length}, TEXT("TERMINAL"))) {
         // The reserved key gives the keyboard back to the terminal, where the terminal
         // is the ground; under a desktop the key is the program's, like any other.
+        look_over(false);
         spoil_window(focus);
         focus = terminal;
         mend();
+    } else if (text_same(name, TEXT("SUPER"))) {
+        // The key between Control and Alt shows the overview, and ends it.
+        if (down) {
+            look_over(!overview);
+            mend();
+        }
+    } else if (text_same(name, TEXT("TAB")) &&
+               field_has(record_part(request->record, 4, 0, 0), TEXT("ALT"))) {
+        // Alt with Tab goes from window to window: the one that has waited longest
+        // comes to the front and has the keyboard.
+        struct window *next = nullptr;
+        for (struct window *window = windows; window < windows + most_windows; window++) {
+            if (window->number != 0 && window != terminal &&
+                (next == nullptr || window->raised < next->raised)) {
+                next = window;
+            }
+        }
+        if (down && next != nullptr) {
+            show(next, true);
+            mend();
+        }
+    } else if (overview) {
+        // No window has the keyboard while the overview is shown: Escape ends it.
+        if (down && text_same(name, TEXT("ESCAPE"))) {
+            look_over(false);
+            mend();
+        }
     } else if (focus != nullptr) {
         build_record(&key, TEXT("KEY"));
         build_field(&key, record_part(request->record, 1, 0, 0));
@@ -1303,6 +1619,44 @@ static void pass_pointer(const struct window *window, struct text what, int64_t 
 // the keyboard; pressing on the terminal gives the keyboard back to it. The strip
 // moves the window, its close mark closes it, an edge resizes it; anything else over
 // a window's contents is passed to the window's owner (spec section 7).
+// What every move of the pointer ends with. The pointer itself is shown where it is
+// now at once. What its moving has spoiled of the screen is mended a moment on, once
+// for every move made in that moment: a pointer says where it is far more often than
+// the screen can be put together.
+static void pointer_done(bool held) {
+    pointer_held = held;
+    pointer_show(false);
+    if (spoiled.right > spoiled.left && !mend_due) {
+        uint8_t bytes[32];
+        struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+        build_record(&ask, TEXT("TIMER"));
+        build_number(&ask, field_mark, 1);
+        module_call(TEXT("CORE"), built(&ask));
+        mend_due = true;
+    }
+}
+
+// Whether a press on a window's strip is the second of two together: within half
+// a second of the one before, on the same window, and where that one was.
+static bool twice(const struct window *window) {
+    static uint64_t last_window, last_time;
+    static int64_t last_x, last_y;
+    uint8_t bytes[16];
+    struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
+    build_record(&ask, TEXT("TIME"));
+    struct text answer = module_call(TEXT("CORE"), built(&ask));
+    uint64_t now = text_number(record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
+    int64_t far_x = pointer_x - last_x;
+    int64_t far_y = pointer_y - last_y;
+    bool again = window->number == last_window && now - last_time <= 50 &&
+                 far_x * far_x + far_y * far_y <= 16;
+    last_window = again ? 0 : window->number;
+    last_time = now;
+    last_x = pointer_x;
+    last_y = pointer_y;
+    return again;
+}
+
 void do_pointer(const struct request *request, struct builder *reply) {
     bool held = number(request->record, 3) % 2 != 0;
     struct window *over = nullptr;
@@ -1316,6 +1670,31 @@ void do_pointer(const struct request *request, struct builder *reply) {
     pointer_y += number(request->record, 2);
     pointer_x = pointer_x < 0 ? 0 : pointer_x >= width ? width - 1 : pointer_x;
     pointer_y = pointer_y < 0 ? 0 : pointer_y >= height ? height - 1 : pointer_y;
+    if (overview) {
+        // A press on a window's small picture picks the window, and a press anywhere
+        // in the work area ends the overview. What the ground keeps of the screen's
+        // edges is the ground's still.
+        bool kept = pointer_x < kept_left || pointer_y < kept_top;
+        if (kept && held != pointer_held && terminal != nullptr) {
+            pass_pointer(terminal, held ? TEXT("DOWN") : TEXT("UP"), 0);
+        } else if (!kept && held && !pointer_held) {
+            struct window *picked = nullptr;
+            struct place at = {};
+            for (struct window *window = windows; window < windows + most_windows; window++) {
+                if (glance(window, &at) && pointer_x >= at.x && pointer_x < at.x + at.wide &&
+                    pointer_y >= at.y && pointer_y < at.y + at.high) {
+                    picked = window;
+                }
+            }
+            look_over(false);
+            if (picked != nullptr) {
+                show(picked, true);
+            }
+            spent = true;
+        }
+        pointer_done(held);
+        return;
+    }
     // The window under the pointer: the one in front, with its strip and edges.
     for (struct window *window = windows; window < windows + most_windows; window++) {
         if (window->number != 0 && window != terminal && !window->small &&
@@ -1346,7 +1725,7 @@ void do_pointer(const struct request *request, struct builder *reply) {
         } else if (on_marks && pointer_x >= over->x + over->wide - close_mark - edge) {
             shut(over);
         } else if (on_marks && pointer_x >= over->x + over->wide - 2 * close_mark) {
-            enlarge(over, !over->large);
+            enlarge(over, over->large != 0 ? 0 : fills_all);
         } else if (on_marks && pointer_x >= over->x + over->wide - 3 * close_mark) {
             show(over, false);
         } else {
@@ -1362,14 +1741,32 @@ void do_pointer(const struct request *request, struct builder *reply) {
                                          (pointer_y < over->y - strip ? 4u : 0) |
                                          (pointer_y >= over->y + over->high ? 8u : 0);
             taken = on_strip || taken_edges != 0 ? over : nullptr;
+            taken_moved = false;
+            if (taken_edges != 0) {
+                over->large = 0; // resized by hand, it is of a size of its own again
+            }
             if (inside) {
                 pass_pointer(over, TEXT("DOWN"), 0);
+            } else if (on_strip && twice(over)) {
+                // Pressed twice together, a strip makes its window largest, or as it was.
+                enlarge(over, over->large != 0 ? 0 : fills_all);
+                taken = nullptr;
             }
+        }
+    } else if (held && taken != nullptr && taken_edges == 0 && taken->large != 0) {
+        // A window that fills the work area, pulled away by its strip, is first as it
+        // was before, with its strip's middle under the pointer.
+        int64_t far_x = pointer_x - taken->x - taken_x;
+        int64_t far_y = pointer_y - taken->y - taken_y;
+        if (far_x * far_x + far_y * far_y >= 64) {
+            enlarge(taken, 0);
+            taken_x = taken->wide / 2;
         }
     } else if (held && taken != nullptr) {
         int64_t right = taken->x + taken->wide;
         int64_t bottom = taken->y + taken->high;
         struct place was = {.x = taken->x, .y = taken->y, .wide = taken->wide, .high = taken->high};
+        taken_moved = true;
         spoil_window(taken);
         if (taken_edges == 0) {
             taken->x = pointer_x - taken_x;
@@ -1393,8 +1790,20 @@ void do_pointer(const struct request *request, struct builder *reply) {
         resized(taken, &was);
         spoil_window(taken);
     } else if (!held && pointer_held) {
-        if (taken != nullptr && taken_edges != 0) {
+        if (spent) {
+            spent = false;
+        } else if (taken != nullptr && taken_edges != 0) {
             tell(taken, TEXT("RESIZED"));
+        } else if (taken != nullptr && taken_moved) {
+            // Let go at an edge of the work area, a window that was moved fills it: all
+            // of it at the top, the half on that side at a side.
+            unsigned how = pointer_y <= kept_top    ? fills_all
+                           : pointer_x <= kept_left ? fills_left
+                           : pointer_x >= width - 1 ? fills_right
+                                                    : 0;
+            if (how != 0) {
+                enlarge(taken, how);
+            }
         } else if (taken == nullptr && inside) {
             pass_pointer(over, TEXT("UP"), 0);
         } else if (taken == nullptr && over == nullptr && terminal != nullptr) {
@@ -1409,19 +1818,20 @@ void do_pointer(const struct request *request, struct builder *reply) {
     if (number(request->record, 4) != 0 && under != nullptr) {
         pass_pointer(under, TEXT("WHEEL"), number(request->record, 4));
     }
-    pointer_held = held;
-    // The pointer itself is shown where it is now at once. What its moving has spoiled
-    // of the screen is mended a moment on, once for every move made in that moment: a
-    // pointer says where it is far more often than the screen can be put together.
-    pointer_show(false);
-    if (spoiled.right > spoiled.left && !mend_due) {
-        uint8_t bytes[32];
-        struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
-        build_record(&ask, TEXT("TIMER"));
-        build_number(&ask, field_mark, 1);
-        module_call(TEXT("CORE"), built(&ask));
-        mend_due = true;
+    pointer_done(held);
+}
+
+// OVERVIEW: the module whose window is the whole screen asks for the overview to be
+// shown, or, if it is shown, for it to end.
+void do_overview(const struct request *request, struct builder *reply) {
+    if (terminal == nullptr ||
+        !text_same(request->module, (struct text){terminal->owner, terminal->owner_length})) {
+        reply_error(reply, TEXT("Only the module whose window is the whole screen shows the "
+                                "overview."));
+        return;
     }
+    look_over(!overview);
+    mend();
 }
 
 // TIMER: the moment is up: what pointer moves spoiled is mended.
@@ -1483,9 +1893,11 @@ static void serve(const struct request *request, struct builder *reply) {
         }
         build_number(reply, field_mark, window->raised);
         build_field(reply, window == focus ? TEXT("YES") : (struct text){});
-        build_field(reply, window->small   ? TEXT("SMALL")
-                           : window->large ? TEXT("LARGE")
-                                           : (struct text){});
+        build_field(reply, window->small                 ? TEXT("SMALL")
+                           : window->large == fills_all  ? TEXT("LARGE")
+                           : window->large == fills_left ? TEXT("LEFT")
+                           : window->large != 0          ? TEXT("RIGHT")
+                                                         : (struct text){});
     }
     if (closing) {
         mend();
@@ -1529,12 +1941,17 @@ void do_write(const struct request *request, struct builder *reply) {
             tell(window, TEXT("RESIZED"));
         }
         // Field 10 is how it is shown: SMALL, out of sight; LARGE, filling the work
-        // area; NORMAL, in sight and of the size it had before it was made largest.
-        // Given the keyboard, a window comes into sight and to the front.
+        // area, or LEFT or RIGHT, that half of it; NORMAL, in sight and of the size
+        // it had before it filled anything. Given the keyboard, a window comes into
+        // sight and to the front.
         struct text shown = record_part(record, 10, 0, 0);
-        bool sized = text_same(shown, TEXT("LARGE")) || text_same(shown, TEXT("NORMAL"));
+        unsigned how = text_same(shown, TEXT("LARGE"))   ? fills_all
+                       : text_same(shown, TEXT("LEFT"))  ? fills_left
+                       : text_same(shown, TEXT("RIGHT")) ? fills_right
+                                                         : 0;
+        bool sized = how != 0 || text_same(shown, TEXT("NORMAL"));
         if (sized) {
-            enlarge(window, text_same(shown, TEXT("LARGE")));
+            enlarge(window, how);
         }
         if (text_same(shown, TEXT("SMALL"))) {
             show(window, false);

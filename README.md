@@ -582,21 +582,35 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-The system can start to a desktop (spec section 14; stage 1 of it is built). The
+The system can start to a desktop (spec section 14; stages 1 and 2 of it are built). The
 display module's parameter GROUND names the module whose window is the whole screen
 behind every other: TERMINAL, as it always was, or DESKTOP. The sentences DESKTOP and
 TERMINAL set it, for the next start. The ground may keep some of the screen's edges
 for itself, and the display keeps every other window within the rest, the work area.
-`modules/desktop` draws on its ground a bar along the top, with the account and the
-date and time, and a dock down the left, with a mark for each record of the file DOCK:
+`modules/desktop` draws on its ground a bar along the top, with a corner that shows the
+overview, the date and time and the account, and a dock down the left, with a mark for
+each record of the file DOCK:
 pressing a mark starts the program by the sentence the record holds, as the terminal
 would, or brings its window forward, or puts it out of sight if it has the keyboard.
 Under a desktop the terminal is a program in a window like any other. A window's strip
 has marks to make the window smallest (out of sight until it is asked for), to make it
 largest (filling the work area) and to close it; the file WINDOWS says how each is
-shown, and can be written. The rest of section 14 is not built: the overview, Alt with
-Tab, rounded corners and a proportional font, the library of parts, and the programs
-Files, Settings, Programs, Tasks and Help.
+shown, and can be written.
+
+Windows are handled as on other desktops, and the display does it all, whatever the
+ground is. A strip pressed twice within half a second makes its window largest, or as
+it was. A window let go at the top of the work area fills it, and at a side fills that
+half (WINDOWS shows LARGE, LEFT or RIGHT); pulled away by its strip it is first as it
+was. Alt with Tab brings forward the window that has waited longest. The key between
+Control and Alt (SUPER, which the keyboard's driver tells of as a key of its own), or
+the ground's module by the display's operation OVERVIEW, shows the overview: every
+window at once, each made small enough for all to be in sight, the mean of the pixels
+it stands for; a press on one picks it, and Escape or a press elsewhere ends it.
+Windows have a soft shadow, and strips rounded top corners and their title in the
+proportional font SANS. For that a frame's TEXT may name a font and a size and say
+CENTRE or RIGHT, and ROUND draws a box with rounded corners; the display keeps what it
+has drawn of each font and size it is asked for. The rest of section 14 is not built:
+the library of parts, and the programs Files, Settings, Programs, Tasks and Help.
 
 `py run.py` starts QEMU again when the system restarts itself: run on this computer's
 processor, QEMU cannot always restart the machine, so it is told to end instead, and

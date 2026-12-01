@@ -1,7 +1,8 @@
 // The desktop (spec section 14): what is always on the screen when the system starts
 // to a desktop. Its window is the whole screen, behind every other, if the display's
 // parameter GROUND names this module; if not, it does nothing. A bar runs along the
-// top, with the account and the date and time; a dock runs down the left, with a mark
+// top, with a corner that shows the overview (every window at once, to pick one from),
+// the date and time, and the account; a dock runs down the left, with a mark
 // for each program of the file DOCK. Pressing a mark starts the program, by the
 // sentence its record holds, or brings its window to the front; pressing the mark of
 // the window that has the keyboard puts that window out of sight. The rest of the
@@ -13,8 +14,10 @@ constexpr uint64_t dock_wide = 68;
 constexpr uint64_t mark = 44; // a program's mark: a square of this side
 constexpr uint64_t gap = 12;
 constexpr uint64_t most_marks = 16;
+constexpr uint64_t corner_wide = 100; // the bar's corner that shows the overview
+static const struct text light = {(const uint8_t *)"F4F4F6", 6}; // what is written on the dark
 
-static uint64_t window, wide, high, cell_wide, cell_high;
+static uint64_t window, wide, high;
 static uint8_t request_bytes[1 << 16];
 static uint8_t dock_bytes[1 << 12]; // the records of DOCK
 static struct text dock;
@@ -80,24 +83,33 @@ static struct text mark_at(uint64_t place) {
     return set_find(dock, (struct text){bytes + 4, number.length - 4});
 }
 
-// Adds a rectangle to a frame; its colour is a name or digits, as the display takes them.
-static void build_rect(struct builder *frame, uint64_t x, uint64_t y, uint64_t across,
-                       uint64_t down, struct text colour) {
-    build_record(frame, TEXT("RECT"));
+// Adds a box to a frame, its corners rounded by the radius given; its colour is a name
+// or digits, as the display takes them.
+static void build_box(struct builder *frame, uint64_t x, uint64_t y, uint64_t across, uint64_t down,
+                      uint64_t radius, struct text colour) {
+    build_record(frame, radius > 0 ? TEXT("ROUND") : TEXT("RECT"));
     build_number(frame, field_mark, x);
     build_number(frame, field_mark, y);
     build_number(frame, field_mark, across);
     build_number(frame, field_mark, down);
+    if (radius > 0) {
+        build_number(frame, field_mark, radius);
+    }
     build_field(frame, colour);
 }
 
-static void build_words(struct builder *frame, uint64_t x, uint64_t y, struct text colour,
-                        struct text words) {
+// Adds words to a frame, in the interface's font at the size given: from the place
+// given, or about it (CENTRE), or up to it (RIGHT), as where says.
+static void build_words(struct builder *frame, uint64_t x, uint64_t y, struct text words,
+                        uint64_t size, struct text where) {
     build_record(frame, TEXT("TEXT"));
     build_number(frame, field_mark, x);
     build_number(frame, field_mark, y);
-    build_field(frame, colour);
+    build_field(frame, light);
     build_field(frame, words);
+    build_field(frame, TEXT("SANS"));
+    build_number(frame, field_mark, size);
+    build_field(frame, where);
 }
 
 // Draws the ground: the background, shaded from one colour at the top to another at
@@ -105,14 +117,25 @@ static void build_words(struct builder *frame, uint64_t x, uint64_t y, struct te
 static void draw(void) {
     static const uint8_t from[3] = {0x2b, 0x21, 0x3f};
     static const uint8_t to[3] = {0x8c, 0x3f, 0x5e};
+    static const uint8_t months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr uint64_t bands = 48;
+    constexpr uint64_t bar_text = 15; // the size of the bar's words
+    uint8_t date_bytes[32];
+    struct builder date = {.bytes = date_bytes, .capacity = sizeof date_bytes};
     struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text record = {};
     build_record(&ask, TEXT("TIME"));
     struct text answer = module_call_own(TEXT("CORE"), built(&ask));
     uint64_t seconds = text_number(record_part(set_find(answer, TEXT("TIME")), 2, 0, 0));
-    struct text when = text_time(seconds); // 2024-03-05 14:07:09: the date and the minute are shown
+    // 2024-03-05 14:07:09 is shown as Mar 5 and the hour and minute.
+    struct text when = text_time(seconds);
+    uint64_t month = text_number((struct text){when.bytes + 5, when.length >= 16 ? 2 : 0});
+    build_record(&date, (struct text){months + 3 * ((month + 11) % 12), 3});
+    build_text(&date, TEXT(" "));
+    build_number(&date, 0, text_number((struct text){when.bytes + 8, when.length >= 16 ? 2 : 0}));
+    build_text(&date, TEXT("   "));
+    build_text(&date, (struct text){when.bytes + 11, when.length >= 16 ? 5 : 0});
     minute_shown = seconds / 60;
     build_record(&frame, TEXT("FRAME"));
     build_number(&frame, field_mark, window);
@@ -123,35 +146,37 @@ static void draw(void) {
             colour[2 * part] = (uint8_t)"0123456789ABCDEF"[shade >> 4];
             colour[2 * part + 1] = (uint8_t)"0123456789ABCDEF"[shade & 15];
         }
-        build_rect(&frame, 0, high * band / bands, wide,
-                   high * (band + 1) / bands - high * band / bands,
-                   (struct text){colour, sizeof colour});
+        build_box(&frame, 0, high * band / bands, wide,
+                  high * (band + 1) / bands - high * band / bands, 0,
+                  (struct text){colour, sizeof colour});
     }
-    uint64_t text_down = bar_high > cell_high ? (bar_high - cell_high) / 2 : 0;
-    build_rect(&frame, 0, 0, wide, bar_high, TEXT("111118"));
-    // The account is the one this module's own window is of.
+    // The bar: the corner that shows the overview, the date and time, and the account,
+    // which is the one this module's own window is of.
+    uint64_t text_down = (bar_high - bar_text) / 2 - 1;
+    build_box(&frame, 0, 0, wide, bar_high, 0, TEXT("111118"));
+    build_words(&frame, 14, text_down, TEXT("Activities"), bar_text, (struct text){});
+    build_words(&frame, wide / 2, text_down, (struct text){date_bytes + 4, date.length - 4},
+                bar_text, TEXT("CENTRE"));
     for (struct text rest = windows; set_next(&rest, &record);) {
         if (text_number(record_part(record, 0, 0, 0)) == window) {
-            build_words(&frame, 12, text_down, TEXT("TEXT"), record_part(record, 3, 0, 0));
+            build_words(&frame, wide - 14, text_down, record_part(record, 3, 0, 0), bar_text,
+                        TEXT("RIGHT"));
         }
     }
-    build_words(&frame, wide > 16 * cell_wide ? (wide - 16 * cell_wide) / 2 : 0, text_down,
-                TEXT("TEXT"), (struct text){when.bytes, when.length < 16 ? when.length : 16});
-    build_rect(&frame, 0, bar_high, dock_wide, high - bar_high, TEXT("111118D8"));
+    build_box(&frame, 0, bar_high, dock_wide, high - bar_high, 0, TEXT("111118D8"));
     for (uint64_t place = 1; place <= most_marks && (record = mark_at(place)).length > 0; place++) {
         struct text title = record_part(record, 1, 0, 0);
         struct text colour = record_part(record, 4, 0, 0);
         struct text open = window_of(record_part(record, 2, 0, 0));
         uint64_t x = (dock_wide - mark) / 2;
         uint64_t y = bar_high + gap + (place - 1) * (mark + gap);
-        build_rect(&frame, x, y, mark, mark, colour.length > 0 ? colour : TEXT("HIGHLIGHT"));
-        build_words(&frame, x + (mark > cell_wide ? (mark - cell_wide) / 2 : 0),
-                    y + (mark > cell_high ? (mark - cell_high) / 2 : 0), TEXT("F4F4F6"),
-                    (struct text){title.bytes, title.length > 0 ? 1 : 0});
+        build_box(&frame, x, y, mark, mark, 10, colour.length > 0 ? colour : TEXT("HIGHLIGHT"));
+        build_words(&frame, x + mark / 2, y + (mark - 22) / 2 - 2,
+                    (struct text){title.bytes, title.length > 0 ? 1 : 0}, 22, TEXT("CENTRE"));
         if (open.length > 0) {
-            // Running: a sign beside the mark, longer if its window has the keyboard.
+            // Running: a dot beside the mark, longer if its window has the keyboard.
             bool keys = text_same(record_part(open, 9, 0, 0), TEXT("YES"));
-            build_rect(&frame, 3, y + mark / 2 - (keys ? 12 : 3), 4, keys ? 24 : 6, TEXT("F4F4F6"));
+            build_box(&frame, 4, y + mark / 2 - (keys ? 9 : 3), 5, keys ? 18 : 5, 2, light);
         }
     }
     module_call_own(TEXT("DISPLAY"), built(&frame));
@@ -181,8 +206,6 @@ void do_begin(const struct request *request, struct builder *reply) {
     window = text_number(record_part(made, 1, 0, 0));
     wide = text_number(record_part(made, 2, 0, 0));
     high = text_number(record_part(made, 3, 0, 0));
-    cell_wide = text_number(record_part(made, 4, 0, 0));
-    cell_high = text_number(record_part(made, 5, 0, 0));
     ask.length = 0;
     build_record(&ask, TEXT("SCAN"));
     build_field(&ask, TEXT("DOCK"));
@@ -214,14 +237,21 @@ void do_timer(const struct request *request, struct builder *reply) {
 }
 
 // POINTER: from the display, when the pointer is pressed or let go on the ground: the
-// window's number, DOWN or UP, and where. A press on a mark of the dock acts on it.
+// window's number, DOWN or UP, and where. A press on the bar's corner shows the
+// overview, or ends it; a press on a mark of the dock acts on the mark.
 void do_pointer(const struct request *request, struct builder *reply) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     uint64_t x = text_number(record_part(request->record, 3, 0, 0));
     uint64_t y = text_number(record_part(request->record, 4, 0, 0));
     (void)reply;
-    if (window == 0 || !text_same(record_part(request->record, 2, 0, 0), TEXT("DOWN")) ||
-        x >= dock_wide || y < bar_high + gap / 2) {
+    if (window == 0 || !text_same(record_part(request->record, 2, 0, 0), TEXT("DOWN"))) {
+        return;
+    }
+    if (y < bar_high && x < corner_wide) {
+        build_record(&ask, TEXT("OVERVIEW"));
+        module_call_own(TEXT("DISPLAY"), built(&ask));
+    }
+    if (x >= dock_wide || y < bar_high + gap / 2) {
         return;
     }
     struct text record = mark_at((y - bar_high - gap / 2) / (mark + gap) + 1);
