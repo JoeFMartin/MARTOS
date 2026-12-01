@@ -346,12 +346,14 @@ restart reader
 < *RESTORE *
 < *UNDO *
 < The stick must be one that can be written:*
+< A disk that is too small is made bigger from outside:*
 > SENTENCE^help count
 < OK^
 < COUNT is a verb of the module QUERY: *
 > SENTENCE^help
 < OK^
 < MartinOS: you type a sentence, and the system carries it out.
+< *
 < *
 < *
 < *

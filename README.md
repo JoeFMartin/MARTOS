@@ -425,6 +425,26 @@ set. A lookup of a name that is itself derived in the other file is not followed
 word in quotes is never taken for a name, so a field may be called what the dictionary
 calls one of its own: SET DICT.CUSTOMERS "NAME" FIELD TO 1.
 
+Records are made and found in a few more ways. NEW NOTES makes a record by asking for
+each name of the dictionary in turn: a verb may ask (its reply's first record is ASK),
+and the shared reader has the terminal put the answer on the end of the sentence, in
+quotes, and send it again, until the verb has all it needs. DOWN after a name of BY
+puts the greatest first.
+
+Data comes in from the stick and goes out to it (`modules/convert`). IMPORT
+PEOPLE.CSV TO PEOPLE reads a table whose first line names the columns; the same verb
+reads a list of objects in JSON, an XML document with an element for each record, and
+a database's dump of CREATE TABLE and INSERT statements, the file's ending saying
+which. Whatever the kind, what is read becomes columns and rows: a column becomes a
+name of the file's dictionary, the one it has of that name or a new one, numbers
+marked as numbers; a column ID gives the identifiers, and without one the records are
+numbered on. Several values in one place (a list, an element that comes again, lines
+in one piece of text) become one field's values. EXPORT PEOPLE TO PEOPLE.JSON writes
+the same kinds out, for the records and names a LIST would show: the query module's
+SELECT, given names, hands each record over as its identifier and its value of each
+name, derived names among them. A file is 4 megabytes at most either way, and a
+database's own binary file is not read.
+
 A table is made to fit. The terminal tells the shared reader how many characters across
 it has room for, the reader passes that on to the verb (the clause `clause_across` of a
 standard request), and the query module narrows a table wider than that, its widest
@@ -448,7 +468,11 @@ are written over; and every module is installed again, as COPY ... TO CODE would
 install it, so its settings keep their values. Everything else on the disk stays: other
 accounts' files, the accounts and their passwords, the events, words and records the
 build does not have, modules you brought in. A copy of the disk as it was goes to
-`backups` first. `py run.py fresh` starts over with a new disk.
+`backups` first. `py run.py fresh` starts over with a new disk. The disk is 128
+megabytes; `py run.py disk 1024` makes it 1024, keeping what is on it: the file is made
+longer and its partition table written anew, and the storage engine takes the room in
+when it next opens the disk, giving its map of free blocks a second run of blocks for
+what the first does not reach.
 
 BACKUP copies everything the account at the terminal keeps to the stick, and RESTORE
 puts it back; both are the per-run program `modules/backup`. BACKUP asks the storage
@@ -565,6 +589,13 @@ COPY OLDCODE CALC TO CODE installs it again. It refuses if the system cannot sta
 without the module, if another module's declaration says it uses it, if a file word
 names it as the module that serves the file, or if it is running. An account removes
 the modules of its own; the system's are the system account's to remove.
+
+Installing asks first when it should. COPY ... TO CODE and COMPILE are checked as a
+verb that destroys is: the manager's operation CHECK says whether the module is new
+to whoever installs it, or would call a module its last version did not, and its line
+says which modules the declaration lets it call and for what; the user answers before
+anything is installed. A module can call only what its declaration says it uses, so
+the line is what it can touch.
 
 A copy that one processor stops while it is running on another is marked, and the other
 processor stops it when it next comes into the core. Whatever brought it in of the

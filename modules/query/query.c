@@ -941,11 +941,36 @@ void do_read(const struct request *request, struct builder *reply) {
 
 // SELECT: produces the chosen records, for THEN, or with a target keeps them in the
 // file the target names, making it if need be with a copy of this file's dictionary.
+// With names, each record is produced as its identifier and then its value of each
+// name, a field each: so derived names can be had as plain fields, by whoever asks.
 void do_select(const struct request *request, struct builder *reply) {
+    static uint8_t picked_bytes[8 << 20];
+    struct builder picked = {.bytes = picked_bytes, .capacity = sizeof picked_bytes};
     struct file file = file_from(record_part(request->record, clause_file, 0, 0));
     struct text target = record_part(request->record, clause_target, 0, 0);
+    struct text wanted = record_part(request->record, clause_names, 0, 0);
+    struct meaning picks[64];
+    uint64_t pick_count = 0;
     if (!choose(request, file)) {
         reply_error(reply, why);
+        return;
+    }
+    for (; pick_count < 64 && record_part(wanted, 0, pick_count + 1, 0).length > 0; pick_count++) {
+        if (!meaning_of(record_part(wanted, 0, pick_count + 1, 0), &picks[pick_count])) {
+            reply_error(reply, why);
+            return;
+        }
+    }
+    for (uint64_t index = 0; pick_count > 0 && index < chosen_count; index++) {
+        uint64_t start = picked.length;
+        build_record(&picked, record_part(chosen[index], 0, 0, 0));
+        for (uint64_t pick = 0; pick < pick_count; pick++) {
+            build_field(&picked, value_of(chosen[index], &picks[pick]));
+        }
+        chosen[index] = (struct text){picked.bytes + start + 4, picked.length - start - 4};
+    }
+    if (picked.full) {
+        reply_error(reply, TEXT("That is more records than can be worked on at once."));
         return;
     }
     reply_begin(reply);

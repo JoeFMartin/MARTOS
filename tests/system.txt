@@ -15,6 +15,10 @@ type set notes 1 text to Changed
 type restore
 type y
 wait 3
+type export notes to notes.json
+wait 2
+type import notes.json to copied
+wait 3
 type enter system
 type copy outside hi/ to source
 wait 2
@@ -37,6 +41,10 @@ type y
 = HOME
 > READ^NOTES^1]2
 < OK^3]2
+< 1^Hello
+< 2^typed in QEMU
+> READ^COPIED^1]2
+< OK^1]1
 < 1^Hello
 < 2^typed in QEMU
 > SCAN^FOUND
