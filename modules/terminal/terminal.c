@@ -29,6 +29,7 @@ static uint64_t held_length;
 static uint64_t held_at; // where in it the answer goes
 static bool asked;
 static bool confirming;
+static bool as_text;      // the answer is a piece of text: never a sentence, and it may be empty
 static bool for_password; // the question is an account's password; held is the account
 
 // The account the terminal is working in, shown before the input line.
@@ -297,6 +298,7 @@ static void read(struct text line, bool confirmed, struct text alone) {
         memcpy(held, before.bytes, held_at);
         memcpy(held + held_at, after.bytes, held_length - held_at);
         confirming = text_same(record_part(status, 3, 0, 0), TEXT("CONFIRM"));
+        as_text = text_same(record_part(status, 3, 0, 0), TEXT("TEXT"));
     }
     if (message.length > 0) {
         say(message, text_same(kind, TEXT("ERROR")) ? wrong : asked ? question : plain);
@@ -338,16 +340,22 @@ static void enter(void) {
         enter_account((struct text){name, held_length < sizeof name ? held_length : 0}, typed_line);
     } else if (was_asked) {
         bool yes = input_length > 0 && (input[0] == 'y' || input[0] == 'Y');
-        if (confirming ? !yes : input_length == 0) {
+        if (confirming ? !yes : input_length == 0 && !as_text) {
             say(TEXT("Nothing was done."), plain);
         } else if (confirming) {
             read((struct text){held, held_length}, true, (struct text){});
         } else {
+            // A piece of text goes between quotes, so has none of its own; and an empty
+            // one goes as a space, to be told from none at all.
+            for (uint64_t at = 0; as_text && at < input_length; at++) {
+                input[at] = input[at] == '"' ? '\'' : input[at];
+            }
             line.length = 0;
             build_record(&line, (struct text){held, held_at});
-            build_text(&line, typed_line);
+            build_text(&line, as_text && input_length == 0 ? TEXT(" ") : typed_line);
             build_text(&line, (struct text){held + held_at, held_length - held_at});
-            read((struct text){line.bytes + 4, line.length - 4}, false, typed_line);
+            read((struct text){line.bytes + 4, line.length - 4}, false,
+                 as_text ? (struct text){} : typed_line);
         }
     } else if (input_length > 0) {
         memcpy(earlier[earlier_count % most_earlier], input, input_length);
@@ -559,7 +567,13 @@ void do_key(const struct request *request, struct builder *reply) {
         return;
     }
     if (held_with(request, TEXT("CONTROL"))) {
-        if (text_same(key, TEXT("C"))) {
+        if (text_same(key, TEXT("C")) && asked && !for_password) {
+            // A question is given up.
+            asked = false;
+            input_length = 0;
+            cursor = 0;
+            say(TEXT("Nothing was done."), plain);
+        } else if (text_same(key, TEXT("C"))) {
             copy();
         } else if (text_same(key, TEXT("V")) && !for_password) {
             recalled = 0;

@@ -447,3 +447,21 @@ restart reader
 < OK^
 < WRONG  QUANTITY^HEADING
 <              16
+
+# NEW makes a record by asking for each name in turn. Its reply is a question, and
+# says how the sentence is to go on: the answer goes on its end, in quotes. The first
+# question gives the record its number.
+> SENTENCE^new orders
+< ASK^CUSTOMER? (Enter leaves one empty; Control+C gives up)^new orders 1004 "^TEXT^"
+> SENTENCE^new orders 1004 "C300"
+< ASK^DATE?^new orders 1004 "C300" "^TEXT^"
+> SENTENCE^new orders 1004 "C300" " "
+< ASK^QUANTITY?^new orders 1004 "C300" " " "^TEXT^"
+> SENTENCE^new orders 1004 "C300" " " "7"
+< OK^ORDERS 1004 made
+> SENTENCE^list orders 1004 customer date quantity
+< OK^
+< CUSTOMER  DATE  QUANTITY^HEADING
+< C300                   7
+> SENTENCE^new orders 1004
+< ERROR^There is such a record already: SET changes it.

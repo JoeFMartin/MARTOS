@@ -1174,6 +1174,96 @@ static void set_names(struct text record, const struct request *request) {
     build_record(&ask, record);
 }
 
+// NEW: makes one record by asking for it a name at a time: each name of the dictionary
+// that stands for a field, in the order of the fields. An answer comes back as one
+// more piece of quoted text on the end of the sentence (the text clause), which the
+// shared reader and the terminal see to; when there is one for every name the record
+// is written. Its identifier is the one the sentence gives, or else one more than the
+// greatest number any record of the file has, which the first question puts on the
+// sentence.
+void do_new(const struct request *request, struct builder *reply) {
+    static uint8_t stage_bytes[2][1 << 16];
+    struct file file = file_from(record_part(request->record, clause_file, 0, 0));
+    struct text given = record_part(request->record, clause_records, 1, 0);
+    struct text texts = record_part(request->record, clause_text, 0, 0);
+    struct text fields[32];
+    struct meaning meanings[32];
+    uint8_t number_bytes[32];
+    struct builder number = {.bytes = number_bytes, .capacity = sizeof number_bytes};
+    uint64_t field_count = 0;
+    uint64_t greatest = 0;
+    struct text entry = {};
+    if (!choose(request, file)) {
+        reply_error(reply, why);
+        return;
+    }
+    for (uint64_t field = 1; field < 64 && field_count < 32; field++) {
+        for (struct text rest = names; set_next(&rest, &entry);) {
+            if (record_part(entry, 9, 0, 0).length == 0 && record_part(entry, 1, 0, 0).length > 0 &&
+                text_number(record_part(entry, 1, 0, 0)) == field &&
+                meaning_of(record_part(entry, 0, 0, 0), &meanings[field_count])) {
+                fields[field_count++] = record_part(entry, 0, 0, 0);
+                break;
+            }
+        }
+    }
+    for (uint64_t index = 0; index < chosen_count; index++) {
+        uint64_t numbered = text_number(record_part(chosen[index], 0, 0, 0));
+        greatest = numbered > greatest ? numbered : greatest;
+    }
+    if (field_count == 0 ||
+        (given.length > 0 ? chosen_count > 0 : chosen_count > 0 && greatest == 0)) {
+        reply_error(reply,
+                    field_count == 0
+                        ? TEXT("The file's fields have no names yet: HELP NAMES says how.")
+                    : given.length > 0
+                        ? TEXT("There is such a record already: SET changes it.")
+                        : TEXT("Say what to call the record: NEW, the file, then its identifier."));
+        return;
+    }
+    build_record(&number, (struct text){});
+    build_number(&number, 0, greatest + 1);
+    struct text identifier =
+        given.length > 0 ? given : (struct text){number_bytes + 4, number.length - 4};
+    uint64_t answered = texts.length == 0 ? 0 : values_in(texts);
+    if (answered < field_count) {
+        *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+        build_record(reply, TEXT("ASK"));
+        build_field(reply, meanings[answered].heading);
+        build_text(reply, answered == 0 ? TEXT("? (Enter leaves one empty; Control+C gives up)")
+                                        : TEXT("?"));
+        build_field(reply, TEXT("TEXT"));
+        build_field(reply, given.length == 0 && answered == 0 ? identifier : (struct text){});
+        return;
+    }
+    // The record is put together a field at a time, each on the last.
+    struct text record = identifier;
+    for (uint64_t index = 0; index < field_count; index++) {
+        struct builder stage = {.bytes = stage_bytes[index % 2], .capacity = sizeof stage_bytes[0]};
+        struct text answer = record_part(texts, 0, index + 1, 0);
+        build_record(&stage, (struct text){});
+        build_changed(&stage, record, meanings[index].field, 0, 0,
+                      text_same(answer, TEXT(" ")) ? (struct text){} : answer);
+        struct text set = built(&stage);
+        set_next(&set, &record);
+    }
+    struct text status = {};
+    struct text answer = {};
+    ask_begin(TEXT("WRITE"), file);
+    build_field(&ask, (struct text){});
+    build_field(&ask, joined);
+    build_record(&ask, record);
+    if (!ask_send(file, &status, &answer)) {
+        reply_error(reply, why);
+        return;
+    }
+    reply_begin(reply);
+    build_text(reply, file.name);
+    build_text(reply, TEXT(" "));
+    build_text(reply, identifier);
+    build_text(reply, TEXT(" made"));
+}
+
 // SET: writes the target into each name of the names clause, in the chosen records
 // and in a new record for each identifier of the records clause that has none.
 void do_set(const struct request *request, struct builder *reply) {

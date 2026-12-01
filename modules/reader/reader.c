@@ -538,6 +538,22 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
                       : module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
         struct text all = *answer;
         set_next(&all, status);
+        if (!ask.full && text_same(record_part(*status, 0, 0, 0), TEXT("ASK"))) {
+            // The verb itself asks for something more (see SENTENCE): the answer is
+            // to be put on the end of the sentence, as text in quotes, after whatever
+            // the verb wants put there first, and the sentence sent again.
+            struct text before = record_part(*status, 3, 0, 0);
+            reply->length = 0;
+            build_record(reply, TEXT("ASK"));
+            build_field(reply, record_part(*status, 1, 0, 0));
+            build_field(reply, line);
+            build_text(reply, before.length > 0 ? TEXT(" ") : (struct text){});
+            build_text(reply, before);
+            build_text(reply, TEXT(" \""));
+            build_field(reply, TEXT("TEXT"));
+            build_field(reply, TEXT("\""));
+            return false;
+        }
         if (ask.full || reply_failed(answer, &why)) {
             reply_error(reply, ask.full ? TEXT("That is more than one request can hold.") : why);
             return false;
@@ -673,7 +689,10 @@ static void carry_line(struct text line, struct text alone, bool confirmed, stru
 // is the sending module's own: the record after it is the request for the sender to
 // carry out itself. Or its first record is ASK: field 1 is a
 // question; the answer is to be put after field 2 and before field 4 and sent again, or
-// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED. A line
+// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED; if it is
+// TEXT, the answer is a piece of text and never a sentence, and may be empty: a verb
+// asked for it, by a reply whose first record is ASK, with the question in field 1 and
+// in field 3 what to put on the sentence before the first answer. A line
 // made of an answer comes with the answer alone in field 3: if that begins with a verb
 // it is a new sentence, and is read instead, the one asked about being left.
 void do_sentence(const struct request *request, struct builder *reply) {
