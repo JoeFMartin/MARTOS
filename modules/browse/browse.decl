@@ -6,6 +6,7 @@ with: PARTS
 uses: DISPLAY OPEN FRAME
 uses: READER SENTENCE
 uses: STORAGE SCAN READ
+parameter: PORTION NUMBER 10 5000 100 live
 operation: OPEN
 operation: POINTER
 operation: KEY

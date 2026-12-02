@@ -12,9 +12,27 @@ operation do_closed;
 operation do_closing;
 operation do_shown;
 
-constexpr int64_t foot = 34;        // the height of the window's foot
-constexpr int64_t text_size = 15;   // the size of the interface's words
-constexpr int64_t answer_wide = 70; // how wide the foot's Yes and No are
+// How big the parts are is the display module's to say, by two of its settings: the
+// size of the interface's words (its parameter INTERFACESIZE) and the height of a line
+// of the screen's plain text (its FONT, SIZE and SCALE). It gives both when it opens
+// the window, and again whenever either changes; the rest follows from them.
+static int64_t text_size;   // the size of the interface's words
+static int64_t line_high;   // the height of a line of plain text
+static int64_t row_tall;    // the height of a row of a list or a menu
+static int64_t foot;        // the height of the window's foot
+static int64_t answer_wide; // how wide the foot's Yes and No are
+
+// Takes the sizes from what the display says of a window: its reply to OPEN, or its
+// word that the window is RESIZED. Until it has said, the sizes are its usual ones.
+static void sized(struct text said) {
+    text_size = (int64_t)text_number(record_part(said, 6, 0, 0));
+    line_high = (int64_t)text_number(record_part(said, 5, 0, 0));
+    text_size = text_size > 0 ? text_size : 15;
+    line_high = line_high > 0 ? line_high : 18;
+    row_tall = text_size + 11;
+    foot = text_size + 19;
+    answer_wide = 4 * text_size + 10;
+}
 
 static uint8_t frame_bytes[1 << 16];
 static struct builder frame;
@@ -68,8 +86,12 @@ static void write(int64_t x, int64_t y, struct text colour, struct text words, b
     begin(TEXT("TEXT"), x, y);
     build_field(&frame, colour);
     build_field(&frame, words);
-    build_field(&frame, mono ? TEXT("MONO") : TEXT("SANS"));
-    add(mono ? 14 : text_size);
+    // The interface's font at its size; or, with nothing said, the screen's plain text.
+    build_field(&frame, mono ? (struct text){} : TEXT("INTERFACE"));
+    build_field(&frame, (struct text){});
+    if (!mono) {
+        build_number(&frame, 0, (uint64_t)text_size);
+    }
     build_field(&frame, where);
 }
 
@@ -100,7 +122,7 @@ struct text part_row(const struct part *part, uint64_t row) {
 }
 
 // A list: how high a row is, where its rows begin, and how many it has room to show.
-static int64_t row_high(const struct part *part) { return part->mono ? 20 : 26; }
+static int64_t row_high(const struct part *part) { return part->mono ? line_high + 2 : row_tall; }
 
 static int64_t rows_top(const struct part *part) {
     return part->y + 1 + (part->heads.length > 0 ? row_high(part) : 0);
@@ -135,7 +157,9 @@ static void cells(const struct part *part, struct text row, int64_t y, struct te
             break;
         }
         within(part->x + from + 1, y, to - from - 2, row_high(part));
-        write(part->x + from + 8, y + (row_high(part) - (part->mono ? 14 : text_size)) / 2 - 1,
+        write(part->x + from + 8,
+              y + (row_high(part) - (part->mono ? line_high : text_size)) / 2 -
+                  (part->mono ? 0 : 1),
               colour, record_part(row, 0, column + 1, 0), part->mono, (struct text){});
     }
 }
@@ -197,14 +221,14 @@ static void draw_line(const struct part *part, bool keys, int64_t down) {
             build_text(&frame, TEXT("*"));
         }
     }
-    build_field(&frame, TEXT("SANS"));
+    build_field(&frame, TEXT("INTERFACE"));
     add(text_size);
     build_field(&frame, far ? TEXT("RIGHT") : (struct text){});
 }
 
 // Where an open menu's rows begin: under it, or above it if there is no room under.
 static int64_t menu_top(const struct part *part) {
-    int64_t high = (int64_t)part_rows(part) * 26;
+    int64_t high = (int64_t)part_rows(part) * row_tall;
     return part->y + part->high + 2 + high <= panel.high + foot ? part->y + part->high + 2
                                                                 : part->y - high - 2;
 }
@@ -212,15 +236,15 @@ static int64_t menu_top(const struct part *part) {
 static void draw_open(const struct part *part) {
     int64_t top = menu_top(part);
     uint64_t count = part_rows(part);
-    box(part->x - 1, top - 1, part->wide + 2, (int64_t)count * 26 + 2, 6, TEXT("QUIET"));
-    box(part->x, top, part->wide, (int64_t)count * 26, 5, TEXT("DIM"));
+    box(part->x - 1, top - 1, part->wide + 2, (int64_t)count * row_tall + 2, 6, TEXT("QUIET"));
+    box(part->x, top, part->wide, (int64_t)count * row_tall, 5, TEXT("DIM"));
     for (uint64_t row = 1; row <= count; row++) {
-        int64_t y = top + (int64_t)(row - 1) * 26;
+        int64_t y = top + (int64_t)(row - 1) * row_tall;
         if (row == part->chosen) {
-            box(part->x + 3, y + 2, part->wide - 6, 22, 4, TEXT("HIGHLIGHT"));
+            box(part->x + 3, y + 2, part->wide - 6, row_tall - 4, 4, TEXT("HIGHLIGHT"));
         }
-        write(part->x + 10, y + 4, TEXT("TEXT"), record_part(part_row(part, row), 0, 1, 0), false,
-              (struct text){});
+        write(part->x + 10, y + (row_tall - text_size) / 2 - 1, TEXT("TEXT"),
+              record_part(part_row(part, row), 0, 1, 0), false, (struct text){});
     }
 }
 
@@ -309,6 +333,7 @@ bool panel_open(struct text title, int64_t wide, int64_t high, struct builder *r
     frame = (struct builder){.bytes = frame_bytes, .capacity = sizeof frame_bytes};
     build_record(&frame, TEXT("OPEN"));
     build_field(&frame, title);
+    sized((struct text){});
     add(wide);
     add(high + foot);
     struct text answer = module_call(TEXT("DISPLAY"), built(&frame));
@@ -320,6 +345,7 @@ bool panel_open(struct text title, int64_t wide, int64_t high, struct builder *r
     struct text made = set_find(answer, TEXT("WINDOW"));
     panel.window = text_number(record_part(made, 1, 0, 0));
     panel.wide = (int64_t)text_number(record_part(made, 2, 0, 0));
+    sized(made);
     panel.high = (int64_t)text_number(record_part(made, 3, 0, 0)) - foot;
     panel_lay();
     return true;
@@ -360,7 +386,8 @@ bool panel_tell(struct text first, struct text second, struct text third) {
     return carry(first, second, third, false);
 }
 
-bool records_read(struct text file, struct text owner, struct builder *kept, uint64_t *place) {
+bool records_read(struct text file, struct text owner, struct builder *kept, uint64_t *place,
+                  uint64_t portion) {
     uint8_t ask_bytes[128];
     uint64_t next = place != nullptr ? *place : 0;
     struct text status = {};
@@ -377,7 +404,9 @@ bool records_read(struct text file, struct text owner, struct builder *kept, uin
         if (next != 0) {
             build_number(&ask, 0, next);
         }
-        build_number(&ask, field_mark, 100);
+        if (portion > 0) {
+            build_number(&ask, field_mark, portion);
+        }
         struct text answer = module_call(TEXT("STORAGE"), built(&ask));
         struct text all = answer;
         set_next(&all, &status);
@@ -462,7 +491,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
         }
     }
     if (text_same(what, TEXT("WHEEL")) && over != nullptr && over->kind == part_list) {
-        int64_t first = (int64_t)over->first - 3 * whole(record_part(request->record, 5, 0, 0));
+        // The display says how many lines the wheel turned.
+        int64_t first = (int64_t)over->first - whole(record_part(request->record, 5, 0, 0));
         over->first = first < 0 ? 0 : (uint64_t)first;
         bring(over, false);
         panel_show();
@@ -495,8 +525,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
         int64_t top = menu_top(menu);
         panel.open = nullptr;
         if (x >= menu->x && x < menu->x + menu->wide && y >= top &&
-            y < top + (int64_t)part_rows(menu) * 26) {
-            menu->chosen = (uint64_t)((y - top) / 26) + 1;
+            y < top + (int64_t)part_rows(menu) * row_tall) {
+            menu->chosen = (uint64_t)((y - top) / row_tall) + 1;
             acted = menu;
         }
         done(acted, acted != nullptr);
@@ -628,11 +658,13 @@ void do_key(const struct request *request, struct builder *reply) {
     done(keys, act);
 }
 
-// RESIZED: the display module's word that the window is of another size: the
-// window's number, its width and its height.
+// RESIZED: the display module's word that the window is of another size, or that the
+// sizes things are drawn at have changed: the window's number, its width and its
+// height, a character's width and height, and the size of the interface's words.
 void do_resized(const struct request *request, struct builder *reply) {
     (void)reply;
     panel.wide = whole(record_part(request->record, 2, 0, 0));
+    sized(request->record);
     panel.high = whole(record_part(request->record, 3, 0, 0)) - foot;
     panel_lay();
     for (uint64_t index = 0; index < panel.count; index++) {

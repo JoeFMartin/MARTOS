@@ -49,14 +49,13 @@ static uint64_t sought_length;
 
 // The window, as the display module made it.
 static uint64_t window, wide, high, cell_wide, cell_high;
-constexpr uint64_t margin = 16;
 constexpr uint64_t kept_lines = 2; // the input line and the line above it, for alerts
 
 static uint8_t request_bytes[1 << 18];
 
 // How many characters across the window has room for.
 static uint64_t across(void) {
-    uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * margin) / cell_wide;
+    uint64_t columns = cell_wide == 0 ? 80 : (wide - 2 * parameter_margin) / cell_wide;
     return columns < line_room ? columns : line_room;
 }
 
@@ -89,8 +88,8 @@ static uint64_t columns_of(struct text text) {
 static uint64_t rows;
 
 static void build_place(struct builder *frame, uint64_t column, uint64_t row) {
-    build_number(frame, field_mark, margin + column * cell_wide);
-    build_number(frame, field_mark, high - margin - (rows - row) * cell_high);
+    build_number(frame, field_mark, parameter_margin + column * cell_wide);
+    build_number(frame, field_mark, high - parameter_margin - (rows - row) * cell_high);
 }
 
 static void build_text_at(struct builder *frame, uint64_t column, uint64_t row, struct text colour,
@@ -145,7 +144,9 @@ static void draw(void) {
         [question] = {(const uint8_t *)"NOTE", 4},
     };
     struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    rows = cell_high == 0 || high < 2 * margin ? 0 : (high - 2 * margin) / cell_high;
+    rows = cell_high == 0 || high < 2 * parameter_margin
+               ? 0
+               : (high - 2 * parameter_margin) / cell_high;
     if (rows <= kept_lines) {
         return;
     }
@@ -380,7 +381,7 @@ void do_begin(const struct request *request, struct builder *reply) {
     build_number(&open, field_mark, 920);
     build_number(&open, field_mark, 560);
     build_number(&open, field_mark, kept_lines);
-    build_number(&open, field_mark, margin);
+    build_number(&open, field_mark, parameter_margin);
     struct text answer = module_call(TEXT("DISPLAY"), built(&open));
     if (reply_failed(&answer, &why)) {
         reply_error(reply, why);
@@ -641,8 +642,8 @@ void do_key(const struct request *request, struct builder *reply) {
 void do_pointer(const struct request *request, struct builder *reply) {
     struct text turned = record_part(request->record, 5, 0, 0);
     bool towards = turned.length > 0 && turned.bytes[0] == '-';
-    uint64_t lines_moved = 3 * text_number((struct text){turned.bytes + (towards ? 1 : 0),
-                                                         turned.length - (towards ? 1 : 0)});
+    uint64_t lines_moved = text_number(
+        (struct text){turned.bytes + (towards ? 1 : 0), turned.length - (towards ? 1 : 0)});
     (void)reply;
     if (text_same(request->module, TEXT("DISPLAY")) &&
         text_same(record_part(request->record, 2, 0, 0), TEXT("WHEEL"))) {

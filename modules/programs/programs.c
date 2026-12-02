@@ -17,9 +17,9 @@ static uint8_t about_bytes[1 << 13];
 static void load(void) {
     struct builder rows = {.bytes = rows_bytes, .capacity = sizeof rows_bytes};
     known = (struct builder){.bytes = read_bytes, .capacity = sizeof read_bytes};
-    records_read(TEXT("MODULES"), (struct text){}, &known, nullptr);
+    records_read(TEXT("MODULES"), (struct text){}, &known, nullptr, 0);
     own = known.length;
-    if (!records_read(TEXT("MODULES"), TEXT("SYSTEM"), &known, nullptr)) {
+    if (!records_read(TEXT("MODULES"), TEXT("SYSTEM"), &known, nullptr, 0)) {
         panel_say(TEXT("The modules could not be listed."));
     }
     for (struct text record = {}; records_next(built(&known), &record);) {

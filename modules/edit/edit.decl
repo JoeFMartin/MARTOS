@@ -5,6 +5,8 @@ priority: interactive
 uses: DISPLAY OPEN FRAME COPY PASTE
 uses: STORAGE READ WRITE
 uses: CORE TIMER
+parameter: MARGIN NUMBER 0 200 8 live
+parameter: TAB NUMBER 1 16 4 live
 operation: OPEN FILE! RECORDS! NAMES
 operation: KEY
 operation: TIMER

@@ -1,8 +1,8 @@
 // Files (spec section 14, "The first programs"): the account's files, then a file's
 // records, then a record's fields. The list on the left has the files, or the records
-// of the file opened, a hundred or so at a time; a record chosen has its fields shown
-// on the right, each by the name the file's dictionary gives it. Opening a record
-// opens the editor on it, by the sentence EDIT, as it would be typed.
+// of the file opened, a portion at a time (the parameter PORTION says about how many); a record
+// chosen has its fields shown on the right, each by the name the file's dictionary gives it.
+// Opening a record opens the editor on it, by the sentence EDIT, as it would be typed.
 #include "declared.h"
 #include "parts.h"
 
@@ -55,7 +55,7 @@ static void list_files(void) {
     struct builder rows = {.bytes = left_bytes, .capacity = sizeof left_bytes};
     file.length = 0;
     next = 0;
-    if (!records_read(TEXT("FILES"), TEXT("SYSTEM"), &kept, nullptr)) {
+    if (!records_read(TEXT("FILES"), TEXT("SYSTEM"), &kept, nullptr, 0)) {
         panel_say(TEXT("The files could not be listed."));
     }
     for (struct text record = {}; records_next(built(&kept), &record);) {
@@ -78,7 +78,7 @@ static void list_records(struct text name, uint64_t from) {
     uint8_t dictionary[80];
     struct builder named = {.bytes = dictionary, .capacity = sizeof dictionary};
     uint64_t place = from;
-    if (!records_read(name, (struct text){}, &kept, &place)) {
+    if (!records_read(name, (struct text){}, &kept, &place, parameter_portion)) {
         panel_say(TEXT("That file could not be read."));
         return;
     }
@@ -93,7 +93,7 @@ static void list_records(struct text name, uint64_t from) {
     build_record(&named, TEXT("DICT."));
     build_text(&named, dictionary_itself ? TEXT("DICT") : file);
     names = (struct builder){.bytes = names_bytes, .capacity = sizeof names_bytes};
-    records_read(rows_of(&named), (struct text){}, &names, nullptr);
+    records_read(rows_of(&named), (struct text){}, &names, nullptr, 0);
     for (struct text record = {}; records_next(built(&kept), &record);) {
         rows_add(&rows, record_part(record, 0, 0, 0));
         build_part(&rows, value_mark, (struct text){});

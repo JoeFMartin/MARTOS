@@ -205,7 +205,7 @@ restart edit
 < OK
 > KEY^DOWN^Z^z
 < OK
-> POINTER^1^WHEEL^0^0^1
+> POINTER^1^WHEEL^0^0^3
 < OK
 > KEY^DOWN^U^u
 < OK

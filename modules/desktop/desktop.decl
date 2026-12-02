@@ -8,7 +8,21 @@ uses: READER SENTENCE
 uses: STORAGE SCAN
 uses: CORE TIME TIMER
 uses: ACCOUNTS ENTER WHO
+parameter: BAR NUMBER 16 96 30 load
+parameter: DOCK NUMBER 32 200 68 load
+parameter: MARK NUMBER 16 160 44 live
+parameter: GAP NUMBER 0 64 12 live
+parameter: PERIOD NUMBER 10 6000 50 load
+parameter: NOTICE NUMBER 1 600 5 live
+parameter: TOP TEXT - - 2B213F live
+parameter: BOTTOM TEXT - - 8C3F5E live
+parameter: BARCOLOUR TEXT - - 111118 live
+parameter: DOCKCOLOUR TEXT - - 111118D8 live
+parameter: INK TEXT - - F4F4F6 live
+parameter: ENTRYCOLOUR TEXT - - 3B4252 live
 operation: BEGIN
 operation: TIMER
 operation: POINTER
 operation: KEY
+operation: SETTINGS
+operation: RESIZED

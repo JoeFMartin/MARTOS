@@ -9,14 +9,23 @@
 // work area, which the display keeps other windows within.
 #include "declared.h"
 
-constexpr uint64_t bar_high = 30;
-constexpr uint64_t dock_wide = 68;
-constexpr uint64_t mark = 44; // a program's mark: a square of this side
-constexpr uint64_t gap = 12;
+// How the desktop looks is its parameters (the declaration says what each starts as):
+// the bar's height (BAR) and the dock's width (DOCK), a mark's side (MARK) and the room
+// between marks (GAP); the colours of the ground at its top and its bottom (TOP,
+// BOTTOM), of the bar and the dock (BARCOLOUR, DOCKCOLOUR), of what is written on them
+// (INK) and of the line an account is typed in (ENTRYCOLOUR); how often it looks at
+// what windows there are (PERIOD), and how long the bar says why an account was not
+// entered (NOTICE). The size of its words is the display module's parameter
+// INTERFACESIZE, which the display gives with the window.
 constexpr uint64_t most_marks = 16;
-constexpr uint64_t icon_side = 12;    // a mark's picture is so many dots each way
-constexpr uint64_t corner_wide = 100; // the bar's corner that shows the overview
-static const struct text light = {(const uint8_t *)"F4F4F6", 6}; // what is written on the dark
+constexpr uint64_t icon_side = 12; // a mark's picture is so many dots each way
+static uint64_t text_size = 15;    // the size of the interface's words
+
+// The bar's corner that shows the overview, and how much of the bar's end the line an
+// account is typed in takes: both as wide as so many words need.
+static uint64_t corner_wide(void) { return 7 * text_size; }
+
+static uint64_t entry_wide(void) { return 21 * text_size; }
 
 static uint64_t window, wide, high;
 static uint8_t request_bytes[1 << 16];
@@ -31,11 +40,10 @@ static uint64_t minute_shown;
 // there, and then its password if it has one, which the accounts module checks; that
 // module has the desktop moved to the account, and what the dock starts from then on
 // is started for it. While the line is there the keyboard is the ground's.
-constexpr uint64_t entry_wide = 320; // how much of the bar's end the line takes
-constexpr uint64_t no_entry = 0;     // the bar shows the account
-constexpr uint64_t naming = 1;       // the account wanted is being typed,
-constexpr uint64_t passing = 2;      // or its password;
-constexpr uint64_t told = 3;         // or the bar says why the account was not entered
+constexpr uint64_t no_entry = 0; // the bar shows the account
+constexpr uint64_t naming = 1;   // the account wanted is being typed,
+constexpr uint64_t passing = 2;  // or its password;
+constexpr uint64_t told = 3;     // or the bar says why the account was not entered
 static uint64_t entry;
 static uint8_t typed[32];
 static uint64_t typed_length;
@@ -128,21 +136,32 @@ static void build_words(struct builder *frame, uint64_t x, uint64_t y, struct te
     build_record(frame, TEXT("TEXT"));
     build_number(frame, field_mark, x);
     build_number(frame, field_mark, y);
-    build_field(frame, light);
+    build_field(frame, parameter_ink);
     build_field(frame, words);
-    build_field(frame, TEXT("SANS"));
+    build_field(frame, TEXT("INTERFACE"));
     build_number(frame, field_mark, size);
     build_field(frame, where);
+}
+
+// One of the three parts of a colour, which is six hexadecimal digits.
+static uint64_t colour_part(struct text colour, uint64_t part) {
+    uint64_t value = 0;
+    for (uint64_t digit = 2 * part; digit < 2 * part + 2 && digit < colour.length; digit++) {
+        uint8_t byte = colour.bytes[digit];
+        value = 16 * value + (byte <= '9' ? byte - '0' : (byte | 0x20) - 'a' + 10u);
+    }
+    return value;
 }
 
 // Draws the ground: the background, shaded from one colour at the top to another at
 // the bottom; the bar; and the dock.
 static void draw(void) {
-    static const uint8_t from[3] = {0x2b, 0x21, 0x3f};
-    static const uint8_t to[3] = {0x8c, 0x3f, 0x5e};
     static const uint8_t months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr uint64_t bands = 48;
-    constexpr uint64_t bar_text = 15; // the size of the bar's words
+    uint64_t bar_text = text_size;
+    // A dot of a mark's picture: the picture takes a little over half the mark's side.
+    uint64_t dot =
+        6 * parameter_mark / 11 / icon_side > 0 ? 6 * parameter_mark / 11 / icon_side : 1;
     uint8_t date_bytes[32];
     struct builder date = {.bytes = date_bytes, .capacity = sizeof date_bytes};
     struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
@@ -165,7 +184,9 @@ static void draw(void) {
     for (uint64_t band = 0; band < bands; band++) {
         uint8_t colour[6];
         for (uint64_t part = 0; part < 3; part++) {
-            uint64_t shade = (from[part] * (bands - 1 - band) + to[part] * band) / (bands - 1);
+            uint64_t shade = (colour_part(parameter_top, part) * (bands - 1 - band) +
+                              colour_part(parameter_bottom, part) * band) /
+                             (bands - 1);
             colour[2 * part] = (uint8_t)"0123456789ABCDEF"[shade >> 4];
             colour[2 * part + 1] = (uint8_t)"0123456789ABCDEF"[shade & 15];
         }
@@ -175,8 +196,8 @@ static void draw(void) {
     }
     // The bar: the corner that shows the overview, the date and time, and the account
     // the desktop is working in; or, in the account's place, the line to enter one.
-    uint64_t text_down = (bar_high - bar_text) / 2 - 1;
-    build_box(&frame, 0, 0, wide, bar_high, 0, TEXT("111118"));
+    uint64_t text_down = (parameter_bar - bar_text) / 2 - 1;
+    build_box(&frame, 0, 0, wide, parameter_bar, 0, parameter_barcolour);
     build_words(&frame, 14, text_down, TEXT("Activities"), bar_text, (struct text){});
     build_words(&frame, wide / 2, text_down, (struct text){date_bytes + 4, date.length - 4},
                 bar_text, TEXT("CENTRE"));
@@ -201,18 +222,21 @@ static void draw(void) {
             }
         }
         build_text(&line, entry == told ? (struct text){} : TEXT("|"));
-        build_box(&frame, wide - entry_wide - 6, 3, entry_wide, bar_high - 6, 6, TEXT("3B4252"));
-        build_words(&frame, wide - entry_wide + 6, text_down,
+        build_box(&frame, wide - entry_wide() - 6, 3, entry_wide(), parameter_bar - 6, 6,
+                  parameter_entrycolour);
+        build_words(&frame, wide - entry_wide() + 6, text_down,
                     (struct text){line_bytes + 4, line.length - 4}, bar_text, (struct text){});
     }
-    build_box(&frame, 0, bar_high, dock_wide, high - bar_high, 0, TEXT("111118D8"));
+    build_box(&frame, 0, parameter_bar, parameter_dock, high - parameter_bar, 0,
+              parameter_dockcolour);
     for (uint64_t place = 1; place <= most_marks && (record = mark_at(place)).length > 0; place++) {
         struct text title = record_part(record, 1, 0, 0);
         struct text colour = record_part(record, 4, 0, 0);
         struct text open = window_of(record_part(record, 2, 0, 0));
-        uint64_t x = (dock_wide - mark) / 2;
-        uint64_t y = bar_high + gap + (place - 1) * (mark + gap);
-        build_box(&frame, x, y, mark, mark, 10, colour.length > 0 ? colour : TEXT("HIGHLIGHT"));
+        uint64_t x = (parameter_dock - parameter_mark) / 2;
+        uint64_t y = parameter_bar + parameter_gap + (place - 1) * (parameter_mark + parameter_gap);
+        build_box(&frame, x, y, parameter_mark, parameter_mark, parameter_mark / 4,
+                  colour.length > 0 ? colour : TEXT("HIGHLIGHT"));
         // The mark's picture, if it has one: a row of dots is three hexadecimal
         // digits, and each run of dots in it a box. If not, the title's first letter.
         struct text icon = record_part(record, 5, 0, 0);
@@ -228,20 +252,22 @@ static void draw(void) {
                     after++;
                 }
                 if (after > first) {
-                    build_box(&frame, x + (mark - 2 * icon_side) / 2 + 2 * first,
-                              y + (mark - 2 * icon_side) / 2 + 2 * row, 2 * (after - first), 2, 0,
-                              light);
+                    build_box(&frame, x + (parameter_mark - dot * icon_side) / 2 + dot * first,
+                              y + (parameter_mark - dot * icon_side) / 2 + dot * row,
+                              dot * (after - first), dot, 0, parameter_ink);
                 }
             }
         }
         if (icon.length != 3 * icon_side) {
-            build_words(&frame, x + mark / 2, y + (mark - 22) / 2 - 2,
-                        (struct text){title.bytes, title.length > 0 ? 1 : 0}, 22, TEXT("CENTRE"));
+            build_words(&frame, x + parameter_mark / 2, y + parameter_mark / 4 - 2,
+                        (struct text){title.bytes, title.length > 0 ? 1 : 0}, parameter_mark / 2,
+                        TEXT("CENTRE"));
         }
         if (open.length > 0) {
             // Running: a dot beside the mark, longer if its window has the keyboard.
             bool keys = text_same(record_part(open, 9, 0, 0), TEXT("YES"));
-            build_box(&frame, 4, y + mark / 2 - (keys ? 9 : 3), 5, keys ? 18 : 5, 2, light);
+            build_box(&frame, 4, y + parameter_mark / 2 - (keys ? 9 : 3), 5, keys ? 18 : 5, 2,
+                      parameter_ink);
         }
     }
     module_call_own(TEXT("DISPLAY"), built(&frame));
@@ -327,8 +353,8 @@ void do_begin(const struct request *request, struct builder *reply) {
     build_field(&ask, (struct text){});
     build_number(&ask, field_mark, 0);
     build_number(&ask, field_mark, 0);
-    build_number(&ask, field_mark, bar_high);
-    build_number(&ask, field_mark, dock_wide);
+    build_number(&ask, field_mark, parameter_bar);
+    build_number(&ask, field_mark, parameter_dock);
     build_field(&ask, TEXT("GROUND"));
     struct text answer = module_call_own(TEXT("DISPLAY"), built(&ask));
     if (reply_failed(&answer, &why)) {
@@ -338,6 +364,9 @@ void do_begin(const struct request *request, struct builder *reply) {
     window = text_number(record_part(made, 1, 0, 0));
     wide = text_number(record_part(made, 2, 0, 0));
     high = text_number(record_part(made, 3, 0, 0));
+    text_size = text_number(record_part(made, 6, 0, 0)) > 0
+                    ? text_number(record_part(made, 6, 0, 0))
+                    : text_size;
     ask.length = 0;
     build_record(&ask, TEXT("SCAN"));
     build_field(&ask, TEXT("DOCK"));
@@ -346,10 +375,10 @@ void do_begin(const struct request *request, struct builder *reply) {
     learn_account();
     windows_read();
     draw();
-    // Twice a second, to see what windows have come and gone and what the time is.
+    // Every so often, to see what windows have come and gone and what the time is.
     ask.length = 0;
     build_record(&ask, TEXT("TIMER"));
-    build_number(&ask, field_mark, 50);
+    build_number(&ask, field_mark, parameter_period);
     build_field(&ask, TEXT("EVERY"));
     module_call_own(TEXT("CORE"), built(&ask));
 }
@@ -366,14 +395,15 @@ void do_timer(const struct request *request, struct builder *reply) {
     uint64_t seconds = text_number(record_part(set_find(answer, TEXT("TIME")), 2, 0, 0));
     bool changed = windows_read() || seconds / 60 != minute_shown;
     // The line in the bar goes if another window has taken the keyboard, and what the
-    // bar said of an account not entered goes after five seconds.
+    // bar said of an account not entered goes after the time the parameter NOTICE says.
     bool keys = false;
     struct text record = {};
     for (struct text rest = windows; set_next(&rest, &record);) {
         keys = keys || (text_number(record_part(record, 0, 0, 0)) == window &&
                         text_same(record_part(record, 9, 0, 0), TEXT("YES")));
     }
-    if (((entry == naming || entry == passing) && !keys) || (entry == told && ++said_ticks > 10)) {
+    if (((entry == naming || entry == passing) && !keys) ||
+        (entry == told && ++said_ticks > 100 * parameter_notice / parameter_period)) {
         entry = no_entry;
         before = 0;
         changed = true;
@@ -395,11 +425,11 @@ void do_pointer(const struct request *request, struct builder *reply) {
     if (window == 0 || !text_same(record_part(request->record, 2, 0, 0), TEXT("DOWN"))) {
         return;
     }
-    if (y < bar_high && x < corner_wide) {
+    if (y < parameter_bar && x < corner_wide()) {
         build_record(&ask, TEXT("OVERVIEW"));
         module_call_own(TEXT("DISPLAY"), built(&ask));
     }
-    if (y < bar_high && x + entry_wide + 6 >= wide) {
+    if (y < parameter_bar && x + entry_wide() + 6 >= wide) {
         if (entry != no_entry) {
             entry_end((struct text){});
         } else {
@@ -420,10 +450,11 @@ void do_pointer(const struct request *request, struct builder *reply) {
         draw();
         return;
     }
-    if (x >= dock_wide || y < bar_high + gap / 2) {
+    if (x >= parameter_dock || y < parameter_bar + parameter_gap / 2) {
         return;
     }
-    struct text record = mark_at((y - bar_high - gap / 2) / (mark + gap) + 1);
+    struct text record =
+        mark_at((y - parameter_bar - parameter_gap / 2) / (parameter_mark + parameter_gap) + 1);
     if (record.length == 0) {
         return;
     }
@@ -450,6 +481,27 @@ void do_pointer(const struct request *request, struct builder *reply) {
     }
     windows_read();
     draw();
+}
+
+// SETTINGS: one of this module's settings has changed: the ground is drawn with it.
+void do_settings(const struct request *request, struct builder *reply) {
+    (void)request;
+    (void)reply;
+    if (window != 0) {
+        draw();
+    }
+}
+
+// RESIZED: the display's word that the sizes things are drawn at have changed: the
+// window's number, its width and height, a character's width and height, and the size
+// of the interface's words.
+void do_resized(const struct request *request, struct builder *reply) {
+    uint64_t size = text_number(record_part(request->record, 6, 0, 0));
+    (void)reply;
+    text_size = size > 0 ? size : text_size;
+    if (window != 0) {
+        draw();
+    }
 }
 
 // KEY: from the display, while the ground has the keyboard: DOWN or UP, the key's

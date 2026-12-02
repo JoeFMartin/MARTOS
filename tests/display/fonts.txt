@@ -10,7 +10,7 @@ from MANAGER
 from TERMINAL
 > OPEN^Terminal^^^2
 < OK
-< WINDOW^1^1280^800^10^19
+< WINDOW^1^1280^800^10^19^15
 > FRAME^1
 > TEXT^20^20^^The quick brown fox jumps over the lazy dog. 0123456789
 > TEXT^20^39^HIGHLIGHT^HOME> list notes with quantity >= 100 by name
@@ -44,4 +44,4 @@ from MANAGER
 from GAME
 > OPEN^A game^300^100
 < OK
-< WINDOW^2^300^100^16^16
+< WINDOW^2^300^100^16^16^15

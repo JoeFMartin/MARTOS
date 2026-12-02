@@ -71,8 +71,6 @@ static uint8_t said_bytes[128];
 static struct text said;
 
 static uint64_t window, wide, high, cell_wide, cell_high;
-constexpr uint64_t margin = 8;
-constexpr uint64_t tab = 4;
 
 static uint8_t request_bytes[room + 4096];
 
@@ -337,8 +335,8 @@ static void answered(void) {
 }
 
 static void build_number_at(struct builder *frame, uint64_t column, uint64_t row) {
-    build_number(frame, field_mark, margin + column * cell_wide);
-    build_number(frame, field_mark, margin + row * cell_high);
+    build_number(frame, field_mark, parameter_margin + column * cell_wide);
+    build_number(frame, field_mark, parameter_margin + row * cell_high);
 }
 
 // The kinds of thing a line of C is made of, and the display's colour for each.
@@ -471,8 +469,8 @@ static void build_line(struct builder *frame, uint64_t row, uint64_t line, uint6
 // the cursor, and a last line saying which record this is and where the cursor stands.
 static void draw(void) {
     struct builder frame = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-    uint64_t rows = cell_high == 0 ? 0 : (high - 2 * margin) / cell_high;
-    uint64_t columns = cell_wide == 0 ? 0 : (wide - 2 * margin) / cell_wide;
+    uint64_t rows = cell_high == 0 ? 0 : (high - 2 * parameter_margin) / cell_high;
+    uint64_t columns = cell_wide == 0 ? 0 : (wide - 2 * parameter_margin) / cell_wide;
     if (rows < 2 || columns < 2) {
         return;
     }
@@ -684,7 +682,7 @@ void do_key(const struct request *request, struct builder *reply) {
                                          "PAGEUP", "PAGEDOWN", "HOME", "END"};
     struct text key = record_part(request->record, 2, 0, 0);
     struct text character = record_part(request->record, 3, 0, 0);
-    uint64_t rows = cell_high == 0 ? 1 : (high - 2 * margin) / cell_high;
+    uint64_t rows = cell_high == 0 ? 1 : (high - 2 * parameter_margin) / cell_high;
     bool moves = false;
     (void)reply;
     if (!text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"))) {
@@ -798,7 +796,8 @@ void do_key(const struct request *request, struct builder *reply) {
             put((struct text){begun, 1 + spaces});
         } else if (text_same(key, TEXT("TAB"))) {
             put((struct text){(const uint8_t *)"    ",
-                              tab - characters(line_start(cursor), cursor) % tab});
+                              parameter_tab -
+                                  characters(line_start(cursor), cursor) % parameter_tab});
         } else {
             typing = true;
             put(character);
@@ -810,15 +809,15 @@ void do_key(const struct request *request, struct builder *reply) {
 
 // POINTER: from the display module, when the pointer does something over the window:
 // the window's number, DOWN, UP, MOVE or WHEEL, and where. Pressing puts the cursor
-// there. The wheel, whose turn is field 5 (below 0 towards the user), moves the cursor
-// three lines a notch, and the lines shown with it.
+// there. The wheel, whose turn is field 5 in lines (below 0 towards the user), moves
+// the cursor that far, and the lines shown with it.
 void do_pointer(const struct request *request, struct builder *reply) {
     struct text turned = record_part(request->record, 5, 0, 0);
     bool towards = turned.length > 0 && turned.bytes[0] == '-';
     (void)reply;
     if (text_same(record_part(request->record, 2, 0, 0), TEXT("WHEEL"))) {
-        move_lines(3 * text_number((struct text){turned.bytes + (towards ? 1 : 0),
-                                                 turned.length - (towards ? 1 : 0)}),
+        move_lines(text_number((struct text){turned.bytes + (towards ? 1 : 0),
+                                             turned.length - (towards ? 1 : 0)}),
                    towards);
         selecting = false;
         draw_soon();
@@ -826,8 +825,8 @@ void do_pointer(const struct request *request, struct builder *reply) {
     if (text_same(record_part(request->record, 2, 0, 0), TEXT("DOWN")) && cell_wide > 0) {
         uint64_t x = text_number(record_part(request->record, 3, 0, 0));
         uint64_t y = text_number(record_part(request->record, 4, 0, 0));
-        cursor = along(line_at(top + (y > margin ? y - margin : 0) / cell_high),
-                       left + (x > margin ? x - margin : 0) / cell_wide);
+        cursor = along(line_at(top + (y > parameter_margin ? y - parameter_margin : 0) / cell_high),
+                       left + (x > parameter_margin ? x - parameter_margin : 0) / cell_wide);
         selecting = false;
         draw();
     }

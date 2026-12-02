@@ -86,8 +86,8 @@ void do_open(const struct request *request, struct builder *reply) {
         return;
     }
     guide = (struct builder){.bytes = guide_bytes, .capacity = sizeof guide_bytes};
-    records_read(TEXT("GUIDE"), (struct text){}, &guide, nullptr);
-    if (!records_read(TEXT("GUIDE"), TEXT("SYSTEM"), &guide, nullptr)) {
+    records_read(TEXT("GUIDE"), (struct text){}, &guide, nullptr, 0);
+    if (!records_read(TEXT("GUIDE"), TEXT("SYSTEM"), &guide, nullptr, 0)) {
         panel_say(TEXT("The guide could not be read."));
     }
     find();

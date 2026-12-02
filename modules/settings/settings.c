@@ -31,7 +31,7 @@ static void load(void) {
     struct builder rows = {.bytes = keys_bytes, .capacity = sizeof keys_bytes};
     struct text record = {};
     rows_add(&rows, TEXT("US")); // the layout the keyboard's driver has built in
-    records_read(TEXT("KEYBOARDS"), TEXT("SYSTEM"), &read, nullptr);
+    records_read(TEXT("KEYBOARDS"), TEXT("SYSTEM"), &read, nullptr, 0);
     for (struct text rest = built(&read); set_next(&rest, &record);) {
         rows_add(&rows, record_part(record, 0, 0, 0));
     }

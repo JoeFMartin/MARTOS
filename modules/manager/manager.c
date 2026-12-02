@@ -1643,7 +1643,9 @@ static bool closing_restart; // the shutdown that waits on programs is a restart
 // shutdown waits for programs to close. The start is tried again, and given up after
 // a while; once no program is left, or their time is up, the shutdown carries on.
 void do_timer(const struct request *request, struct builder *reply) {
-    constexpr uint64_t most_tries = 120; // half a minute
+    // A start put off is tried four times a second, for as many seconds as the
+    // parameter STARTWAIT says.
+    uint64_t most_tries = 4 * parameter_startwait;
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     struct text entry = {};
     uint64_t programs = 0;
@@ -1654,7 +1656,7 @@ void do_timer(const struct request *request, struct builder *reply) {
     if (put_off[0][0] != 0) {
         struct text why = start_wanted(name_of(put_off[0]), name_of(put_off[1]));
         bool short_still = text_same(why, TEXT("There is not enough free memory just now."));
-        if (!short_still || ++put_off_tries == most_tries) {
+        if (!short_still || ++put_off_tries >= most_tries) {
             if (why.length > 0) {
                 build_record(&ask, TEXT("REFUSE"));
                 build_field(&ask, name_of(put_off[0]));

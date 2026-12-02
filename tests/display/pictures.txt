@@ -12,7 +12,7 @@ from MANAGER
 from TERMINAL
 > OPEN^Terminal^^^2
 < OK
-< WINDOW^1^1280^800^16^16
+< WINDOW^1^1280^800^16^16^15
 > FRAME^1
 > TEXT^0^736^HIGHLIGHT^HOME> list notes
 > TEXT^0^752^^1 Hello
@@ -25,23 +25,23 @@ screen d4dc9662358433b5
 from SKETCH
 > OPEN^Sketch^480^320
 < OK
-< WINDOW^2^480^320^16^16
+< WINDOW^2^480^320^16^16^15
 > FRAME^2
 > RECT^10^10^100^50^BF616A
 > LINE^0^0^479^319^HIGHLIGHT
 > TEXT^20^80^^Drawn in a window
 > RECT^400^280^200^200^DIM
 < OK
-screen 0d160c9614a45016
+screen 11329d9167034356
 from GAME
 > OPEN^A game^200^100
 < OK
-< WINDOW^3^200^100^16^16
+< WINDOW^3^200^100^16^16^15
 > FRAME^3
 > RECT^0^0^200^100^5E81AC
 > TEXT^8^8^BACKGROUND^A game
 < OK
-screen 1c07a3cd41dd3c3c
+screen 6eab91bff573dec0
 
 # The pointer moves; then it presses on the first window, which comes to the front
 # with the keyboard, and drags it by its strip.
@@ -49,11 +49,11 @@ from HID
 > POINTER^300^60^0
 < OK
 timer
-screen 0f5375983d185168
+screen 4afdb3cc9fa8b0cc
 > POINTER^0^0^1
 < OK
 timer
-screen 0473dbbf3919a79c
+screen b4bb4d1abd9089b4
 > POINTER^150^90^1
 < OK
 > POINTER^-40^25^1
@@ -61,7 +61,7 @@ screen 0473dbbf3919a79c
 > POINTER^0^0^0
 < OK
 timer
-screen 4b679de177776ab4
+screen 51cdda50e4d7a7cc
 
 # The window under it draws again, though it is partly covered now.
 from GAME
@@ -69,7 +69,7 @@ from GAME
 > RECT^0^0^200^100^A3BE8C
 > TEXT^8^40^BACKGROUND^Covered
 < OK
-screen 3d357e76754179be
+screen 75473fe89d1770ba
 
 # The terminal draws again behind them both.
 from TERMINAL
@@ -80,7 +80,7 @@ from TERMINAL
 > TEXT^0^784^HIGHLIGHT^HOME>
 > RECT^96^784^16^16^TEXT
 < OK
-screen 722f4321a0fbddf6
+screen b0371d9b4e9fd8b2
 
 # An edge is dragged: the window is resized, and shows what it showed, cut off.
 from HID
@@ -93,16 +93,16 @@ from HID
 > POINTER^0^0^0
 < OK
 timer
-screen fee823054405f296
+screen 69d6cdc7ba67621a
 
 # A critical alert is shown in front of everything, and goes when acknowledged.
 from EVENTS
 > ALERT^7^The disk is failing^SYSTEM
 < OK
-screen 0c8e2992e6f20b26
+screen 8b980f2a7b5a09ea
 > ALERT^7
 < OK
-screen fee823054405f296
+screen 69d6cdc7ba67621a
 
 # A window is moved, raised and resized by its record; the keyboard goes back to the
 # terminal on the reserved key; and a window is closed.
@@ -110,15 +110,15 @@ from GAME
 > WRITE^WINDOWS
 > 3^^^^300^200^^^9
 < OK
-screen 7eaea54e6cd94675
+screen d90807807755df55
 from HID
 > KEY^DOWN^ESCAPE
 < OK
-screen 7eaea54e6cd94675
+screen d90807807755df55
 from GAME
 > DELETE^WINDOWS^3
 < OK
-screen b04051505c224ecc
+screen 7fe1e1a476855a04
 
 # A colour can be partly seen through: its last two digits say how solid it is. What
 # is drawn with it is mixed with what is under it in the window's picture. So is a
@@ -136,4 +136,4 @@ from SKETCH
 > RECT^300^200^40^40^A3BE8C
 > IMAGE^319^219^DOTS
 < OK
-screen d24178eae719480e
+screen 8ee12a59dfd18df6

@@ -21,8 +21,15 @@ static int64_t width, height, row_pixels;
 // strip, which is 0 for windows without one.
 static uint32_t background, text_colour, highlight, alert, dimmed, quiet, good, note;
 static int64_t scale = 2;
-static int64_t strip = 22;
-constexpr int64_t edge = 4; // how near a window's edge the pointer takes hold of it
+// What windows look like and how they are taken hold of: each is a parameter (the
+// declaration says its least, its most and what it starts as), taken here when the
+// settings are read.
+static int64_t strip;       // the height of a window's strip (STRIP)
+static int64_t close_mark;  // how wide each of the three marks at a strip's end is (MARKS)
+static int64_t strip_round; // how round the top corners of a strip are (ROUNDING)
+static int64_t shadow;      // how far a window's shadow reaches (SHADOW)
+static int64_t edge;        // how near a window's edge the pointer takes hold of it (EDGE)
+static int64_t mark_size;   // how big the pointer's mark is (POINTER)
 
 static uint32_t shade(struct text digits) {
     uint32_t colour = 0;
@@ -36,6 +43,11 @@ static uint32_t shade(struct text digits) {
 static void take_colours(void) {
     scale = (int64_t)parameter_scale;
     strip = (int64_t)parameter_strip;
+    close_mark = (int64_t)parameter_marks;
+    strip_round = (int64_t)parameter_rounding;
+    shadow = (int64_t)parameter_shadow;
+    edge = (int64_t)parameter_edge;
+    mark_size = (int64_t)parameter_pointer;
     background = shade(parameter_background);
     text_colour = shade(parameter_text);
     highlight = shade(parameter_highlight);
@@ -116,11 +128,8 @@ static struct window windows[most_windows];
 constexpr unsigned fills_all = 1;
 constexpr unsigned fills_left = 2;
 constexpr unsigned fills_right = 3;
-constexpr int64_t close_mark = 20; // how far in from a strip's right end its close mark is
-constexpr int64_t strip_round = 6; // how round the top corners of a window's strip are
-constexpr int64_t shadow = 6;      // how far a window's shadow reaches
-static struct window *terminal;    // the window that is the whole screen
-static struct window *focus;       // the window that has the keyboard
+static struct window *terminal; // the window that is the whole screen
+static struct window *focus;    // the window that has the keyboard
 // The window that is the whole screen is the ground's: the module the parameter GROUND
 // names, the terminal or the desktop. It may keep some of the screen's edges for what
 // it always shows there; the rest is the work area, which windows stay within.
@@ -266,6 +275,12 @@ static uint64_t face_of(struct text name, int64_t size) {
     struct builder ask = {.bytes = bytes, .capacity = sizeof bytes};
     struct text why = {};
     struct text record = {};
+    // INTERFACE is the font the parameter of that name names, the one strips, bars and
+    // programs' parts are written in, at the parameter INTERFACESIZE if no size is given.
+    if (text_same(name, TEXT("INTERFACE"))) {
+        name = parameter_interface;
+        size = size > 0 ? size : (int64_t)parameter_interfacesize;
+    }
     size = size > 0 ? size : (int64_t)parameter_size;
     if (name.length == 0 || name.length > sizeof faces[0].name || !outlined) {
         return 0;
@@ -505,7 +520,6 @@ static void draw(const struct window *window) {
 
 // Draws the pointer's mark straight onto the screen, over the picture; or puts back
 // the picture where the mark is.
-constexpr int64_t mark_size = 12;
 
 static void pointer_show(bool gone) {
     for (int64_t row = 0; pointer_seen && row < mark_size; row++) {
@@ -631,7 +645,8 @@ static void place(const struct window *window) {
 // as a grid, in the order of their places here, and each is as big as fits its share,
 // in its own shape, and no bigger than it is. False for the ground's window and for none.
 static bool glance(const struct window *window, struct place *at) {
-    constexpr int64_t around = 30; // the room round each, its title's under it included
+    // The room round each, its title's under it included: two lines of the interface's words.
+    int64_t around = 2 * (int64_t)parameter_interfacesize;
     int64_t count = 0;
     int64_t order = 0;
     int64_t across = 1;
@@ -704,8 +719,11 @@ static void shrunk(const struct window *window, const struct place *at) {
 // Shows the overview: the work area dimmed, and on it each window's small picture, the
 // one with the keyboard marked, with its title under it.
 static void look(void) {
-    uint64_t face = face_of(TEXT("SANS"), 15);
-    fill(kept_left, kept_top, width - kept_left, height - kept_clear - kept_top, 0x58000000);
+    // The work area is covered with the background's colour, as far as the parameter
+    // OVERVIEWDARK says, so that the titles, in the text's colour, read on it.
+    uint64_t face = face_of(TEXT("INTERFACE"), 0);
+    fill(kept_left, kept_top, width - kept_left, height - kept_clear - kept_top,
+         (background & 0xffffff) | (uint32_t)(255 - parameter_overviewdark) << 24);
     for (const struct window *window = windows; window < windows + most_windows; window++) {
         struct place at = {};
         struct text title = {window->title, window->title_length};
@@ -719,9 +737,9 @@ static void look(void) {
         }
         if (face != 0) {
             write_in(face, at.x + (at.wide - measure(face, title)) / 2, at.y + at.high + 8,
-                     0xf4f4f6, title);
+                     text_colour, title);
         } else {
-            write(at.x, at.y + at.high + 6, 0xf4f4f6, title);
+            write(at.x, at.y + at.high + 6, text_colour, title);
         }
     }
 }
@@ -773,7 +791,7 @@ static void mend(void) {
         // A soft shadow lies round a window that does not fill the work area: darker
         // the nearer the window, and a little further down than up.
         for (int64_t ring = shadow; ring > 0 && next->large == 0; ring--) {
-            uint32_t through = (uint32_t)(255 - 6 * (shadow + 1 - ring));
+            uint32_t through = (uint32_t)(255 - 36 / shadow * (shadow + 1 - ring));
             round(next->x - ring, next->y - strip - ring + 2, next->wide + 2 * ring,
                   next->high + strip + 2 * ring, ring + strip_round, through << 24, 15);
         }
@@ -785,7 +803,12 @@ static void mend(void) {
         // The strip's marks, from its end: close, make largest, make smallest.
         int64_t marks = next->x + next->wide - 3 * close_mark;
         int64_t middle = next->y - strip / 2;
-        uint64_t title_face = face_of(TEXT("SANS"), strip > 26 ? 15 : (int64_t)parameter_size - 2);
+        // The title is in the interface's font, at its size or as big as the strip has
+        // the height for.
+        int64_t title_size = (int64_t)parameter_interfacesize < strip - 6
+                                 ? (int64_t)parameter_interfacesize
+                                 : strip - 6;
+        uint64_t title_face = title_size >= 6 ? face_of(TEXT("INTERFACE"), title_size) : 0;
         struct text title = {next->title, next->title_length};
         clip.right = right < marks ? right : marks;
         if (title_face != 0) {
@@ -801,8 +824,10 @@ static void mend(void) {
             // Each is on a disc a little lighter than the strip, if the strip has the
             // height for one: a line low down, a square, a cross.
             int64_t centre = marks + which * close_mark + close_mark / 2;
-            if (strip >= 20) {
-                round(centre - 8, middle - 8, 16, 16, 8, 0xd8ffffff, 15);
+            int64_t disc = (close_mark < strip ? close_mark : strip) / 2 - 2;
+            if (disc >= 8) {
+                round(centre - disc, middle - disc, 2 * disc, 2 * disc, disc,
+                      (text_colour & 0xffffff) | 0xd8000000, 15);
             }
             if (which == 0) {
                 fill(centre - 4, middle + 2, 8, 2, text_colour);
@@ -964,6 +989,7 @@ static void tell(const struct window *window, struct text what) {
     build_number(&told, field_mark, (uint64_t)window->high);
     build_number(&told, field_mark, (uint64_t)cell_wide);
     build_number(&told, field_mark, (uint64_t)cell_high);
+    build_number(&told, field_mark, parameter_interfacesize);
     module_post((struct text){window->owner, window->owner_length}, built(&told));
 }
 
@@ -1253,6 +1279,7 @@ void do_open(const struct request *request, struct builder *reply) {
     build_number(reply, field_mark, (uint64_t)window->high);
     build_number(reply, field_mark, (uint64_t)cell_wide);
     build_number(reply, field_mark, (uint64_t)cell_high);
+    build_number(reply, field_mark, parameter_interfacesize);
     mend();
 }
 
@@ -1584,7 +1611,7 @@ void do_take(const struct request *request, struct builder *reply) {
 // Keeps a window where the pointer can still reach its strip, no smaller than can be
 // taken hold of, and no bigger than the screen, which is as big as its picture can be.
 static void confine(struct window *window) {
-    constexpr int64_t least = 64;
+    int64_t least = (int64_t)parameter_least;
     if (window == terminal) {
         return;
     }
@@ -1658,7 +1685,7 @@ static bool twice(const struct window *window) {
     uint64_t now = text_number(record_part(set_find(answer, TEXT("TIME")), 1, 0, 0));
     int64_t far_x = pointer_x - last_x;
     int64_t far_y = pointer_y - last_y;
-    bool again = window->number == last_window && now - last_time <= 50 &&
+    bool again = window->number == last_window && now - last_time <= parameter_doublepress &&
                  far_x * far_x + far_y * far_y <= 16;
     last_window = again ? 0 : window->number;
     last_time = now;
@@ -1826,7 +1853,9 @@ void do_pointer(const struct request *request, struct builder *reply) {
     // The wheel turns for the window the pointer is over: the terminal, if no other.
     const struct window *under = inside ? over : over == nullptr ? terminal : nullptr;
     if (number(request->record, 4) != 0 && under != nullptr) {
-        pass_pointer(under, TEXT("WHEEL"), number(request->record, 4));
+        // A notch of the wheel is so many lines, as the parameter WHEEL says: what is
+        // passed on is lines.
+        pass_pointer(under, TEXT("WHEEL"), number(request->record, 4) * (int64_t)parameter_wheel);
     }
     pointer_done(held);
 }

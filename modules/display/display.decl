@@ -21,6 +21,17 @@ parameter: FONT TEXT - - MONO live
 parameter: SIZE NUMBER 6 200 16 live
 parameter: SCALE NUMBER 1 8 2 live
 parameter: STRIP NUMBER 0 64 22 live
+parameter: MARKS NUMBER 12 64 20 live
+parameter: ROUNDING NUMBER 0 24 6 live
+parameter: SHADOW NUMBER 0 24 6 live
+parameter: EDGE NUMBER 1 32 4 live
+parameter: LEAST NUMBER 32 1024 64 live
+parameter: POINTER NUMBER 6 48 12 live
+parameter: WHEEL NUMBER 1 30 3 live
+parameter: DOUBLEPRESS NUMBER 5 200 50 live
+parameter: OVERVIEWDARK NUMBER 0 255 167 live
+parameter: INTERFACE TEXT - - SANS live
+parameter: INTERFACESIZE NUMBER 8 48 15 live
 parameter: PLACEMENT TEXT - - CASCADE live
 parameter: ALERTS TEXT - - OWN live
 parameter: PICTURES NUMBER 1 4096 64 live

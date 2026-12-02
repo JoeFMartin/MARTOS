@@ -1,7 +1,7 @@
 // Tasks (spec section 14, "The first programs"): what is running, and stopping it.
 // The window shows the records of the file TASKS, which the manager serves, and
-// reads them again every two seconds. Stop is the sentence STOP with the number of
-// the task chosen, as it would be typed.
+// reads them again every so often (the parameter PERIOD, in hundredths of a second). Stop is the
+// sentence STOP with the number of the task chosen, as it would be typed.
 #include "declared.h"
 #include "parts.h"
 
@@ -80,12 +80,12 @@ void do_open(const struct request *request, struct builder *reply) {
     load();
     panel_show();
     build_record(&ask, TEXT("TIMER"));
-    build_number(&ask, field_mark, 200);
+    build_number(&ask, field_mark, parameter_period);
     build_field(&ask, TEXT("EVERY"));
     module_call(TEXT("CORE"), built(&ask));
 }
 
-// TIMER: two seconds have passed.
+// TIMER: the period has passed.
 void do_timer(const struct request *request, struct builder *reply) {
     (void)reply;
     if (text_same(request->module, TEXT("CORE"))) {

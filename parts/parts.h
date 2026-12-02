@@ -5,13 +5,13 @@
 //
 // A program built from parts has one window, the panel. It says what its parts are
 // and where, and is told when one is acted on; the library draws them, with the
-// drawing instructions the display module has for anything, and takes the pointer and
-// the keyboard for them. For that it has the module's operations POINTER, KEY,
-// RESIZED, CLOSED and CLOSING, which the module's declaration lists as any other's
-// does; and SHOWN, which says what the window shows, a record to a part, for whoever
-// would read a window and not look at it: a test does. Along the window's foot the library shows
-// what the system last said to a sentence the program had carried out, and asks there for a yes
-// when one is needed.
+// drawing instructions the display module has for anything, at the sizes the display
+// module's settings give, and takes the pointer and the keyboard for them. For that it has the
+// module's operations POINTER, KEY, RESIZED, CLOSED and CLOSING, which the module's declaration
+// lists as any other's does; and SHOWN, which says what the window shows, a record to a part, for
+// whoever would read a window and not look at it: a test does. Along the window's foot the library
+// shows what the system last said to a sentence the program had carried out, and asks there for a
+// yes when one is needed.
 #ifndef PARTS_H
 #define PARTS_H
 
@@ -93,10 +93,12 @@ struct text part_row(const struct part *part, uint64_t row);
 // Reads records of a file the storage engine keeps, the account's own or, if owner
 // says, another account's, onto the end of a set in memory the program owns; a record
 // whose identifier the set has already is left out. With no place, every record is
-// read. With one, the records are read a hundred or so at a time: those that begin at
-// the place, which is 0 for the first, and the place is left where the next begin, or
-// 0 if there are no more. Returns false if the file could not be read.
-bool records_read(struct text file, struct text owner, struct builder *kept, uint64_t *place);
+// read. With one, the records are read a portion at a time, of about as many records
+// as portion says: those that begin at the place, which is 0 for the first, and the
+// place is left where the next begin, or 0 if there are no more. Returns false if the
+// file could not be read.
+bool records_read(struct text file, struct text owner, struct builder *kept, uint64_t *place,
+                  uint64_t portion);
 // Goes through a set's records in the order of their identifiers: numbers by their
 // size, anything else by its letters. Given no record, it gives the first; given one,
 // the one that comes after it. Returns false when there is none.

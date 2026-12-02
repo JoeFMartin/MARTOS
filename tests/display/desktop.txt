@@ -15,7 +15,7 @@ from MANAGER
 from TERMINAL
 > OPEN^Terminal^400^300^2^16
 < OK
-< WINDOW^1^400^300^16^16
+< WINDOW^1^400^300^16^16^15
 from GAME
 > OPEN^A game^^^^^^^GROUND
 < ERROR^The whole screen is another module's: the display's parameter GROUND says whose.
@@ -24,7 +24,7 @@ from GAME
 from DESKTOP
 > OPEN^Desktop^^^0^0^30^68^GROUND
 < OK
-< WINDOW^2^1280^800^16^16
+< WINDOW^2^1280^800^16^16^15
 > FRAME^2
 > RECT^0^0^1280^800^DIM
 > RECT^0^0^1280^30^HIGHLIGHT
@@ -34,7 +34,7 @@ from TERMINAL
 > FRAME^1
 > TEXT^8^8^^in a window
 < OK
-screen 6fbe0efdf1c9ed2d
+screen f5de6bea48d6165d
 > SCAN^WINDOWS
 < OK
 < 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^
@@ -50,7 +50,7 @@ from HID
 > POINTER^0^0^0
 < OK
 timer
-screen 1d6403e2a529fe0f
+screen 1c43ee696be211df
 from TERMINAL
 > READ^WINDOWS^1
 < OK
@@ -101,7 +101,7 @@ from TERMINAL
 from GAME
 > OPEN^A game^200^100
 < OK
-< WINDOW^3^200^100^16^16
+< WINDOW^3^200^100^16^16^15
 from HID
 > KEY^DOWN^TAB^^ALT
 < OK
@@ -119,7 +119,7 @@ from HID
 < OK
 > KEY^UP^SUPER
 < OK
-screen f3926c796a1e986b
+screen a3d2bc55b19f6f1b
 > POINTER^882^341^0
 < OK
 > POINTER^0^0^1
@@ -127,7 +127,7 @@ screen f3926c796a1e986b
 > POINTER^0^0^0
 < OK
 timer
-screen c6e60c3dd49a428f
+screen 8609e5b23c37160b
 from TERMINAL
 > READ^WINDOWS^3
 < OK
@@ -140,16 +140,16 @@ from GAME
 from DESKTOP
 > OVERVIEW
 < OK
-screen 6f2e2f3f43f6a1ff
+screen 2f136e8178cb9557
 > OVERVIEW
 < OK
-screen c6e60c3dd49a428f
+screen 8609e5b23c37160b
 > OVERVIEW
 < OK
 from HID
 > KEY^DOWN^ESCAPE
 < OK
-screen c6e60c3dd49a428f
+screen 8609e5b23c37160b
 
 # A strip pressed twice together makes its window largest.
 > POINTER^-700^-280^0
@@ -195,7 +195,7 @@ from HID
 > POINTER^0^0^0
 < OK
 timer
-screen 9a7580a4bb32533d
+screen f665f43b18a98e7d
 from TERMINAL
 > WRITE^WINDOWS
 > 1^^^^^^^^^^LEFT
@@ -213,7 +213,7 @@ from GAME
 > CLIP
 > TEXT^70^10^^clear of the box
 < OK
-screen 0dcb8b785399e0b5
+screen 7441cd4526d93245
 # The ground's own module may give its window the keyboard, as the desktop does to
 # have an account typed in its bar; and that is all it may change of that window. It
 # reaches that window whatever account it works in by then, and no other account's.

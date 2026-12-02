@@ -677,6 +677,32 @@ dock has a picture, twelve rows of twelve dots, in its record of the file DOCK. 
 built: anything in Settings about the disk, which the system cannot yet say how full
 it is.
 
+What the desktop and its windows look like, and how they are handled, are parameters,
+as the spec's rule has it that nothing the system runs by is written into the code.
+The display module's say how windows are drawn and taken hold of: the strip's height
+(STRIP), the width of its marks (MARKS), how round its corners are (ROUNDING), how far
+a shadow reaches (SHADOW), how near an edge the pointer takes hold (EDGE), the smallest
+a window may be (LEAST), the size of the pointer's mark (POINTER), how many lines a
+notch of the wheel is (WHEEL: what the display passes a window is lines), how close
+together two presses are one (DOUBLEPRESS), how far the overview covers the ground
+(OVERVIEWDARK), and the font and size of the interface's words (INTERFACE,
+INTERFACESIZE): a frame's TEXT that names the font INTERFACE is written in it. The
+display gives the size of those words, with the size of a character of plain text, in
+its reply to OPEN and whenever it says a window is RESIZED, which it also says when a
+setting of its changes. The library of parts takes every size it draws at from those
+two, so a program made of parts has no sizes of its own. The desktop module's
+parameters are the bar's height and the dock's width (BAR, DOCK, which take effect at
+the next start, as the display is told them once), a mark's side and the room between
+marks (MARK, GAP), six colours (TOP, BOTTOM, BARCOLOUR, DOCKCOLOUR, INK, ENTRYCOLOUR),
+how often it looks at the windows (PERIOD) and how long the bar says why an account
+was not entered (NOTICE). Besides: the terminal's and the editor's MARGIN, the editor's
+TAB, how often Tasks reads what is running (RUNNING.PERIOD), how many records Files
+reads at a time (BROWSE.PORTION), and how long the manager goes on trying to start a
+module there is no memory for (STARTWAIT). What stays in the code is of three kinds:
+how many of a thing there is room for (the most windows, the most marks in the dock),
+since the room is laid out when a module is built; what the hardware or a format
+fixes; and the arithmetic that places one thing beside another.
+
 An account is entered from the desktop as from the terminal. A press on the account at
 the end of the bar turns it into a line to type in: the account's name, and then its
 password if it has one, shown as stars. The desktop asks the accounts module, which
