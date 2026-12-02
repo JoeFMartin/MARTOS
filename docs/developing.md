@@ -536,5 +536,6 @@ If you change the system itself, these are the rules it has been written by:
 - **Tests are data.** A new operation comes with requests and expected replies in
   `tests/<module>/`.
 
-No licence has been chosen for the project yet, so there is no contribution process
-to describe.
+MartinOS is under the GNU General Public License, version 3 (the file `LICENSE`). The
+runtime library is compiled into every module, so a module you pass on to others
+carries that licence too. There is no contribution process to describe yet.

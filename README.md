@@ -13,7 +13,7 @@ privileged core and 33 confined modules, which together build to about 1.3 MB.
 
 > **Status: early and experimental.** It runs in the QEMU virtual machine only, has no
 > networking, and runs no software written for other systems. It is built and tested
-> on Windows only. No licence has been chosen yet.
+> on Windows only. It is free software, under the GNU General Public License, version 3.
 
 ## A taste
 

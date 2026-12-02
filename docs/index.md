@@ -23,7 +23,8 @@ its taste for small parts that do one job from Unix.
 | **Built on** | Windows, with Python 3, LLVM and QEMU |
 | **Runs existing software** | No |
 | **Networking** | None |
-| **Status** | Early and experimental; no licence chosen yet |
+| **Status** | Early and experimental |
+| **Licence** | The GNU General Public License, version 3 |
 
 ## The idea
 
