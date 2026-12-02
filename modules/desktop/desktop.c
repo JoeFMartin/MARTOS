@@ -2,11 +2,11 @@
 // to a desktop. Its window is the whole screen, behind every other, if the display's
 // parameter GROUND names this module; if not, it does nothing. A bar runs along the
 // top, with a corner that shows the overview (every window at once, to pick one from),
-// the date and time, and the account; a dock runs down the left, with a mark
-// for each program of the file DOCK, with its picture. Pressing a mark starts the program, by the
-// sentence its record holds, or brings its window to the front; pressing the mark of
-// the window that has the keyboard puts that window out of sight. The rest of the
-// screen is the work area, which the display keeps other windows within.
+// the date and time, and the account, which is pressed to enter another; a dock runs down the left,
+// with a mark for each program of the file DOCK, with its picture. Pressing a mark starts the
+// program, by the sentence its record holds, or brings its window to the front; pressing the mark
+// of the window that has the keyboard puts that window out of sight. The rest of the screen is the
+// work area, which the display keeps other windows within.
 #include "declared.h"
 
 constexpr uint64_t bar_high = 30;
@@ -25,6 +25,28 @@ static struct text dock;
 static uint8_t windows_bytes[1 << 13]; // the windows there are, as the display lists them
 static struct text windows;
 static uint64_t minute_shown;
+
+// Entering an account (spec section 2, "Entering an account"): a press on the account
+// at the end of the bar turns it into a line to type in. The account wanted is typed
+// there, and then its password if it has one, which the accounts module checks; that
+// module has the desktop moved to the account, and what the dock starts from then on
+// is started for it. While the line is there the keyboard is the ground's.
+constexpr uint64_t entry_wide = 320; // how much of the bar's end the line takes
+constexpr uint64_t no_entry = 0;     // the bar shows the account
+constexpr uint64_t naming = 1;       // the account wanted is being typed,
+constexpr uint64_t passing = 2;      // or its password;
+constexpr uint64_t told = 3;         // or the bar says why the account was not entered
+static uint64_t entry;
+static uint8_t typed[32];
+static uint64_t typed_length;
+static uint8_t wanted[32]; // the account named, while its password is typed
+static uint64_t wanted_length;
+static uint8_t said[80]; // what the accounts module said
+static uint64_t said_length;
+static uint64_t said_ticks; // how long it has been shown
+static uint64_t before;     // the window that had the keyboard
+static uint8_t account_bytes[32];
+static struct text account; // the account the desktop is working in
 
 // Asks a module something in this module's own name, and keeps the records of the
 // reply where later calls leave them. Returns false if it failed or is too long.
@@ -151,18 +173,37 @@ static void draw(void) {
                   high * (band + 1) / bands - high * band / bands, 0,
                   (struct text){colour, sizeof colour});
     }
-    // The bar: the corner that shows the overview, the date and time, and the account,
-    // which is the one this module's own window is of.
+    // The bar: the corner that shows the overview, the date and time, and the account
+    // the desktop is working in; or, in the account's place, the line to enter one.
     uint64_t text_down = (bar_high - bar_text) / 2 - 1;
     build_box(&frame, 0, 0, wide, bar_high, 0, TEXT("111118"));
     build_words(&frame, 14, text_down, TEXT("Activities"), bar_text, (struct text){});
     build_words(&frame, wide / 2, text_down, (struct text){date_bytes + 4, date.length - 4},
                 bar_text, TEXT("CENTRE"));
-    for (struct text rest = windows; set_next(&rest, &record);) {
-        if (text_number(record_part(record, 0, 0, 0)) == window) {
-            build_words(&frame, wide - 14, text_down, record_part(record, 3, 0, 0), bar_text,
-                        TEXT("RIGHT"));
+    if (entry == no_entry) {
+        build_words(&frame, wide - 14, text_down, account, bar_text, TEXT("RIGHT"));
+    } else {
+        // What is typed has a bar after it; a password is shown as stars.
+        uint8_t line_bytes[160];
+        struct builder line = {.bytes = line_bytes, .capacity = sizeof line_bytes};
+        build_record(&line, entry == naming    ? TEXT("Account: ")
+                            : entry == passing ? TEXT("Password for ")
+                                               : (struct text){said, said_length});
+        if (entry == passing) {
+            build_text(&line, (struct text){wanted, wanted_length});
+            build_text(&line, TEXT(": "));
         }
+        for (uint64_t at = 0; entry != told && at < typed_length; at++) {
+            if (entry == naming) {
+                build_text(&line, (struct text){typed + at, 1});
+            } else if ((typed[at] & 0xc0) != 0x80) {
+                build_text(&line, TEXT("*"));
+            }
+        }
+        build_text(&line, entry == told ? (struct text){} : TEXT("|"));
+        build_box(&frame, wide - entry_wide - 6, 3, entry_wide, bar_high - 6, 6, TEXT("3B4252"));
+        build_words(&frame, wide - entry_wide + 6, text_down,
+                    (struct text){line_bytes + 4, line.length - 4}, bar_text, (struct text){});
     }
     build_box(&frame, 0, bar_high, dock_wide, high - bar_high, 0, TEXT("111118D8"));
     for (uint64_t place = 1; place <= most_marks && (record = mark_at(place)).length > 0; place++) {
@@ -206,6 +247,73 @@ static void draw(void) {
     module_call_own(TEXT("DISPLAY"), built(&frame));
 }
 
+// Gives a window the keyboard, by a write to the display's file WINDOWS.
+static void give_keys(uint64_t number) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(&ask, TEXT("WRITE"));
+    build_field(&ask, TEXT("WINDOWS"));
+    build_record(&ask, (struct text){});
+    build_number(&ask, 0, number);
+    for (uint64_t field = 1; field <= 8; field++) {
+        build_field(&ask, (struct text){});
+    }
+    build_field(&ask, TEXT("YES"));
+    module_call_own(TEXT("DISPLAY"), built(&ask));
+}
+
+// Asks the accounts module which account the desktop is working in.
+static void learn_account(void) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    build_record(&ask, TEXT("WHO"));
+    struct text answer = module_call_own(TEXT("ACCOUNTS"), built(&ask));
+    struct text name = record_part(set_find(answer, TEXT("OK")), 1, 0, 0);
+    account = (struct text){account_bytes, name.length < sizeof account_bytes ? name.length : 0};
+    memcpy(account_bytes, name.bytes, account.length);
+}
+
+// The bar shows the account again, or for a while why none was entered, and the
+// window that had the keyboard has it back.
+static void entry_end(struct text why) {
+    said_length = why.length < sizeof said ? why.length : sizeof said;
+    memcpy(said, why.bytes, said_length);
+    said_ticks = 0;
+    entry = why.length > 0 ? told : no_entry;
+    typed_length = 0;
+    if (before != 0) {
+        give_keys(before);
+    }
+    before = 0;
+}
+
+// Enter has been pressed in the bar's line: the account typed is asked for, or with
+// its password, and the accounts module's answer acted on.
+static void entry_send(void) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text first = {};
+    if (entry == naming) {
+        wanted_length = typed_length;
+        memcpy(wanted, typed, typed_length);
+    }
+    if (wanted_length == 0) {
+        entry_end((struct text){});
+        return;
+    }
+    build_record(&ask, TEXT("ENTER"));
+    build_field(&ask, (struct text){wanted, wanted_length});
+    build_field(&ask, entry == passing ? (struct text){typed, typed_length} : (struct text){});
+    struct text answer = module_call_own(TEXT("ACCOUNTS"), built(&ask));
+    set_next(&answer, &first);
+    typed_length = 0;
+    if (text_same(record_part(first, 0, 0, 0), TEXT("ASK"))) {
+        entry = passing;
+    } else if (text_same(record_part(first, 0, 0, 0), TEXT("OK"))) {
+        learn_account();
+        entry_end((struct text){});
+    } else {
+        entry_end(record_part(first, 1, 0, 0));
+    }
+}
+
 // BEGIN: the manager's request once the system is up. The whole screen is asked for,
 // and with it the top and the left of it for the bar and the dock.
 void do_begin(const struct request *request, struct builder *reply) {
@@ -235,6 +343,7 @@ void do_begin(const struct request *request, struct builder *reply) {
     build_field(&ask, TEXT("DOCK"));
     build_part(&ask, value_mark, TEXT("SYSTEM"));
     asked(TEXT("STORAGE"), &ask, dock_bytes, sizeof dock_bytes, &dock);
+    learn_account();
     windows_read();
     draw();
     // Twice a second, to see what windows have come and gone and what the time is.
@@ -255,14 +364,29 @@ void do_timer(const struct request *request, struct builder *reply) {
     build_record(&ask, TEXT("TIME"));
     struct text answer = module_call_own(TEXT("CORE"), built(&ask));
     uint64_t seconds = text_number(record_part(set_find(answer, TEXT("TIME")), 2, 0, 0));
-    if (windows_read() || seconds / 60 != minute_shown) {
+    bool changed = windows_read() || seconds / 60 != minute_shown;
+    // The line in the bar goes if another window has taken the keyboard, and what the
+    // bar said of an account not entered goes after five seconds.
+    bool keys = false;
+    struct text record = {};
+    for (struct text rest = windows; set_next(&rest, &record);) {
+        keys = keys || (text_number(record_part(record, 0, 0, 0)) == window &&
+                        text_same(record_part(record, 9, 0, 0), TEXT("YES")));
+    }
+    if (((entry == naming || entry == passing) && !keys) || (entry == told && ++said_ticks > 10)) {
+        entry = no_entry;
+        before = 0;
+        changed = true;
+    }
+    if (changed) {
         draw();
     }
 }
 
 // POINTER: from the display, when the pointer is pressed or let go on the ground: the
 // window's number, DOWN or UP, and where. A press on the bar's corner shows the
-// overview, or ends it; a press on a mark of the dock acts on the mark.
+// overview, or ends it; a press on the account at the bar's end is to enter another,
+// and a press there again lets it be; a press on a mark of the dock acts on the mark.
 void do_pointer(const struct request *request, struct builder *reply) {
     struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
     uint64_t x = text_number(record_part(request->record, 3, 0, 0));
@@ -274,6 +398,27 @@ void do_pointer(const struct request *request, struct builder *reply) {
     if (y < bar_high && x < corner_wide) {
         build_record(&ask, TEXT("OVERVIEW"));
         module_call_own(TEXT("DISPLAY"), built(&ask));
+    }
+    if (y < bar_high && x + entry_wide + 6 >= wide) {
+        if (entry != no_entry) {
+            entry_end((struct text){});
+        } else {
+            // The window that has the keyboard is to have it back afterwards.
+            struct text has = {};
+            windows_read();
+            for (struct text rest = windows; set_next(&rest, &has);) {
+                if (text_same(record_part(has, 9, 0, 0), TEXT("YES"))) {
+                    before = text_number(record_part(has, 0, 0, 0));
+                }
+            }
+            before = before == window ? 0 : before;
+            give_keys(window);
+            entry = naming;
+            typed_length = 0;
+        }
+        windows_read();
+        draw();
+        return;
     }
     if (x >= dock_wide || y < bar_high + gap / 2) {
         return;
@@ -307,8 +452,29 @@ void do_pointer(const struct request *request, struct builder *reply) {
     draw();
 }
 
-// KEY: the ground has the keyboard when no window has. Nothing is done with it yet.
+// KEY: from the display, while the ground has the keyboard: DOWN or UP, the key's
+// name and the character it makes. The keys are for the bar's line, while it is
+// there: Enter sends what is typed, Escape lets it be.
 void do_key(const struct request *request, struct builder *reply) {
-    (void)request;
+    struct text name = record_part(request->record, 2, 0, 0);
+    struct text character = record_part(request->record, 3, 0, 0);
     (void)reply;
+    if ((entry != naming && entry != passing) ||
+        !text_same(record_part(request->record, 1, 0, 0), TEXT("DOWN"))) {
+        return;
+    }
+    if (text_same(name, TEXT("ESCAPE"))) {
+        entry_end((struct text){});
+    } else if (text_same(name, TEXT("ENTER"))) {
+        entry_send();
+    } else if (text_same(name, TEXT("BACKSPACE"))) {
+        // The last character, which may be several bytes.
+        while (typed_length > 0 && (typed[--typed_length] & 0xc0) == 0x80) {
+        }
+    } else if (character.length > 0 && typed_length + character.length <= sizeof typed) {
+        memcpy(typed + typed_length, character.bytes, character.length);
+        typed_length += character.length;
+    }
+    windows_read();
+    draw();
 }

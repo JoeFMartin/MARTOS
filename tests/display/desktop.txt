@@ -214,3 +214,18 @@ from GAME
 > TEXT^70^10^^clear of the box
 < OK
 screen 0dcb8b785399e0b5
+# The ground's own module may give its window the keyboard, as the desktop does to
+# have an account typed in its bar; and that is all it may change of that window. It
+# reaches that window whatever account it works in by then, and no other account's.
+= SYSTEM
+from DESKTOP
+> WRITE^WINDOWS
+> 2^^^^^^^^^YES
+< OK
+> WRITE^WINDOWS
+> 2^^^^10^10
+< ERROR^There is no such window of yours to change.
+= JOE
+> READ^WINDOWS^2]3
+< OK
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^

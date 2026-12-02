@@ -637,8 +637,17 @@ what is running, read again every two seconds, and stopping one) and Help (MANUA
 guide's topics, to read and to search). SAMPLE shows one of each part. A mark of the
 dock has a picture, twelve rows of twelve dots, in its record of the file DOCK. Not
 built: anything in Settings about the disk, which the system cannot yet say how full
-it is; and entering the system account from the desktop, which is still the terminal's
-ENTER.
+it is.
+
+An account is entered from the desktop as from the terminal. A press on the account at
+the end of the bar turns it into a line to type in: the account's name, and then its
+password if it has one, shown as stars. The desktop asks the accounts module, which
+takes ENTER from the terminal and the desktop and from nothing else, and which has the
+desktop moved to the account; what the dock starts from then on is started for it, so
+Settings opened after SYSTEM is entered changes settings. While the line is there the
+keyboard is the ground's (the display lets the ground's own module reach its window
+whatever account it is in, to give it the keyboard and nothing else), and the window that had it has it back afterwards.
+Windows an account opened stay open, and usable, after the desktop has moved to another.
 
 `py run.py` starts QEMU again when the system restarts itself: run on this computer's
 processor, QEMU cannot always restart the machine, so it is told to end instead, and

@@ -1859,10 +1859,14 @@ void do_timer(const struct request *request, struct builder *reply) {
 // the stack (the highest is in front), and YES if it has the keyboard. An account
 // sees and changes its own windows, the system account all of them. Writing a record
 // moves, resizes or raises its window, or gives it the keyboard; deleting it closes
-// the window. The terminal's window stays as it is.
+// the window. The window that is the whole screen is reached by the module that owns
+// it whatever account that module has moved to since; it stays as it is, but that it
+// may be given the keyboard.
 static bool reaches(const struct request *request, const struct window *window) {
     return window->number != 0 &&
            (text_same(request->account, TEXT("SYSTEM")) ||
+            (window == terminal &&
+             text_same(request->module, (struct text){window->owner, window->owner_length})) ||
             text_same(request->account, (struct text){window->account, window->account_length}));
 }
 
@@ -1929,9 +1933,15 @@ void do_write(const struct request *request, struct builder *reply) {
                 !reaches(request, window))) {
             window++;
         }
-        if (window == windows + most_windows || window == terminal) {
+        bool keys = text_same(record_part(record, 9, 0, 0), TEXT("YES"));
+        if (window == windows + most_windows || (window == terminal && !keys)) {
             reply_error(reply, TEXT("There is no such window of yours to change."));
             return;
+        }
+        if (window == terminal) {
+            spoil_window(focus);
+            focus = terminal;
+            continue;
         }
         int64_t *const place[] = {&window->x, &window->y, &window->wide, &window->high};
         struct place was = {
