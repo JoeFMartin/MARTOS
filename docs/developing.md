@@ -1,4 +1,4 @@
-[Overview](index.md) · [Compared with Linux and Windows](compared.md) · [User guide](guide.md) · **Writing software**
+[Overview](index.md) · [Compared with Linux and Windows](compared.md) · [User guide](guide.md) · **Writing software** · [Internals](internals.md)
 
 # Writing software
 
@@ -38,8 +38,10 @@ Three things follow from that, and they shape how you write one:
 - **A module does no parsing.** The shared reader reads the user's sentence and hands
   your operation a request with the parts already sorted out.
 - **A module does no printing.** It replies with records. The terminal shows them.
-- **A module can call only what it declares.** Its `uses:` lines are the whole of
-  what it can reach, and the user is shown them when the module is installed.
+- **A module declares what it calls.** Its `uses:` lines list the operations of other
+  modules it calls. The user is shown them when the module is installed, and the
+  manager uses them to refuse removing a module another one depends on. Calls are not
+  yet checked against them when they are made.
 
 ## A first module, written inside the system
 
@@ -280,7 +282,9 @@ and says whether it was an error, and `set_next` takes the rest one at a time.
 
 The call is made for the account of the request in hand, so the storage engine reads
 the caller's `NOTES`, with the caller's rights. Name the module and the operations
-you call in a `uses:` line; a call to anything else is refused.
+you call in a `uses:` line. The system does not yet refuse a call that is not listed,
+but the list is what the user is shown, and what keeps a module you depend on from
+being removed.
 
 Because the declaration says `RECORDS!`, typing `peek` alone makes the system ask
 for the records before the module is ever called.

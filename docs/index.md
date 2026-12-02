@@ -1,4 +1,4 @@
-**Overview** · [Compared with Linux and Windows](compared.md) · [User guide](guide.md) · [Writing software](developing.md)
+**Overview** · [Compared with Linux and Windows](compared.md) · [User guide](guide.md) · [Writing software](developing.md) · [Internals](internals.md)
 
 # MartinOS
 
@@ -127,5 +127,5 @@ done.
   with data, and the desktop.
 - [Writing software](developing.md): how to write a module, inside the system or on
   the development computer.
-- The `README.md` at the top of the repository: building, the layout of the source,
-  and a detailed account of how each part works.
+- [Internals](internals.md): building and testing, the layout of the source, and a
+  detailed account of how each part works and what is not built.

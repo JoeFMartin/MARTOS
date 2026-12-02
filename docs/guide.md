@@ -1,4 +1,4 @@
-[Overview](index.md) · [Compared with Linux and Windows](compared.md) · **User guide** · [Writing software](developing.md)
+[Overview](index.md) · [Compared with Linux and Windows](compared.md) · **User guide** · [Writing software](developing.md) · [Internals](internals.md)
 
 # User guide
 
