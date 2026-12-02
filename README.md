@@ -1,9 +1,89 @@
 # MartinOS
 
-A bespoke operating system written from scratch in C, with a small listed amount of
-assembly. The design is the
-[MartinOS Design Specification](https://claude.ai/artifact/T3uUKrmdYaqzUY6HUk8BJZ);
-this repository follows it.
+A small operating system written from scratch in C. All data is records, you control
+it by typing plain sentences, and every part of it can be inspected, tuned and
+replaced while it runs.
+
+![The MartinOS terminal: orders totalled per customer, with the customer's name looked up in another file](docs/images/terminal.png)
+
+MartinOS is not based on Linux or any other system. It takes its data model and its
+command language from the Pick operating system, and its taste for small parts that do
+one job from Unix. It is about 25,000 lines of C and 240 lines of assembly: a small
+privileged core and 33 confined modules, which together build to about 1.3 MB.
+
+> **Status: early and experimental.** It runs in the QEMU virtual machine only, has no
+> networking, and runs no software written for other systems. It is built and tested
+> on Windows only. No licence has been chosen yet.
+
+## A taste
+
+Everything is typed at one input line. This is a real session:
+
+    HOME> sum orders total by who
+    WHO            TOTAL
+    Acme Ltd          60
+    Bell and Sons    925
+    Total            985
+    HOME> list orders with who contains bell
+    ID    CUSTOMER  QUANTITY  PRICE  TOTAL  WHO
+    1002  C117           120    2.5    300  Bell and Sons
+    1003  C117           250    2.5    625  Bell and Sons
+
+`TOTAL` is worked out from two other fields, and `WHO` is looked up in another file.
+The same verbs run the system itself, because its parts are files of records too:
+
+    list tasks                                   what is running
+    delete windows 2                             closes a window
+    set parameters display.size value to 20      bigger text, at once
+    edit source calc/calc.c                      the calculator's source
+    compile calc                                 builds it and swaps it in, no restart
+
+## Highlights
+
+- **One data model.** Records with named fields, in files owned by accounts. No
+  folders. Dictionaries name the fields, hold rules, and define fields that are
+  calculated or looked up in other files.
+- **One language.** `VERB file WITH conditions BY order names TO target`, read by one
+  shared reader for every program. You add your own words and stored sentences.
+- **The system is data.** Tasks, settings, devices, windows, events and the power
+  switch are files you list and change with the same verbs.
+- **A small core.** Only the core is privileged. Drivers, the storage engine and the
+  display are ordinary modules in confined memory that talk by messages.
+- **Changed while it runs.** Every setting is live. Any module, drivers included, is
+  replaced without a restart, hands its state to the new version, and is rolled back
+  if the new version fails.
+- **Self-hosting in part.** The system's source is on its own disk, with an editor
+  and a C compiler written for it. Every module can be rebuilt from inside.
+- **Safe by default.** A journal makes each request all-or-nothing, every change can
+  be undone for a week, and a failed module is restarted without taking the rest down.
+- **A desktop if you want one.** It starts to a silent terminal; one sentence switches
+  it to a desktop with a bar, a dock and windowed programs.
+
+## Quick start
+
+You need Windows with Python 3, LLVM (Clang and LLD) and QEMU. The module tests also
+need the Windows SDK. The boot loader (Limine) is in the repository.
+
+    py build.py     builds everything into build/martinos.img
+    py run.py       starts MartinOS in QEMU, full screen (py run.py window for a window)
+    py test.py      tests each module alone, then the whole system in QEMU
+
+Then type `help` at the input line. The [user guide](docs/guide.md) takes it from
+there.
+
+## Documentation
+
+| Page | What is in it |
+| --- | --- |
+| [Overview](docs/index.md) | What MartinOS is, its core ideas and its features |
+| [Compared with Linux and Windows](docs/compared.md) | What is different, what you gain and what you give up |
+| [User guide](docs/guide.md) | Starting it, the concepts, the command language, data, the desktop |
+| [Writing software](docs/developing.md) | Modules, declarations, the runtime library, windows, tests |
+
+The rest of this file is the working reference for people changing the system: how to
+build it, where things are, how the pieces meet, and what is and is not built. Where
+it says "the spec", it means the MartinOS Design Specification, which is not in the
+repository yet.
 
 ## Licence
 
