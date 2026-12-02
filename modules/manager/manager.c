@@ -124,6 +124,8 @@ static struct text copy_for; // the account the module being started is a copy f
 static uint64_t copies_made;
 static struct text last_copy;  // the name of the copy made last
 static struct text copy_known; // the module the one being started is a new version of; else nothing
+static bool copy_held;         // the copy to make is held until it has been told its settings
+static bool settle_by_call;    // the settings are told by a call, which reaches a copy that is held
 static bool copy_standing;     // the copy to make is the standing one of a module its account owns
 static bool disk_ready;        // the system's files can be read: storage and its disk are running
 
@@ -141,8 +143,10 @@ static struct text start_module(struct text name, struct text module, struct tex
     struct text copy_of = {};
     bool standing = copy_standing;
     struct text known = copy_known;
+    bool held = copy_held;
     copy_for = (struct text){};
     copy_known = (struct text){};
+    copy_held = false;
     copy_standing = false;
     if (made_for.length > 0) {
         // A copy for one call is the module's name, # and a number; the one running
@@ -197,6 +201,7 @@ static struct text start_module(struct text name, struct text module, struct tex
                               ? TEXT("STAYS")
                               : (struct text){});
     build_field(&request, known);
+    build_field(&request, held ? TEXT("HELD") : (struct text){});
     build_record(&request, set_find(module, TEXT("CODE")));
     if (place == nullptr || name.length >= name_room) {
         return TEXT("Too many modules to keep track of.");
@@ -230,6 +235,26 @@ static struct text start_module(struct text name, struct text module, struct tex
 }
 
 // Gives a device to a module to drive: starts the module if need be, grants it the
+// Keeps the record of a device found. One found again has been made ready afresh, so
+// whatever drives it must be told to drive it again: it is left without a driver for
+// adopt to see to.
+static struct text device_keep(struct text found) {
+    struct device *place = devices;
+    while (place < devices + device_count &&
+           !text_same(record_part((struct text){place->record, place->length}, 0, 0, 0),
+                      record_part(found, 0, 0, 0))) {
+        place++;
+    }
+    if (place == devices + most_devices || found.length > sizeof devices[0].record) {
+        return TEXT("Too many devices to keep track of.");
+    }
+    memcpy(place->record, found.bytes, found.length);
+    place->length = found.length;
+    place->driver[0] = 0;
+    device_count += place == devices + device_count ? 1 : 0;
+    return (struct text){};
+}
+
 // device's memory and tells it to drive, passing on what the core said: where the
 // memory went and what the device must be told so its signals arrive (fields 1 to 3
 // of DRIVE). The reply may hold the records of further devices found through this
@@ -260,21 +285,7 @@ static struct text give(struct device *device, struct text name, struct text mod
         name_set(device->driver, name);
     }
     while (why.length == 0 && set_next(&answer, &found)) {
-        // A device found again has been made ready afresh, so whatever drives it must
-        // be told to drive it again: it is left without a driver for adopt to see to.
-        struct device *place = devices;
-        while (place < devices + device_count &&
-               !text_same(record_part((struct text){place->record, place->length}, 0, 0, 0),
-                          record_part(found, 0, 0, 0))) {
-            place++;
-        }
-        if (place == devices + most_devices || found.length > sizeof devices[0].record) {
-            return TEXT("Too many devices to keep track of.");
-        }
-        memcpy(place->record, found.bytes, found.length);
-        place->length = found.length;
-        place->driver[0] = 0;
-        device_count += place == devices + device_count ? 1 : 0;
+        why = device_keep(found);
     }
     return why;
 }
@@ -368,9 +379,12 @@ static void settle_as(struct text name, struct text to, bool tell) {
             }
         }
     }
-    if (tell) {
+    if (tell && settle_by_call) {
+        send(to, &settings, &all);
+    } else if (tell) {
         module_post(to, built(&settings));
     }
+    settle_by_call = false;
     // Two settings are the core's to act on: the module's priority level and the
     // most memory it may have (spec section 6).
     for (uint64_t index = 0; index < 2; index++) {
@@ -491,6 +505,15 @@ static struct text start_from_disk(void) {
         why = load(record_part(entry, 0, 0, 0), &module);
         why = why.length > 0 ? why : give(device, record_part(entry, 0, 0, 0), module);
     }
+    // Every module started before its settings could be read gets them now, and so
+    // does the core: before the modules that drive nothing are started, which may ask
+    // things of those at once, and are to find them as they were set.
+    for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
+        if (running[place][0] != 0) {
+            settle(name_of(running[place]));
+        }
+    }
+    settle(TEXT("CORE"));
     for (struct text rest = index; why.length == 0 && set_next(&rest, &entry);) {
         struct text name = record_part(entry, 0, 0, 0);
         if (text_same(record_part(entry, 3, 0, 0), TEXT("yes")) && running_place(name) == nullptr &&
@@ -499,14 +522,6 @@ static struct text start_from_disk(void) {
             why = why.length > 0 ? why : start_plain(name, module);
         }
     }
-    // Every module started before its settings could be read gets them now, and so
-    // does the core.
-    for (uint64_t place = 0; why.length == 0 && place < most_modules; place++) {
-        if (running[place][0] != 0 && !text_same(name_of(running[place]), TEXT("TERMINAL"))) {
-            settle(name_of(running[place]));
-        }
-    }
-    settle(TEXT("CORE"));
     return why;
 }
 
@@ -700,6 +715,8 @@ static void tick(bool on) {
 
 // Starts a module something has called: the system's, or one of the caller's
 // account's own, as a standing module or as a copy for the one call.
+static void hold(struct text name, bool on);
+
 static struct text start_wanted(struct text name, struct text for_account) {
     struct text module = {};
     struct text answer = {};
@@ -715,10 +732,15 @@ static struct text start_wanted(struct text name, struct text for_account) {
         copy_for = for_account;
         copy_standing = !declares(module, TEXT("lifetime"), TEXT("per-run"));
         bool begins = copy_standing && declares(module, TEXT("operation"), TEXT("BEGIN"));
+        // The copy is held until it has been told its settings: else the call it was
+        // made for, which is waiting, would reach it first and find the defaults.
+        copy_held = true;
         why = start_module(name, module, (struct text){}, &answer);
         if (why.length == 0) {
             settings_of = owned ? for_account : (struct text){};
+            settle_by_call = true;
             settle_as(name, last_copy, true);
+            hold(last_copy, false);
             if (begins) {
                 struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
                 build_record(&ask, TEXT("BEGIN"));
@@ -1116,6 +1138,197 @@ static struct text install(struct text name, struct text module, uint64_t *old_s
     return why;
 }
 
+// Removes from a file the records whose identifiers are given, as values. Nothing is
+// kept of them for undoing: what installing a module wrote is not a user's change.
+static struct text take_out(struct text file, struct text identifiers) {
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text answer = {};
+    build_record(&ask, TEXT("DELETE"));
+    build_field(&ask, file);
+    build_field(&ask, identifiers);
+    build_field(&ask, (struct text){});
+    build_field(&ask, TEXT("NONE"));
+    return identifiers.length > 0 ? send(TEXT("STORAGE"), &ask, &answer) : (struct text){};
+}
+
+// Says whether a module, by its record in the module index, uses another: each value of
+// what it uses is the other module's name and then the operations.
+static bool uses(struct text entry, struct text name) {
+    struct text used = record_part(entry, 5, 0, 0);
+    for (uint64_t value = 1; record_part(used, 0, value, 0).length > 0; value++) {
+        struct text words = record_part(used, 0, value, 0);
+        if (words.length > name.length && words.bytes[name.length] == ' ' &&
+            text_same((struct text){words.bytes, name.length}, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// CHECK: says what writing the records sent, the built forms of modules, to the file
+// CODE would do that the user should agree to first (spec section 13). A module that
+// is new to whoever installs it is one: the reply's line asks, and says which modules
+// the newcomer's declaration lets it call and for what. So is a new version that would
+// call a module the old one did not. Field 2 of the reply's first record is then a
+// number above any limit, as a verb that destroys gives when it is checked; else 0.
+// The declaration alone is enough: the compiler asks before it has made the code.
+void do_check(const struct request *request, struct builder *reply) {
+    static uint8_t said_bytes[800];
+    struct builder said = {.bytes = said_bytes, .capacity = sizeof said_bytes};
+    struct text records = request->records;
+    struct text record = {};
+    struct text index = {};
+    struct text line = {};
+    index_read(&index);
+    while (said.length == 0 && set_next(&records, &record)) {
+        struct text form = record_raw(record);
+        struct text name = record_part(set_find(form, TEXT("name")), 1, 0, 0);
+        struct text had = set_find(index, name);
+        uint64_t listed = 0;
+        build_record(&said, had.length > 0 ? name : TEXT("Install "));
+        build_text(&said, had.length > 0 ? TEXT(" would now also use ") : name);
+        build_text(&said, had.length > 0 ? (struct text){} : TEXT(", which is new here? It uses "));
+        for (struct text rest = form; set_next(&rest, &line);) {
+            if (!text_same(record_part(line, 0, 0, 0), TEXT("uses")) ||
+                (had.length > 0 && uses(had, record_part(line, 1, 0, 0)))) {
+                continue;
+            }
+            build_text(&said, listed++ > 0 ? TEXT("; ") : (struct text){});
+            for (uint64_t word = 1; record_part(line, word, 0, 0).length > 0; word++) {
+                build_text(&said, word > 1 ? TEXT(" ") : (struct text){});
+                build_text(&said, record_part(line, word, 0, 0));
+            }
+        }
+        if (name.length == 0 || (had.length > 0 && listed == 0)) {
+            said.length = 0; // nothing to ask about this one
+        } else {
+            build_text(&said, listed == 0      ? TEXT("no other module.")
+                              : had.length > 0 ? TEXT(". Install it?")
+                                               : TEXT("."));
+        }
+    }
+    build_record(reply, TEXT("OK"));
+    build_field(reply,
+                said.length > 0 ? (struct text){said_bytes + 4, said.length - 4} : (struct text){});
+    build_number(reply, field_mark, said.length > 0 ? UINT32_MAX : 0);
+}
+
+// Says why a module cannot be removed: because the system or another module depends on
+// it, or it is running. Returns nothing if it can be. Its record in the module index
+// is entry; the index, the vocabulary and the running copies are those of the account
+// the request is made for, which for the system account are the system's.
+static struct text needed(const struct request *request, struct text name, struct text entry) {
+    static uint8_t bytes[200];
+    struct builder said = {.bytes = bytes, .capacity = sizeof bytes};
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text startup = record_part(entry, 3, 0, 0);
+    struct text set = {};
+    struct text other = {};
+    if (startup.length > 0 && !text_same(startup, TEXT("yes"))) {
+        build_record(&said, TEXT("The system cannot start without "));
+        build_text(&said, name);
+    }
+    for (index_read(&set); said.length == 0 && set_next(&set, &other);) {
+        if (uses(other, name)) {
+            build_record(&said, record_part(other, 0, 0, 0));
+            build_text(&said, TEXT(" uses "));
+            build_text(&said, name);
+        }
+    }
+    // A file word may name it as the module that serves the file.
+    build_record(&ask, TEXT("SCAN"));
+    build_field(&ask, TEXT("VOCABULARY"));
+    send(TEXT("STORAGE"), &ask, &set);
+    while (said.length == 0 && set_next(&set, &other)) {
+        if (text_same(record_part(other, 1, 0, 0), TEXT("FILE")) &&
+            text_same(record_part(other, 4, 0, 0), name)) {
+            build_record(&said, name);
+            build_text(&said, TEXT(" serves the file "));
+            build_text(&said, record_part(other, 0, 0, 0));
+        }
+    }
+    // A running copy is called by the module's name, or by that and # or @ and more.
+    for (set = tasks(); said.length == 0 && set_next(&set, &other);) {
+        struct text copy = record_part(other, 1, 0, 0);
+        bool its = copy.length >= name.length &&
+                   text_same((struct text){copy.bytes, name.length}, name) &&
+                   (copy.length == name.length || copy.bytes[name.length] == '#' ||
+                    copy.bytes[name.length] == '@');
+        if (its && (text_same(request->account, account) ||
+                    text_same(record_part(other, 2, 0, 0), request->account))) {
+            build_record(&said, name);
+            build_text(&said, TEXT(" is running: stop it first (LIST TASKS shows it)"));
+        }
+    }
+    build_text(&said, TEXT("."));
+    return said.length > 5 ? (struct text){bytes + 4, said.length - 4} : (struct text){};
+}
+
+// Removes a module: its record in the module index, its code, its settings and the
+// verbs its declaration gave the vocabulary (spec section 11, "Verbs in the
+// declaration"). The code goes to OLDCODE, as code that is replaced does, so COPY
+// OLDCODE name TO CODE installs the module again. Returns why not, or nothing.
+static struct text uninstall(const struct request *request, struct text name) {
+    static uint8_t verb_bytes[1 << 10];
+    struct builder verbs = {.bytes = verb_bytes, .capacity = sizeof verb_bytes};
+    struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+    struct text index = {};
+    struct text entry = {};
+    struct text answer = {};
+    struct text old = {};
+    struct text line = {};
+    struct text why = index_read(&index);
+    entry = set_find(index, name);
+    if (why.length > 0 || entry.length == 0) {
+        return why.length > 0 ? why : TEXT("No module of that name is installed here.");
+    }
+    why = needed(request, name, entry);
+    if (why.length > 0) {
+        return why;
+    }
+    build_record(&ask, TEXT("READ"));
+    build_field(&ask, TEXT("CODE"));
+    build_field(&ask, name);
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    if (why.length > 0 || !set_next(&answer, &old)) {
+        return why.length > 0 ? why : TEXT("The module's code is not there.");
+    }
+    // The words its declaration has verbs for are noted before the code is let go.
+    build_record(&verbs, (struct text){});
+    for (struct text rest = record_raw(old); set_next(&rest, &line);) {
+        if (text_same(record_part(line, 0, 0, 0), TEXT("verb"))) {
+            build_part(&verbs, verbs.length > 4 ? value_mark : 0, record_part(line, 1, 0, 0));
+        }
+    }
+    write_begin(&ask, TEXT("OLDCODE"));
+    build_record(&ask, old);
+    why = send(TEXT("STORAGE"), &ask, &answer);
+    why = why.length > 0 ? why : take_out(TEXT("CODE"), name);
+    why = why.length > 0 ? why : take_out(TEXT("MODULES"), name);
+    // With no declaration to go by, every setting it had is one it no longer declares.
+    why = why.length > 0 ? why : install_settings(name, (struct text){}, false);
+    // A word is taken out only if it is still this module's verb.
+    struct text words = {verb_bytes + 4, verbs.length - 4};
+    for (uint64_t value = 1; why.length == 0 && record_part(words, 0, value, 0).length > 0;
+         value++) {
+        struct text word = record_part(words, 0, value, 0);
+        struct text had = {};
+        ask.length = 0;
+        build_record(&ask, TEXT("READ"));
+        build_field(&ask, TEXT("VOCABULARY"));
+        build_field(&ask, word);
+        if (send(TEXT("STORAGE"), &ask, &answer).length == 0 && set_next(&answer, &had) &&
+            text_same(record_part(had, 1, 0, 0), TEXT("VERB")) &&
+            text_same(record_part(had, 2, 0, 0), name)) {
+            why = take_out(TEXT("VOCABULARY"), word);
+        }
+    }
+    if (why.length == 0) {
+        event(event_removed, name);
+    }
+    return why;
+}
+
 // Says whether a module's declaration has this operation.
 static bool operates(struct text module, struct text operation) {
     struct text line = {};
@@ -1166,13 +1379,14 @@ static struct text dropped(struct text name, struct text module) {
     return said.length > 0 ? (struct text){bytes + 4, said.length - 4} : (struct text){};
 }
 
-// WRITE: installs each record sent, a module's name and then its built form, in the
-// file CODE. If the module is running, the manager then posts itself SWITCH, to bring
-// the new version in once this request is out of the way. The reply's line names any
-// word the module has a verb for that was already in use, and so was left as it was.
-// A write to the file POWER shuts the system down (spec section 8, "Shutting down"):
-// its one record, MACHINE, is given OFF or RESTART in field 1. The manager posts
-// itself POWER, for the same reason.
+// WRITE: installs each record sent, a module's built form, in the file CODE. The module
+// is the one the declaration inside the built form names, whatever identifier the
+// record came under: a built module brought in from outside comes under its file's
+// name there (spec section 11, "What is shared"). If the module is running, the manager then posts
+// itself SWITCH, to bring the new version in once this request is out of the way. The reply's line
+// names any word the module has a verb for that was already in use, and so was left as it was. A
+// write to the file POWER shuts the system down (spec section 8, "Shutting down"): its one record,
+// MACHINE, is given OFF or RESTART in field 1. The manager posts itself POWER, for the same reason.
 void do_write(const struct request *request, struct builder *reply) {
     struct text records = request->records;
     struct text record = {};
@@ -1202,9 +1416,13 @@ void do_write(const struct request *request, struct builder *reply) {
     taken_words.length = 0;
     while (why.length == 0 && set_next(&records, &record)) {
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-        struct text name = record_part(record, 0, 0, 0);
+        struct text name = record_part(set_find(record_raw(record), TEXT("name")), 1, 0, 0);
         struct text taken = {};
         uint64_t old_size = 0;
+        if (name.length == 0) {
+            why = TEXT("That is not the built form of a module.");
+            break;
+        }
         if (!system) {
             // An account's module goes in the account's own index, code and
             // parameters, which are made if they are not there; and its name must not
@@ -1249,6 +1467,53 @@ void do_write(const struct request *request, struct builder *reply) {
         build_text(reply, (struct text){taken_bytes + 4, taken_words.length - 4});
         build_text(reply, TEXT("."));
     }
+}
+
+// FOUND: what a driver posts when the devices found through the one it drives have
+// changed while the system runs (spec section 8, "Finding devices"). Field 1 holds, as
+// values, the identifiers of devices that have gone; the records sent along are those
+// of devices that have come. A device that has gone leaves the list, and its driver is
+// told so (LOST, with the identifier); one that has come is given to the module that
+// drives its kind. An event is recorded for each.
+void do_found(const struct request *request, struct builder *reply) {
+    struct text gone = record_part(request->record, 1, 0, 0);
+    struct text records = request->records;
+    struct text record = {};
+    struct text answer = {};
+    // Only a module of the system's may say so: a driver is one.
+    bool drives = text_same(request->account, account) && running_place(request->module) != nullptr;
+    (void)reply;
+    for (uint64_t value = 1; drives && record_part(gone, 0, value, 0).length > 0; value++) {
+        struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
+        struct text name = record_part(gone, 0, value, 0);
+        uint64_t index = 0;
+        while (index < device_count &&
+               !text_same(record_part((struct text){devices[index].record, devices[index].length},
+                                      0, 0, 0),
+                          name)) {
+            index++;
+        }
+        if (index == device_count) {
+            continue;
+        }
+        static uint8_t driver[name_room];
+        memcpy(driver, devices[index].driver, sizeof driver);
+        for (device_count--; index < device_count; index++) {
+            devices[index] = devices[index + 1];
+        }
+        event(event_unplugged, name);
+        if (driver[0] != 0 && running_place(name_of(driver)) != nullptr) {
+            build_record(&ask, TEXT("LOST"));
+            build_field(&ask, name);
+            send(name_of(driver), &ask, &answer);
+        }
+    }
+    while (drives && set_next(&records, &record)) {
+        if (device_keep(record).length == 0) {
+            event(event_plugged, record_part(record, 0, 0, 0));
+        }
+    }
+    adopt();
 }
 
 // Memory for what is too big for the stack: a module's state on its way from the old
@@ -1637,6 +1902,10 @@ void do_switch(const struct request *request, struct builder *reply) {
 //     TASKS    a record for each running copy: its number, then its module, its
 //              account, when it started, what it is doing and its pages of memory.
 //              An account sees its own copies; deleting a record stops the copy.
+//     CODE     a record for each module installed, its built form: the system's for
+//              the system account, and for another account the modules of its own.
+//              Writing a record installs a module (see WRITE) and deleting one
+//              removes it (see uninstall).
 //     DEVICES  a record for each device, with the module that drives it in field 2.
 //     POWER    one record, MACHINE: ON. Writing OFF or RESTART to it shuts the system down.
 
@@ -1691,10 +1960,26 @@ static void serve(const struct request *request, struct builder *reply) {
                 build_record(reply, record);
             }
         }
-    } else if (text_same(file, TEXT("CODE")) && !stopping && everything) {
-        // Reading the code is the storage engine's work: the request is passed on.
+    } else if (text_same(file, TEXT("CODE")) && stopping) {
+        struct text wanted = record_part(request->record, 2, 0, 0);
+        struct text why = {};
+        static uint8_t wanted_bytes[1 << 10];
+        wanted.length = wanted.length < sizeof wanted_bytes ? wanted.length : 0;
+        memcpy(wanted_bytes, wanted.bytes, wanted.length);
+        wanted.bytes = wanted_bytes;
+        for (uint64_t index = 1; why.length == 0 && record_part(wanted, 0, index, 0).length > 0;
+             index++) {
+            why = uninstall(request, record_part(wanted, 0, index, 0));
+        }
+        if (why.length > 0) {
+            reply_error(reply, why);
+        }
+    } else if (text_same(file, TEXT("CODE"))) {
+        // Reading the code is the storage engine's work: the request is passed on, for
+        // the file CODE of the account it is made for.
         struct builder ask = {.bytes = request_bytes, .capacity = sizeof request_bytes};
-        build_record(&ask, request->record);
+        build_record(&ask, (struct text){});
+        build_changed(&ask, request->record, 1, 0, 0, TEXT("CODE"));
         struct text answer = module_call(TEXT("STORAGE"), built(&ask));
         memcpy(reply_bytes, answer.bytes, answer.length < sizeof reply_bytes ? answer.length : 0);
         reply->length = answer.length < sizeof reply_bytes ? answer.length : reply->length;

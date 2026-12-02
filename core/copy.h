@@ -9,9 +9,15 @@
 [[noreturn]] void copies_start(const struct handover *handover);
 
 // Every way into the core from a module or an interrupt begins with copy_enter and
-// ends with copy_leave: only one processor is in the core at a time.
-void copy_enter(void);
+// ends with copy_leave: only one processor is in the core at a time. copy_enter
+// returns false if the copy that was running on this processor has been stopped on
+// the way in, because another processor wanted it stopped. What it trapped for or did
+// wrong is then of no account, and there is nothing of its to go back to: after
+// whatever else brought the processor in has been seen to, copy_gone finds the
+// processor something else to run.
+bool copy_enter(void);
 void copy_leave(void);
+void copy_gone(struct context *live);
 
 // A module trapped into the core. The context is the module's and is live: what it
 // holds on return is what runs next.

@@ -1,2 +1,8 @@
 build*/
+share/
+share.img
 __pycache__/
+fonts/private/
+backups/
+disk.img
+disk.built

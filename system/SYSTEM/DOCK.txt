@@ -1,0 +1,12 @@
+#! STRUCTURED ALL
+# The programs in the desktop's dock (spec section 14), in the order of their numbers:
+# what each is called, the module whose window shows that it is running, the sentence
+# that starts it (none, for one that is always running), the colour of its mark, and
+# the mark's picture: twelve rows of twelve dots, each row three hexadecimal digits.
+1^Terminal^TERMINAL^^5E81AC^00000040020010008010020043E000000000
+2^Files^BROWSE^BROWSE^C9814F^0007807FE7FE4024024024024027FE000000
+3^Settings^SETTINGS^SETTINGS^6B7689^0001807FE1800000187FE0180000C07FE0C0
+4^Programs^PROGRAMS^PROGRAMS^5E9C76^00079E79E79E79E00000079E79E79E79E000
+5^Tasks^RUNNING^RUNNING^BF616A^000000006006066066666666666666000000
+6^Help^MANUAL^MANUAL^8F6FB0^0001F0318018030060060000060060000000
+7^Sketch^SKETCH^SKETCH^B48EAD^00000600E01C0380700E01C0380700600000

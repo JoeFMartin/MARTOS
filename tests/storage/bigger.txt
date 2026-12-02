@@ -1,0 +1,37 @@
+# A disk made bigger: the storage area takes the new room in when it is next opened,
+# what was on it is still there, and it holds more than it could before.
+> PREPARE^64
+< OK
+> CREATE^BULK^RAW
+< OK
+> WRITE^BULK
+> KEPT^{1000*kept }
+< OK
+
+restart
+grow 256
+> READ^BULK^KEPT
+< OK^1
+< KEPT^{1000*kept }
+repeat 110
+> WRITE^BULK
+> BIG{#}^{1000000*x}
+< OK
+> READ^BULK^BIG1]BIG110]KEPT
+< OK^1]1]1
+< BIG1^{1000000*x}
+< BIG110^{1000000*x}
+< KEPT^{1000*kept }
+
+# And bigger again: the map's second run of blocks moves, and nothing is lost.
+restart
+grow 384
+repeat 120
+> WRITE^BULK
+> MORE{#}^{1000000*y}
+< OK
+> READ^BULK^BIG50]MORE120]KEPT
+< OK^1]1]1
+< BIG50^{1000000*x}
+< MORE120^{1000000*y}
+< KEPT^{1000*kept }

@@ -11,11 +11,17 @@ Windows](docs/compared.md) and [the user guide](docs/guide.md).
 ## Build, run, test
 
     py build.py     builds everything into build/martinos.img, a disk image
-    py run.py       starts that image in QEMU
+    py run.py       starts MartinOS in QEMU, full screen, on your own disk
     py test.py      tests each module alone, then the whole system in QEMU
 
 The serial port's text appears in the terminal and in `build/serial.log`. Anything
 after `py run.py` is passed on to QEMU, for example `py run.py -display none`.
+`py run.py` has this computer's processor run the machine's code itself where it can
+(the Windows Hypervisor Platform, KVM on Linux, the Hypervisor framework on a Mac),
+which is many times quicker than QEMU working each instruction out; where it cannot,
+QEMU says so and works them out. The tests work every instruction out, so that they
+run the same anywhere; `py test.py system fast` runs the whole-system test the quick
+way.
 Every test but one is a file in `tests/<module>/`: requests for that one module and
 the replies expected, run on this computer with a stand-in for the core
 (`tools/standin.c` explains the format). `tests/system.txt` is the whole-system test:
@@ -39,7 +45,8 @@ message signals in the two PCI drivers, NVMe and xHCI.
       limine.c       the only file that knows which boot loader is used
     runtime/         the runtime library compiled into every module: records and messages
       abi.h          what the core and the runtime library agree on
-      x86_64/        its one assembly routine
+      x86_64/        its assembly: the trap into the core, and copying and filling memory
+    parts/           the library of parts, compiled into the modules that say "with: PARTS"
     modules/         one folder per module: its source and its declaration file (.decl)
     system/          what the system account's files hold at first, one folder per file
     boot/limine/     Limine 12.11.3, the existing boot loader, with its config and licences
@@ -227,8 +234,47 @@ source file into the system account's file SOURCE, a record each, named by its f
 and its name (CLOCK/CLOCK.C, RUNTIME/RECORD.H), with a line in each field. EDIT, a
 per-run program, shows one record of any file the storage engine keeps as lines in a
 window: EDIT SOURCE CLOCK/CLOCK.C, or EDIT NOTES 1. The arrow keys, Home, End, Page Up
-and Page Down move, pressing the pointer puts the cursor there, F2 writes the record and
-so does closing the window; UNDO takes a write back.
+and Page Down move, pressing the pointer puts the cursor there, F2 or Control+S writes
+the record and so does closing the window; UNDO at the terminal takes a write back.
+Holding Shift while the cursor moves selects. Control+C copies what is selected,
+Control+X takes it out as well, Control+V puts in what was copied, Control+A selects
+everything and Control+Z takes back the last change, as far back as the window has
+been open. Control+F asks what to find and F3 finds it again; Control+G asks which
+line to go to. EDIT NOTES 1 TEXT opens one field of the record, named as the file's
+dictionary names it, with a line for each of its values, and leaves the record's other
+fields as they are: that is how to write a note of several lines, or to give a field
+several values. Control with the left and right keys moves a word at a time, with Home
+and End to the start and the end of it all, and with Backspace takes out the word
+before the cursor; a new line begins as far in as the one before it; and the pointer's
+wheel moves three lines a notch. A record whose name ends .C or .H is shown as C: its
+comments, its text in quotes, its numbers and the words C keeps for itself each in one
+of the display's colours. The editor works that out a line at a time as it draws, and
+keeps nothing of it.
+
+Copying goes through the display module (its operations COPY and PASTE), which keeps
+what was last copied, so it passes between windows: only the window with the keyboard
+may copy or paste, so a program in the background cannot read what is copied. At the
+terminal Control+C copies the line being typed, or what the last sentence said if
+nothing is typed, and Control+V puts what was copied into the line. The keyboard
+driver sends which of Control, Shift and Alt are held with every key.
+
+A key held down repeats. The keyboard driver asks the core's timer to tell it when the
+last key to go down has been held long enough, and sends it again and again until it
+comes up: its parameters REPEATWAIT and REPEATEVERY, in hundredths of a second, say
+after how long and how often. The pointer's wheel reaches the window the pointer is
+over (the terminal, if no other) as a pointer record, WHEEL: in the terminal it moves
+back and forward through earlier lines, as Page Up and Page Down do, and Control with
+Home and End shows the oldest lines kept and the newest. Control with the left and
+right keys moves along the line a word at a time.
+
+HELP shows what can be done. It is a verb of the shared reader, and what it shows is
+data: the file GUIDE has a record for each topic, whose fields are the lines (`system/
+SYSTEM/GUIDE.txt`). HELP NOTES shows the topic NOTES; HELP alone shows the topic START
+and then the verbs, the stored sentences and the topics there are, gathered from the
+vocabulary and the guide as they stand, so a module brought in is listed too. A word
+that is no topic is explained, as EXPLAIN would. An account's own GUIDE is looked in
+before the system's: CREATE GUIDE and EDIT GUIDE SHOPPING add a topic. A first word
+that is no verb is answered with a pointer to HELP.
 
 COMPILE builds a module inside the system. The compiler is itself a module, written for
 this system (`modules/compiler`): COMPILE CLOCK reads the module's source records and
@@ -250,6 +296,48 @@ which is then left as it was and named in the reply (spec section 11). The stand
 are such lines too, in the declarations of QUERY, READER, TERMINAL and the programs. A module owned by an account is
 compiled from that account (COMPILE SKETCH in HOME). The core is not compiled inside
 the system yet.
+
+Modules are shared as their source (spec section 11). A USB stick holding a module's
+folder, as it is in `modules/`, is all another system needs: in QEMU the folder `share`
+beside `run.py` is that stick, holding whatever is in the folder when QEMU starts. The
+USB storage driver (`modules/stick`) reads the stick's blocks, and the FAT reader
+(`modules/fat`) serves the files on it as two files of records. OUTSIDE has every text
+file, named by its path with a line in each field, as SOURCE has; OUTSIDE.RAW has every
+file as its bytes. A folder's name with / after it stands for all its files, so
+
+    LIST OUTSIDE
+    ENTER SYSTEM
+    COPY OUTSIDE CALC/ TO SOURCE
+    COMPILE CALC
+
+brings a module in, builds it and installs it with its verbs, for every account. Any
+other account brings one in for itself: CREATE SOURCE gives it a file SOURCE of its own,
+which the word then means there, and COMPILE builds a module from the account's SOURCE
+if it has the module's source, with the runtime library from the system's, and installs
+it for that account alone.
+
+Modules go out the same way. A record written to OUTSIDE becomes a text file, in the
+folders its path names, and one written to OUTSIDE.RAW a file of its bytes; deleting a
+record removes the file. So COPY SOURCE CALC/CALC.DECL CALC/CALC.C TO OUTSIDE puts a
+module's source on the stick, and COPY CODE CLOCK TO OUTSIDE.RAW its built form, which
+another system installs with COPY OUTSIDE.RAW CLOCK TO CODE: the module installed is
+the one the built form names, whatever the file is called. QEMU's folder stick is read
+only; `py run.py stick` makes the image of a stick at `share.img` beside `run.py`, and
+that is the stick instead, and can be written.
+
+A stick can be plugged in and pulled out while the system runs. The controller's
+driver tells the USB layer that a port has changed; that layer looks at every port,
+attaches what is new and forgets what has gone, and tells the manager (its request
+FOUND), which gives a new device to its driver, tells the driver of one that has gone
+(LOST), and records the event PLUGGED or UNPLUGGED. So it is with any USB device. In
+QEMU's monitor, `device_del stick` pulls the stick out and `device_add
+usb-storage,drive=stick,id=stick` plugs it in.
+
+The stick must hold a FAT volume (FAT16 or
+FAT32, with long names; not exFAT); a file of more than 4 megabytes is not served, a
+file written has its name in capitals and the first date the format knows, and one
+storage device is driven at a time. Only QEMU's sticks have been tried, never a real
+one, and of the two formats only FAT16.
 
 `py test.py` holds the compiler to the modules' own tests: it has it build every module
 and runs each module's tests again on the result, and it has the compiler as built by
@@ -277,11 +365,148 @@ keyboard back to the terminal. Windows are records of the display module's file
 WINDOWS: LIST WINDOWS shows an account its own, SET WINDOWS 2 WIDTH TO 600 changes one
 and DELETE WINDOWS 2 closes it. A program can send a picture once (IMAGE) and then draw
 it by name. SKETCH is a first graphical program: the pointer draws in its window. The
-font, the scale of its characters, the strip's height, where a new window appears and
+font and its size, the strip's height, where a new window appears and
 whose alerts are shown are parameters of the display module, and the keyboard layout
 is a parameter of the keyboard driver (the US layout is built in; others are records
 of KEYBOARDS, such as DVORAK). If the display module is left stopped, the text-only
 display takes the screen, so that an alert can still be shown.
+
+Each window has a picture of its own (spec section 12). A window's frame is drawn once,
+into that picture, and the screen is put together from the pictures: only the part a
+change touches, which for a new frame is the rows of the picture that came out different.
+So moving, raising or uncovering a window asks nothing of its program, and a key typed
+at the terminal sends one line of pixels to the screen, not all of it. A colour of eight
+digits is partly see-through, its last two saying how solid it is (FFFFFF80 is white,
+half solid), and so is a picture a program sends, pixel by pixel; one routine does all
+the mixing. A window's picture takes memory by the window's size (in pieces that hold
+a power of two of pixels, kept for the next window when one closes, since the core does
+not take memory back), and one account's windows may take as much as the display's
+parameter PICTURES says, in megabytes.
+
+Text is drawn from outline fonts, at any size, with smooth edges. The font engine
+(`modules/font`) reads a TrueType font, a record of FONTS, and turns one character at one
+size into a small picture saying how much of each pixel the character covers, in
+whole-number arithmetic throughout: it follows the outline's lines and curves along
+eight lines through each row of pixels. The display asks it for a character once, keeps
+the picture, and mixes it in the text's colour. The display's parameter FONT names the
+font and SIZE its size in pixels: SET PARAMETERS DISPLAY.SIZE VALUE TO 20 changes every
+window at once. MONO, the fixed-width font of the terminal and the editor, and SANS are
+the Liberation fonts, in `fonts/liberation` with their licence; a font put in
+`fonts/private`, which is not part of the repository, is added under its file's name
+(HELVETICA, say). If the engine cannot be reached, or the font named is not an outline
+font, text is drawn from the font of ready-made pictures, PLAIN8, as before. Small text
+is a little soft, since the outlines are not fitted to the pixels; and letters are not
+moved closer in pairs.
+
+The terminal decides how a line looks from what kind of line it is; no module sends
+colours (spec section 12, "Terminal formatting"). The account is shown on a block of
+colour before the input line, and what is typed is coloured word by word as it is typed:
+the terminal asks the shared reader what kind of word each is (its operation WORDS), and
+shows a verb green, a file blue, the small joining words grey, text in quotes yellow,
+and a first word that is no verb red, before Enter is pressed. A question is yellow, an
+error red, and a table's heading grey: the query module says which line of a table is
+its heading. Page Up and Page Down move back and forward through earlier lines, 512 of
+which are kept, and the terminal says how far back the view is. The line being typed is
+changed where the cursor is: the arrow keys, Home and End move it, Backspace and Delete
+take out what is before and after it. Tab finishes the word at the cursor from the
+words the reader knows (its operation COMPLETE); if several begin so, they are shown.
+Up and Down bring back the earlier sentences that begin as the line does. The colours are the
+display's, by name (its parameters TEXT, HIGHLIGHT, ALERT, QUIET, GOOD and NOTE), so
+changing a parameter changes the look at once.
+
+The query module's verbs do more than list. READ NOTES 1 shows a record as it is: a line
+for each field that holds anything, under its name, and a line for each further value;
+in a table a field's several values stand one under another. A condition may ask for
+part of a text, whatever its capitals: LIST NOTES WITH TEXT CONTAINS milk, and STARTS
+and ENDS likewise (they are connectives, as = and > are). SUM ORDERS QUANTITY BY
+CUSTOMER shows a total for each group of records alike in the names after BY, and one
+for them all; COUNT ORDERS BY CUSTOMER counts each group.
+
+A name in a dictionary may be derived (spec section 2, "Dictionary"): it stands for no
+field, and its record's DERIVED says how it is worked out each time it is wanted. SET
+DICT.ORDERS TOTAL DERIVED TO "PRICE * QUANTITY" makes TOTAL a calculation over the
+record's other names, worked out by the runtime library's `text_sum`, which is also
+the whole of the calculator. SET DICT.ORDERS WHO DERIVED TO "TITLE IN CUSTOMERS FOR
+CUSTOMER" makes WHO a lookup: what the file CUSTOMERS calls TITLE, of the record there
+that the order's CUSTOMER names; the records looked up are read in one request the
+first time one is wanted, however many records point to them. A derived name is
+listed, compared, put in order, totalled and grouped by like any other, and cannot be
+set. A lookup of a name that is itself derived in the other file is not followed. A
+word in quotes is never taken for a name, so a field may be called what the dictionary
+calls one of its own: SET DICT.CUSTOMERS "NAME" FIELD TO 1.
+
+Records are made and found in a few more ways. NEW NOTES makes a record by asking for
+each name of the dictionary in turn: a verb may ask (its reply's first record is ASK),
+and the shared reader has the terminal put the answer on the end of the sentence, in
+quotes, and send it again, until the verb has all it needs. DOWN after a name of BY
+puts the greatest first.
+
+Data comes in from the stick and goes out to it (`modules/convert`). IMPORT
+PEOPLE.CSV TO PEOPLE reads a table whose first line names the columns; the same verb
+reads a list of objects in JSON, an XML document with an element for each record, and
+a database's dump of CREATE TABLE and INSERT statements, the file's ending saying
+which. Whatever the kind, what is read becomes columns and rows: a column becomes a
+name of the file's dictionary, the one it has of that name or a new one, numbers
+marked as numbers; a column ID gives the identifiers, and without one the records are
+numbered on. Several values in one place (a list, an element that comes again, lines
+in one piece of text) become one field's values. EXPORT PEOPLE TO PEOPLE.JSON writes
+the same kinds out, for the records and names a LIST would show: the query module's
+SELECT, given names, hands each record over as its identifier and its value of each
+name, derived names among them. A file is 4 megabytes at most either way, and a
+database's own binary file is not read.
+
+A table is made to fit. The terminal tells the shared reader how many characters across
+it has room for, the reader passes that on to the verb (the clause `clause_across` of a
+standard request), and the query module narrows a table wider than that, its widest
+column giving way first; an entry cut short ends in `~`.
+
+DARK and LIGHT are two ready-made looks. Each is a stored sentence that holds eight
+sentences, one for each of the display's colours: a stored sentence may hold several,
+as values, and typed alone runs them one after another. They change the system's
+settings, so the system account types them (ENTER SYSTEM first). A word of your own
+that runs several sentences is made the same way: SET VOCABULARY MORNING KIND TO
+SENTENCE, then EDIT VOCABULARY MORNING MEANS and a sentence on each line.
+
+What you make on the system is kept apart from the system. `py build.py` makes
+`build/martinos.img`, a new disk with nothing on it but the system, and the tests use
+copies of that. The machine `py run.py` starts has a disk of its own, `disk.img` beside
+`run.py`, made from the built image the first time. When the system has been built
+again, `py run.py` brings that disk up to the build before it starts the machine: the
+boot partition, with the core and the start-up bundle, is written afresh; the files the
+system is made of (its dictionaries, standard words, fonts, keyboard layouts and source)
+are written over; and every module is installed again, as COPY ... TO CODE would
+install it, so its settings keep their values. Everything else on the disk stays: other
+accounts' files, the accounts and their passwords, the events, words and records the
+build does not have, modules you brought in. A copy of the disk as it was goes to
+`backups` first. `py run.py fresh` starts over with a new disk. The disk is 128
+megabytes; `py run.py disk 1024` makes it 1024, keeping what is on it: the file is made
+longer and its partition table written anew, and the storage engine takes the room in
+when it next opens the disk, giving its map of free blocks a second run of blocks for
+what the first does not reach.
+
+BACKUP copies everything the account at the terminal keeps to the stick, and RESTORE
+puts it back; both are the per-run program `modules/backup`. BACKUP asks the storage
+engine which files the account has (a scan of the system account's FILES, the engine's
+own list, of which an account is given the part that is its own), and writes each
+one's records to the folder BACKUP/<ACCOUNT> on the stick, in parts of under 4
+megabytes, with a list of the files and their kinds; the account's words and its
+files' dictionaries are files like any other, so they go too. RESTORE asks first, then
+makes the files that are not there and writes the records saved over those there now;
+a record made since the backup stays. The system account is not backed up: the system
+is built anew, and what it keeps of its own stays when it is. A record of more than 3
+megabytes is left out, and BACKUP says how many were. The stick has to be one that can
+be written: `py run.py stick` makes `share.img`, the image of a stick of 128 megabytes
+holding what the folder `share` holds, if there is none yet. While `share.img` is there
+it is the stick and the folder is not looked at.
+
+The system starts at the resolution the screen itself prefers: the firmware and the boot
+loader see to that. `py run.py` gives QEMU a screen of this computer's main screen's
+size and shows it full screen (Ctrl+Alt+F leaves and enters full screen, Ctrl+Alt+G
+gives the mouse back); `py run.py window` starts it in a window of 1280 by 800, which
+is also what the tests use. Choosing another resolution by a parameter is not built.
+`tests/display/pictures.txt` holds the display to the screen it must show, pixel for
+pixel, at each line "screen" (a number made from every pixel; a wrong one is answered
+with the right one).
 
 A module whose declaration says `lifetime: per-run` is a program: each call to it
 gets a copy of its own, named after the module with # and a number, running for the
@@ -361,13 +586,115 @@ as failed. If the manager itself fails, the core starts it again. LIST TASKS sho
 the running copies of the account (all of them, for the system account) and STOP, or
 deleting a task's record, stops one; LIST DEVICES shows every device and its driver.
 
-Not there yet: sending a request without waiting for the reply; devices coming and
-going while the system runs; sharing an
+The system can start to a desktop (spec section 14; all four stages of it are built). The
+display module's parameter GROUND names the module whose window is the whole screen
+behind every other: TERMINAL, as it always was, or DESKTOP. The sentences DESKTOP and
+TERMINAL set it, for the next start. The ground may keep some of the screen's edges
+for itself, and the display keeps every other window within the rest, the work area.
+`modules/desktop` draws on its ground a bar along the top, with a corner that shows the
+overview, the date and time and the account, and a dock down the left, with a mark for
+each record of the file DOCK:
+pressing a mark starts the program by the sentence the record holds, as the terminal
+would, or brings its window forward, or puts it out of sight if it has the keyboard.
+Under a desktop the terminal is a program in a window like any other. A window's strip
+has marks to make the window smallest (out of sight until it is asked for), to make it
+largest (filling the work area) and to close it; the file WINDOWS says how each is
+shown, and can be written.
+
+Windows are handled as on other desktops, and the display does it all, whatever the
+ground is. A strip pressed twice within half a second makes its window largest, or as
+it was. A window let go at the top of the work area fills it, and at a side fills that
+half (WINDOWS shows LARGE, LEFT or RIGHT); pulled away by its strip it is first as it
+was. Alt with Tab brings forward the window that has waited longest. The key between
+Control and Alt (SUPER, which the keyboard's driver tells of as a key of its own), or
+the ground's module by the display's operation OVERVIEW, shows the overview: every
+window at once, each made small enough for all to be in sight, the mean of the pixels
+it stands for; a press on one picks it, and Escape or a press elsewhere ends it.
+Windows have a soft shadow, and strips rounded top corners and their title in the
+proportional font SANS. For that a frame's TEXT may name a font and a size and say
+CENTRE or RIGHT, and ROUND draws a box with rounded corners; the display keeps what it
+has drawn of each font and size it is asked for.
+
+Programs with windows are made of parts (`parts/`): a button, a list that scrolls, a
+line to type in, a tick box and a menu, and plain words. A module whose declaration
+says `with: PARTS` is built with the library, by the build and by the system's own
+compiler alike; no other module carries it. Such a program has one window, the
+panel: it says what its parts are (`panel_add`), places them for the room there is
+(`panel_lay`, which it defines), and is told when one is acted on (`panel_act`). The
+library does the rest: it draws the parts with the display's ordinary instructions
+(the display knows nothing of buttons; one instruction was added for them, CLIP, which
+keeps what follows within a box), and it has the module's operations POINTER, KEY,
+RESIZED, CLOSED and CLOSING. A program does things as people do, by sentences: the
+library sends one to the shared reader (`panel_tell`) and shows at the window's foot
+what the system said; a sentence that must be agreed to is asked about there, with Yes
+and No. The library's operation SHOWN says what a window shows, a record to a part,
+which is how these programs are tested (tests/sample tries each part).
+
+Five programs are built so, each started from the dock or by its verb: Files (BROWSE:
+the account's files, a file's records, a record's fields by their dictionary names,
+and the editor on a record), Settings (SETTINGS: the looks, the size of text, the
+keyboard, starting to the desktop, the accounts; the system account changes them, as
+at the terminal), Programs (PROGRAMS: the modules installed, whose each is and what it
+may call; removes one, brings one in from the stick and compiles it), Tasks (RUNNING:
+what is running, read again every two seconds, and stopping one) and Help (MANUAL: the
+guide's topics, to read and to search). SAMPLE shows one of each part. A mark of the
+dock has a picture, twelve rows of twelve dots, in its record of the file DOCK. Not
+built: anything in Settings about the disk, which the system cannot yet say how full
+it is.
+
+An account is entered from the desktop as from the terminal. A press on the account at
+the end of the bar turns it into a line to type in: the account's name, and then its
+password if it has one, shown as stars. The desktop asks the accounts module, which
+takes ENTER from the terminal and the desktop and from nothing else, and which has the
+desktop moved to the account; what the dock starts from then on is started for it, so
+Settings opened after SYSTEM is entered changes settings. While the line is there the
+keyboard is the ground's (the display lets the ground's own module reach its window
+whatever account it is in, to give it the keyboard and nothing else), and the window that had it has it back afterwards.
+Windows an account opened stay open, and usable, after the desktop has moved to another.
+
+`py run.py` starts QEMU again when the system restarts itself: run on this computer's
+processor, QEMU cannot always restart the machine, so it is told to end instead, and
+the core says last of all whether it is stopping or restarting.
+
+What keeps the screen quick. The processor's interrupt controller is driven in
+whichever of its two modes it is found in: a machine that hosts this one may have
+switched it to the second (x2APIC), whose registers are the processor's own and not in
+memory, and the core once stopped there. Memory is copied and filled by the
+processor's own instructions (`runtime/x86_64/bytes.s`), eight bytes at a time, in
+everything the build makes for the machine. And the display mends the screen once a
+hundredth of a second for all the moves a pointer made in that time, where it used to
+put the screen together again for each: a window dragged across the screen now keeps
+up with the hand. Measured in QEMU at 1920 by 1080, with and without the processor's
+help: a sentence is carried out and shown in about a tenth of a second, and the screen
+is settled about a twentieth of a second after a drag ends, where it was a second or
+more behind. Changing a window's size still draws the window again for every move.
+
+Not there yet: sending a request without waiting for the reply; sharing an
 account's module with other accounts and changing its settings through the parameters
 module; AMD's device confinement; replacing the manager itself while it runs; showing
-a long chain's output as it comes; removing a module. One fault is known and not yet
-found: once in many runs of the whole-system test the core has faulted while modules
-were being replaced (it now says how it got there).
+a long chain's output as it comes; getting a USB device going again after it has
+refused a transfer.
+
+A module is removed by deleting its record of CODE, as it is installed by writing one:
+DELETE CODE CALC. The manager takes out its record in the module index, its settings
+and the verbs its declaration gave the vocabulary, and moves its code to OLDCODE, so
+COPY OLDCODE CALC TO CODE installs it again. It refuses if the system cannot start
+without the module, if another module's declaration says it uses it, if a file word
+names it as the module that serves the file, or if it is running. An account removes
+the modules of its own; the system's are the system account's to remove.
+
+Installing asks first when it should. COPY ... TO CODE and COMPILE are checked as a
+verb that destroys is: the manager's operation CHECK says whether the module is new
+to whoever installs it, or would call a module its last version did not, and its line
+says which modules the declaration lets it call and for what; the user answers before
+anything is installed. A module can call only what its declaration says it uses, so
+the line is what it can touch.
+
+A copy that one processor stops while it is running on another is marked, and the other
+processor stops it when it next comes into the core. Whatever brought it in of the
+copy's own doing, a trap or a fault, is then dropped, and the processor is given
+something else to run. (It used to be carried out for a copy that was no longer there,
+which once in many runs brought the core down while modules were being replaced.)
 
 Every driver can be replaced while it runs, the keyboard's among them. A new version is
 made ready beside the old under another name, and what it asks for meanwhile it asks in

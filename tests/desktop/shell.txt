@@ -1,0 +1,13 @@
+# The desktop, where the screen is the terminal's (the display's parameter GROUND, as
+# it is unless it is set): it asks for the whole screen, is refused, and does nothing
+# more, whatever reaches it. What it shows where the screen is its own is the display's
+# to draw (tests/display/desktop.txt) and is looked at in QEMU.
+= HOME
+> BEGIN
+< OK
+timer
+from DISPLAY
+> POINTER^1^DOWN^30^60
+< OK
+> KEY^DOWN^A^a^1
+< OK

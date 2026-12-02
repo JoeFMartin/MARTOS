@@ -65,20 +65,24 @@ enum {
     kind_status = 4,
     kind_link = 6,
     kind_enable_slot = 9,
+    kind_disable_slot = 10,
     kind_address = 11,
     kind_configure = 12,
     kind_transfer_event = 32,
     kind_command_event = 33,
+    kind_port_event = 34,
 };
 constexpr uint32_t report = 1 << 5; // raise an event when this entry is done
 
+// Makes a ring ready: empty, in a page of its own, which it keeps if it has one.
 static bool ring_new(struct ring *ring) {
-    ring->entries = page_new(&ring->physical);
+    ring->entries = ring->entries != nullptr ? ring->entries : page_new(&ring->physical);
     ring->next = 0;
     ring->cycle = 1;
     if (ring->entries == nullptr) {
         return false;
     }
+    memset(ring->entries, 0, page);
     uint32_t *link = ring->entries + 4 * (ring_entries - 1);
     link[0] = (uint32_t)ring->physical;
     link[1] = (uint32_t)(ring->physical >> 32);
@@ -106,6 +110,9 @@ static void ring_put(struct ring *ring, uint64_t parameter, uint32_t length, uin
 constexpr uint64_t most_slots = 16;
 constexpr uint64_t most_endpoints = 32;
 struct slot {
+    bool attached;   // a device is in it; its pages are kept for the next one when not
+    uint8_t *output; // the controller's own description of the device
+    uint64_t output_physical;
     uint32_t *input;
     uint64_t input_physical;
     struct ring control;
@@ -113,6 +120,7 @@ struct slot {
     uint64_t data_physical;
     struct listening {
         struct ring ring;
+        bool ready; // the controller has been told of it
         uint8_t *data;
         uint64_t data_physical;
         uint32_t length;
@@ -124,6 +132,11 @@ static struct slot slots[most_slots + 1];
 static uint64_t *slot_contexts; // where the controller keeps each slot's own context
 static struct ring commands;
 
+// The module that drives the bus this controller offers: it is told when a device is
+// plugged in or pulled out (the request CHANGED, posted).
+static uint8_t bus[32];
+static uint64_t bus_length;
+
 // The event ring, and what the last command and the last control transfer came to.
 static uint32_t *events;
 static uint64_t events_physical;
@@ -131,8 +144,9 @@ static uint32_t event_next;
 static uint32_t event_cycle = 1;
 struct outcome {
     bool done;
-    uint32_t code; // 1 is success
+    uint32_t code; // 1 is success, and 13 that less data came than there was room for
     uint32_t slot;
+    uint32_t left; // how much of the data asked for did not come
 };
 static struct outcome command_outcome;
 static struct outcome transfer_outcome;
@@ -153,26 +167,33 @@ static void take_events(void) {
     while ((events[4 * event_next + 3] & 1) == event_cycle) {
         const uint32_t *event = events + 4 * event_next;
         uint32_t kind = event[3] >> 10 & 63;
-        struct outcome outcome = {.done = true, .code = event[2] >> 24, .slot = event[3] >> 24};
+        struct outcome outcome = {.done = true,
+                                  .code = event[2] >> 24,
+                                  .slot = event[3] >> 24,
+                                  .left = event[2] & 0xffffff};
         uint32_t endpoint = event[3] >> 16 & 31;
         if (kind == kind_command_event) {
             command_outcome = outcome;
-        } else if (kind == kind_transfer_event && endpoint == 1) {
-            transfer_outcome = outcome;
-        } else if (kind == kind_transfer_event && outcome.slot <= most_slots) {
+        } else if (kind == kind_port_event) {
+            uint8_t told[16];
+            struct builder changed = {.bytes = told, .capacity = sizeof told};
+            build_record(&changed, TEXT("CHANGED"));
+            module_post((struct text){bus, bus_length}, built(&changed));
+        } else if (kind == kind_transfer_event &&
+                   (endpoint == 1 || outcome.slot > most_slots ||
+                    slots[outcome.slot].endpoints[endpoint].listener_length == 0)) {
+            transfer_outcome = outcome; // a transfer this driver is waiting for
+        } else if (kind == kind_transfer_event) {
             struct listening *listening = &slots[outcome.slot].endpoints[endpoint];
             struct builder input = {.bytes = bytes, .capacity = sizeof bytes};
             build_record(&input, TEXT("INPUT"));
             build_number(&input, field_mark, outcome.slot);
             build_number(&input, field_mark, endpoint);
             build_record(&input, TEXT("DATA"));
-            build_field(&input,
-                        (struct text){listening->data, listening->length - (event[2] & 0xffffff)});
-            if (listening->listener_length > 0) {
-                module_post((struct text){listening->listener, listening->listener_length},
-                            built(&input));
-                listen_again(outcome.slot, endpoint);
-            }
+            build_field(&input, (struct text){listening->data, listening->length - outcome.left});
+            module_post((struct text){listening->listener, listening->listener_length},
+                        built(&input));
+            listen_again(outcome.slot, endpoint);
         }
         if (++event_next == ring_entries) {
             event_next = 0;
@@ -316,11 +337,13 @@ void do_ports(const struct request *request, struct builder *reply) {
     constexpr uint32_t powered = 1 << 9;
     constexpr uint32_t changes = 0x7f << 17;
     uint32_t ports = read32(capabilities + 0x04) >> 24;
-    (void)request;
+    bus_length = request->module.length <= sizeof bus ? request->module.length : 0;
+    memcpy(bus, request->module.bytes, bus_length);
     build_record(reply, TEXT("OK"));
     for (uint32_t port = 1; port <= ports; port++) {
         uint64_t at = operational + port_base + 16 * (port - 1);
         if ((read32(at) & 1) == 0) {
+            write32(at, powered | changes); // seen: the port will say when it changes again
             continue;
         }
         if ((read32(at) & 2) == 0) {
@@ -346,20 +369,24 @@ void do_attach(const struct request *request, struct builder *reply) {
     uint32_t port = (uint32_t)text_number(record_part(request->record, 1, 0, 0));
     uint32_t speed = (uint32_t)text_number(record_part(request->record, 2, 0, 0));
     uint32_t packet = speed == 4 ? 512 : speed == 3 ? 64 : 8; // the most a control packet holds
-    uint64_t physical = 0;
     if (!send_command(0, kind_enable_slot << 10) || command_outcome.slot > most_slots) {
         reply_error(reply, TEXT("The USB controller has no room for another device."));
         return;
     }
     uint32_t number = command_outcome.slot;
     struct slot *slot = &slots[number];
-    slot->input = page_new(&slot->input_physical);
-    slot->data = page_new(&slot->data_physical);
-    if (page_new(&physical) == nullptr || !ring_new(&slot->control)) {
+    // A slot whose number an earlier device had uses that device's pages again.
+    slot->input = slot->input != nullptr ? slot->input : page_new(&slot->input_physical);
+    slot->data = slot->data != nullptr ? slot->data : page_new(&slot->data_physical);
+    slot->output = slot->output != nullptr ? slot->output : page_new(&slot->output_physical);
+    if (slot->output == nullptr || !ring_new(&slot->control)) {
         reply_error(reply, TEXT("The USB controller needs more memory than was set aside."));
         return;
     }
-    slot_contexts[number] = physical;
+    memset(slot->input, 0, page);
+    memset(slot->output, 0, page);
+    slot_contexts[number] = slot->output_physical;
+    slot->attached = true;
     context(slot, 0)[1] = 3;                     // the slot and its control endpoint are described
     context(slot, 1)[0] = speed << 20 | 1 << 27; // one endpoint so far
     context(slot, 1)[1] = port << 16;
@@ -376,6 +403,23 @@ void do_attach(const struct request *request, struct builder *reply) {
     build_number(reply, field_mark, number);
 }
 
+// DETACH: forgets the device in the slot of field 1, which has been pulled out.
+void do_detach(const struct request *request, struct builder *reply) {
+    uint64_t number = text_number(record_part(request->record, 1, 0, 0));
+    struct slot *slot = &slots[number <= most_slots ? number : 0];
+    (void)reply;
+    if (number == 0 || number > most_slots || !slot->attached) {
+        return;
+    }
+    send_command(0, kind_disable_slot << 10 | (uint32_t)number << 24);
+    slot->attached = false;
+    slot_contexts[number] = 0;
+    for (uint64_t endpoint = 0; endpoint < most_endpoints; endpoint++) {
+        slot->endpoints[endpoint].ready = false;
+        slot->endpoints[endpoint].listener_length = 0;
+    }
+}
+
 // CONTROL: carries one control transfer to the device in the slot of field 1. Fields
 // 2 to 6 are the request as USB defines it: its type, the request, its value, its
 // index and the length of data. Data going out comes in a raw record with the
@@ -388,7 +432,7 @@ void do_control(const struct request *request, struct builder *reply) {
     struct text out = {};
     struct slot *slot = &slots[number <= most_slots ? number : 0];
     bool in = (type & 0x80) != 0;
-    if (number == 0 || number > most_slots || slot->input == nullptr || length > page) {
+    if (number == 0 || number > most_slots || !slot->attached || length > page) {
         reply_error(reply, TEXT("There is no such USB device, or that is too much data."));
         return;
     }
@@ -420,40 +464,87 @@ void do_control(const struct request *request, struct builder *reply) {
     build_field(reply, (struct text){slot->data, in ? length : 0});
 }
 
-// ENDPOINT: sets up an endpoint that sends data in at intervals. Field 1 is the slot,
-// field 2 the endpoint's address, field 3 the most one packet holds and field 4 the
-// interval, as a power of two of eighths of a millisecond.
+// ENDPOINT: sets up an endpoint. Field 1 is the slot, field 2 the endpoint's address
+// and field 3 the most one packet holds. It is one that sends data in at intervals,
+// field 4 the interval as a power of two of eighths of a millisecond; or, if field 5
+// is BULK, one that carries data in bulk when asked (TRANSFER), in or out as its
+// address says.
 void do_endpoint(const struct request *request, struct builder *reply) {
     uint64_t number = text_number(record_part(request->record, 1, 0, 0));
     uint32_t address = (uint32_t)text_number(record_part(request->record, 2, 0, 0));
     uint32_t packet = (uint32_t)text_number(record_part(request->record, 3, 0, 0));
     uint32_t interval = (uint32_t)text_number(record_part(request->record, 4, 0, 0));
     uint32_t endpoint = 2 * (address & 15) + (address >> 7);
+    bool bulk = text_same(record_part(request->record, 5, 0, 0), TEXT("BULK"));
+    uint32_t kind = !bulk ? 7 : address >> 7 != 0 ? 6 : 2;
     struct slot *slot = &slots[number <= most_slots ? number : 0];
-    if (number == 0 || number > most_slots || slot->input == nullptr || endpoint < 2) {
+    if (number == 0 || number > most_slots || !slot->attached || endpoint < 2) {
         reply_error(reply, TEXT("There is no such USB device or endpoint."));
         return;
     }
     struct listening *listening = &slot->endpoints[endpoint];
-    if (listening->data != nullptr) {
+    if (listening->ready) {
         return; // set up already: a new version of the device's driver is asking again
     }
-    listening->data = page_new(&listening->data_physical);
+    listening->data =
+        listening->data != nullptr ? listening->data : page_new(&listening->data_physical);
     if (listening->data == nullptr || !ring_new(&listening->ring)) {
         reply_error(reply, TEXT("The USB controller needs more memory than was set aside."));
         return;
     }
     context(slot, 0)[1] = 1 | 1u << endpoint;
-    context(slot, 1)[0] = (context(slot, 1)[0] & 0x07ffffff) | endpoint << 27;
+    if (context(slot, 1)[0] >> 27 < endpoint) {
+        context(slot, 1)[0] = (context(slot, 1)[0] & 0x07ffffff) | endpoint << 27;
+    }
     uint32_t *described = context(slot, endpoint + 1);
-    described[0] = interval << 16;
-    described[1] = 3 << 1 | 7 << 3 | packet << 16; // data in, at intervals
+    described[0] = bulk ? 0 : interval << 16;
+    described[1] = 3 << 1 | kind << 3 | packet << 16; // three tries, and which kind it is
     described[2] = (uint32_t)listening->ring.physical | 1;
     described[3] = (uint32_t)(listening->ring.physical >> 32);
     described[4] = packet << 16 | packet;
-    if (!send_command(slot->input_physical, kind_configure << 10 | (uint32_t)number << 24)) {
+    listening->ready =
+        send_command(slot->input_physical, kind_configure << 10 | (uint32_t)number << 24);
+    if (!listening->ready) {
         reply_error(reply, TEXT("The USB controller refused the endpoint."));
     }
+}
+
+// TRANSFER: carries data in bulk to or from the endpoint whose address is field 2, of
+// the device in the slot of field 1: a page at most. Data going out comes in a raw
+// record with the request. Field 3 is how much to bring in; what came is the raw
+// record DATA of the reply.
+void do_transfer(const struct request *request, struct builder *reply) {
+    uint64_t number = text_number(record_part(request->record, 1, 0, 0));
+    uint32_t address = (uint32_t)text_number(record_part(request->record, 2, 0, 0));
+    uint64_t length = text_number(record_part(request->record, 3, 0, 0));
+    uint32_t endpoint = 2 * (address & 15) + (address >> 7);
+    bool in = address >> 7 != 0;
+    struct text records = request->records;
+    struct text out = {};
+    struct slot *slot = &slots[number <= most_slots ? number : 0];
+    struct listening *bulk = &slot->endpoints[endpoint];
+    if (!in && set_next(&records, &out)) {
+        out = record_raw(out);
+        length = out.length;
+    }
+    if (number == 0 || number > most_slots || !bulk->ready || bulk->listener_length > 0 ||
+        length > page) {
+        reply_error(reply, TEXT("There is no such USB endpoint, or that is too much data."));
+        return;
+    }
+    memcpy(bulk->data, out.bytes, in ? 0 : length);
+    transfer_outcome.done = false;
+    ring_put(&bulk->ring, bulk->data_physical, (uint32_t)length,
+             kind_normal << 10 | report | (in ? 1 << 2 : 0));
+    write32(doorbells + 4 * number, endpoint);
+    wait_for(&transfer_outcome);
+    if (transfer_outcome.code != 1 && transfer_outcome.code != 13) {
+        reply_error(reply, TEXT("The USB device did not carry the data."));
+        return;
+    }
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("DATA"));
+    build_field(reply, (struct text){bulk->data, in ? length - transfer_outcome.left : 0});
 }
 
 // LISTEN: from now on, posts the data that arrives at an endpoint to the module named
@@ -466,7 +557,7 @@ void do_listen(const struct request *request, struct builder *reply) {
     struct text listener = record_part(request->record, 4, 0, 0);
     struct slot *slot = &slots[number <= most_slots ? number : 0];
     struct listening *listening = &slot->endpoints[endpoint];
-    if (number == 0 || number > most_slots || listening->data == nullptr ||
+    if (number == 0 || number > most_slots || !listening->ready ||
         listener.length > sizeof listening->listener) {
         reply_error(reply, TEXT("That endpoint has not been set up."));
         return;

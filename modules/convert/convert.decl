@@ -1,0 +1,10 @@
+name: CONVERT
+job: Brings files from outside in as records, and writes records out as files.
+lifetime: per-run
+uses: FAT READ WRITE
+uses: STORAGE SCAN WRITE
+uses: QUERY CREATE SELECT
+operation: IMPORT RECORDS! TARGET! TAKES
+operation: EXPORT FILE! RECORDS SELECTION ORDER NAMES TARGET!
+verb: IMPORT IMPORT
+verb: EXPORT EXPORT

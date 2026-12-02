@@ -13,6 +13,7 @@ uint64_t cpu_space(void);
 void cpu_enter_space(uint64_t space);
 void cpu_forget(uint64_t address);
 uint64_t cpu_register(uint32_t which);
+void cpu_register_set(uint32_t which, uint64_t value);
 uint64_t cpu_fault_address(void);
 void cpu_load_tables(const void *segments, uint64_t segments_bytes, const void *gates,
                      uint64_t gates_bytes);

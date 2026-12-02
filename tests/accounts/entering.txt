@@ -3,7 +3,7 @@
 > WHO
 < OK^HOME
 > ENTER^SYSTEM
-< ERROR^An account is entered only at the terminal's input line.
+< ERROR^An account is entered only at the terminal's input line, or in the desktop's bar.
 
 from TERMINAL
 > ENTER^NOBODY
@@ -48,3 +48,12 @@ from TERMINAL
 < ERROR^That is not the password.
 > ENTER^JOE^another
 < OK^JOE
+
+# The desktop enters an account as the terminal does: an account is named in its bar.
+from DESKTOP
+> ENTER^JOE
+< ASK^Password?
+> ENTER^JOE^another
+< OK^JOE
+> ENTER^home
+< OK^HOME

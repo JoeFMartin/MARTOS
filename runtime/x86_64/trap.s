@@ -1,4 +1,5 @@
-# The runtime library's one assembly routine (spec section 9).
+# How a module reaches the core (spec section 9). The runtime library's other assembly
+# is bytes.s.
 
 .intel_syntax noprefix
 .text

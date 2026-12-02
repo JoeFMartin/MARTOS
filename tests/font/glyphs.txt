@@ -1,0 +1,34 @@
+# The font engine: what an outline font's lines measure at a size, and the picture of
+# a character, a byte for each pixel saying how much of it the character covers. The
+# fonts are records of the system's file FONTS: MONO is fixed-width, SANS is not.
+> METRICS^MONO^16
+< OK
+< METRICS^14^5^19^10^FIXED
+> METRICS^SANS^32
+< OK
+< METRICS^29^7^37^27^
+> METRICS^NOSUCH^16
+< ERROR^There is no such outline font, or no such size.
+> METRICS^PLAIN8^16
+< ERROR^There is no such outline font, or no such size.
+> METRICS^MONO^2
+< ERROR^There is no such outline font, or no such size.
+
+# A full stop is a few pixels on the line; a space is nothing but the room it takes;
+# and a character the font lacks is drawn as the font's mark for those.
+> GLYPH^MONO^16^46
+< OK
+< GLYPH^10^3^3^3^3
+< PIXELS^%0B_C%1F%FF%B3%1F%FF%B3
+> GLYPH^MONO^16^32
+< OK
+< GLYPH^10^0^0^0^0
+< PIXELS^
+> GLYPH^SANS^16^46
+< OK
+< GLYPH^4^1^2^2^2
+< PIXELS^h%BC%8B%FB
+> GLYPH^MONO^10^58000
+< OK
+< GLYPH^6^0^4^5^4
+< PIXELS^>%9F%9F%9F;c?%00?_c?%00?_c%B7%9F%B7_

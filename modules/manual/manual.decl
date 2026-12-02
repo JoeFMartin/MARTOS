@@ -1,0 +1,16 @@
+name: MANUAL
+job: Shows the topics of the guide, in a window, to read and to search.
+lifetime: per-run
+priority: interactive
+with: PARTS
+uses: DISPLAY OPEN FRAME
+uses: READER SENTENCE
+uses: STORAGE SCAN
+operation: OPEN
+operation: POINTER
+operation: KEY
+operation: RESIZED
+operation: CLOSED
+operation: CLOSING
+operation: SHOWN
+verb: MANUAL OPEN

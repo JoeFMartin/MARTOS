@@ -2,10 +2,10 @@ name: EDIT
 job: Shows one record as lines of text in a window, and changes it as the user types.
 lifetime: per-run
 priority: interactive
-uses: DISPLAY OPEN FRAME
+uses: DISPLAY OPEN FRAME COPY PASTE
 uses: STORAGE READ WRITE
 uses: CORE TIMER
-operation: OPEN FILE! RECORDS!
+operation: OPEN FILE! RECORDS! NAMES
 operation: KEY
 operation: TIMER
 operation: POINTER

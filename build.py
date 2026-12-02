@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 import uuid
 import zlib
 
@@ -20,6 +21,8 @@ ROOT = pathlib.Path(__file__).parent
 BUILD = ROOT / os.environ.get("MARTINOS_BUILD", "build")
 IMAGE = BUILD / "martinos.img"
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
+PARTS = ROOT / "parts"  # the library of parts, for the modules that say "with: PARTS"
+PARTS_ANSWERS = {"POINTER", "KEY", "RESIZED", "CLOSED", "CLOSING", "SHOWN"}  # the operations it has
 
 # Programs are looked for on PATH, then where their Windows installers put them.
 TOOL_PATH = os.pathsep.join(
@@ -32,6 +35,7 @@ C_FLAGS = [
     "-O2",
     "-fno-pic",
     "-mgeneral-regs-only",  # nothing saves floating-point registers yet
+    "-DCOPIES_IN_ASSEMBLY",  # memcpy and memset are the processor's own (runtime/x86_64/bytes.s)
     f"-I{ROOT / 'runtime'}",
     "-Weverything",
     "-Werror",
@@ -90,6 +94,7 @@ def build_core():
         *(ROOT / "core").glob("*.c"),
         *(ROOT / "core" / PROCESSOR).glob("*.[cs]"),
         ROOT / "runtime" / "record.c",  # the core reads and writes records too
+        ROOT / "runtime" / PROCESSOR / "bytes.s",
         table,
     ]
     core = BUILD / "core.elf"
@@ -121,6 +126,16 @@ def font(source):
     return bytes(int(size) for size in lines[0]) + b"".join(
         struct.pack("<I", code) + rows for code, rows in glyphs
     )
+
+
+def outline_fonts():
+    """Returns the outline fonts that go in the FONTS file as they are, each with the
+    name of its record (spec section 12): the fixed-width font MONO and the font SANS,
+    which are in fonts/liberation with their licence; and any font put in fonts/private,
+    which is not part of the repository, under its file's name in capitals."""
+    fonts = ROOT / "fonts"
+    kept = [("MONO", fonts / "liberation" / "LiberationMono-Regular.ttf"), ("SANS", fonts / "liberation" / "LiberationSans-Regular.ttf")]
+    return kept + [(path.stem.upper(), path) for path in sorted((fonts / "private").glob("*.ttf"))]
 
 
 def system_record(file, name):
@@ -200,13 +215,15 @@ def build_modules():
     """Builds every module. Returns, for each, what built_form says."""
     runtime = ROOT / "runtime"
     shared = compile_into(BUILD / "runtime", [*runtime.glob("*.c"), *(runtime / PROCESSOR).glob("*.s")])
+    parts = compile_into(BUILD / "parts", PARTS.glob("*.c"))
     modules = {}
     for source in sorted((ROOT / "modules").iterdir()):
         folder = BUILD / "modules" / source.name
         name, pairs, declaration, table = declare(source / f"{source.name}.decl", folder)
-        objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}")
+        objects = compile_into(folder, [*source.glob("*.c"), table], f"-I{folder}", f"-I{PARTS}")
         built = folder / f"{source.name}.elf"
-        run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *shared, "-o", built)
+        with_parts = parts if ["with", "PARTS"] in pairs else []
+        run(tool("ld.lld"), *LINK_FLAGS, "--entry=module_entry", *objects, *with_parts, *shared, "-o", built)
 
         modules[name] = built_form(name, pairs, declaration, built)
     return modules
@@ -220,11 +237,13 @@ def build_standin(name):
     program = BUILD / "host" / f"{name}.exe"
     program.parent.mkdir(exist_ok=True)
     sources = [*source.glob("*.c"), folder / "declared.c", *(ROOT / "runtime").glob("*.c")]
+    if "with: PARTS" in (source / f"{name}.decl").read_text().splitlines():
+        sources += PARTS.glob("*.c")
     run(
         tool("clang"), "-std=c23", "-O1", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
         # This computer's own C library has these two, so the runtime library's get other names here.
         "-Dmemcpy=runtime_memcpy", "-Dmemset=runtime_memset",
-        f"-I{ROOT / 'runtime'}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
+        f"-I{ROOT / 'runtime'}", f"-I{PARTS}", f"-I{folder}", *sources, ROOT / "tools" / "standin.c", "-o", program,
     )  # fmt: skip
     return program
 
@@ -256,6 +275,7 @@ def source_records():
     in each field."""
     found = [(path.parent.name, path) for path in sorted((ROOT / "modules").glob("*/*.*"))]
     found += [("runtime", path) for path in sorted((ROOT / "runtime").rglob("*.[chs]"))]
+    found += [("parts", path) for path in sorted(PARTS.glob("*.[ch]"))]
     found += [("core", path) for path in sorted((ROOT / "core").rglob("*.*"))]
     records = [
         FIELD.join([f"{folder}/{path.name}".upper().encode(), *path.read_text().encode().splitlines()])
@@ -265,31 +285,47 @@ def source_records():
     return records
 
 
-def fill_storage(image, modules):
-    """Prepares the storage area of a disk image and writes into it the files the
-    system starts with, by running the storage engine itself on this computer.
+# The system account's files that hold what has happened on a disk, not what the system
+# is: the build starts them and never writes them again.
+KEPT = {"ACCOUNTS", "EVENTS"}
+
+
+def seed_lines(fresh):
+    """Returns the storage engine's requests that write the files the system starts with.
 
     system/ has a folder for each account. A file ending .txt is a structured file:
     each line is a record, written as test files write them, and a first line starting
     #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
     file whose records the build converts. None of this is kept as changes that could
-    be undone. Every module is then installed as it would be in the running system: by
-    one write of its built form to the manager, which makes the module's records in
-    the module index, MODULES, and in PARAMETERS (spec section 9)."""
-    lines = ["> PREPARE^256", "< OK"]
+    be undone.
+
+    For a fresh disk the storage area is prepared first and every file is made and
+    filled. For a disk that has been used, the files the system is made of are written
+    over, record by record, and nothing else is touched: not what other accounts hold,
+    nor the system's own files in KEPT, nor a record the build does not have."""
+    lines = ["> PREPARE^256", "< OK"] if fresh else []
+    made = "< OK" if fresh else "< *"  # on a used disk the file is there, and says so
 
     def add_file(name, attributes, records):
         nonlocal lines
-        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", "< OK", f"> WRITE^{name}^^NONE", *records, "< OK"]
+        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", made]
+        if records:
+            lines += [f"> WRITE^{name}^^NONE", *records, "< OK"]
 
     for account in sorted((ROOT / "system").iterdir()):
+        if not fresh and account.name != "SYSTEM":
+            continue
         lines.append(f"= {account.name}")
         for source in sorted(account.iterdir()):
+            if not fresh and source.stem in KEPT:
+                continue
             if source.is_dir():
                 records = [
                     test_line(">", path.stem.encode() + FIELD + system_record(source.name, path.stem))
                     for path in sorted(source.iterdir())
                 ]
+                if source.name == "FONTS":
+                    records += [test_line(">", name.encode() + FIELD + path.read_bytes()) for name, path in outline_fonts()]
                 add_file(source.name, ["RAW", "ALL"], records)
             else:
                 text = source.read_text().splitlines()
@@ -301,15 +337,69 @@ def fill_storage(image, modules):
     add_file("PARAMETERS", ["STRUCTURED", "ALL"], [])
     add_file("CODE", ["RAW"], [])
     add_file("OLDCODE", ["RAW"], [])
-    script = BUILD / "fill.txt"
-    script.write_text("\n".join(lines) + "\n")
-    run(BUILD / "host" / "storage.exe", script, image)
+    return lines
+
+
+def install_lines(modules, reply="< OK"):
+    """Returns the manager's requests that install every module as it would be in the
+    running system: by one write of its built form, from which the manager makes the
+    module's records in the module index, MODULES, and in PARAMETERS (spec section 9)."""
     lines = []
     for name, (code, bundled, settings, owner) in modules.items():
-        lines += [f"= {owner}", "> WRITE^CODE", test_line(">", name.encode() + FIELD + code), "< OK"]
-    script = BUILD / "install.txt"
-    script.write_text("\n".join(lines) + "\n")
-    run(BUILD / "host" / "manager.exe", script, image)
+        lines += [f"= {owner}", "> WRITE^CODE", test_line(">", name.encode() + FIELD + code), reply]
+    return lines
+
+
+def fill_storage(image, modules):
+    """Prepares the storage area of a disk image and fills it, by running the storage
+    engine and then the manager themselves on this computer. Also leaves in the build
+    folder what brings a used disk up to this build (see update_disk)."""
+    update = BUILD / "update"
+    update.mkdir(exist_ok=True)
+    for name, lines in [
+        ("fill.txt", seed_lines(True)),
+        ("install.txt", install_lines(modules)),
+        ("seed.txt", seed_lines(False)),
+        # A module may be refused while another, not yet replaced, still uses an operation
+        # the new one has dropped: so all are tried once, and then all must go in.
+        ("install-first.txt", install_lines(modules, "< *")),
+    ]:
+        (update / name).write_text("\n".join(lines) + "\n")
+    run(BUILD / "host" / "storage.exe", update / "fill.txt", image)
+    run(BUILD / "host" / "manager.exe", update / "install.txt", image)
+    (update / "built").write_text(f"{time.time_ns()}\n")
+
+
+def update_disk(disk):
+    """Brings a disk the system has been used on up to this build, keeping what was
+    made on it (spec section 11 has what a system is made of; this is the other half:
+    what is the user's stays). The boot partition, which holds the core and the start-up
+    bundle, is written afresh. The files the system is made of are written over, and
+    every module is installed again, as COPY ... TO CODE would install it: its settings
+    keep their values and its old code is kept. Every other file and record stays.
+    Returns why it could not be done, or nothing."""
+    update = BUILD / "update"
+    boot = (update / "boot.bin").read_bytes()
+    try:
+        with open(disk, "r+b") as file:
+            file.seek(2 * SECTOR)
+            first, last = struct.unpack_from("<QQ", file.read(128), 32)
+            if first != BOOT_AT or (last + 1 - first) * SECTOR != len(boot):
+                return "the disk is laid out another way than this build lays one out"
+            file.seek(BOOT_AT * SECTOR)
+            file.write(boot)
+    except PermissionError:
+        return "the disk is in use: is MartinOS still running?"
+    host = BUILD / "host"
+    quiet = {"capture_output": True, "text": True}
+    seeded = subprocess.run([host / "storage.exe", update / "seed.txt", disk], **quiet)
+    if seeded.returncode != 0:
+        return "the system's files could not be written:\n" + seeded.stderr[-2000:]
+    subprocess.run([host / "manager.exe", update / "install-first.txt", disk], **quiet)
+    installed = subprocess.run([host / "manager.exe", update / "install.txt", disk], **quiet)
+    if installed.returncode != 0:
+        return "not every module could be installed:\n" + installed.stderr[-2000:]
+    return ""
 
 
 def reports():
@@ -318,7 +408,9 @@ def reports():
 
     sizes.txt        every module's built size, largest first
     untested.txt     operations no module test sends: for each module, the operations
-                     of its declaration that no request in tests/<module>/ names
+                     of its declaration that no request in tests/<module>/ names; the
+                     operations the library of parts answers for a module are tested
+                     once, in tests/sample
     duplication.txt  passages of source that are the same in two places, or the same
                      but for their names and numbers"""
     folder = BUILD / "reports"
@@ -341,7 +433,10 @@ def reports():
     untested = []
     for declaration in sorted((ROOT / "modules").glob("*/*.decl")):
         operations = re.findall(r"^operation: (\w+)", declaration.read_text(), re.MULTILINE)
-        missing = [name for name in operations if name not in sent.get(declaration.stem, set())]
+        tested = sent.get(declaration.stem, set())
+        if "with: PARTS" in declaration.read_text().splitlines():
+            tested = tested | (sent.get("sample", set()) & PARTS_ANSWERS)
+        missing = [name for name in operations if name not in tested]
         if missing:
             untested.append(f"{declaration.stem.upper()}: {' '.join(missing)}")
     (folder / "untested.txt").write_text("\n".join(untested) + "\n")
@@ -349,7 +444,7 @@ def reports():
     # Duplication: runs of lines that match in two places. A line is compared without
     # its comment and spacing; in the second pass also with every name and number
     # replaced, so that copies with the names changed are found too.
-    sources = sorted(path for part in ("core", "runtime", "modules") for path in (ROOT / part).rglob("*.c"))
+    sources = sorted(path for part in ("core", "runtime", "parts", "modules") for path in (ROOT / part).rglob("*.c"))
 
     def lines_of(path, loose):
         kept = []
@@ -392,21 +487,23 @@ ROOT_ENTRIES = 512
 FOLDER, FILE = 0x10, 0x20  # directory entry attributes
 
 
-def fat16_volume(files, hidden):
+def fat16_volume(files, hidden, sectors=VOLUME_SECTORS, fat_sectors=FAT_SECTORS, cluster_bytes=CLUSTER):
     """Returns a FAT16 volume, the format UEFI firmware reads, holding files (path -> content),
     and for each file in the volume's top folder the disk sector its content starts at.
-    hidden is how many sectors of the disk come before the volume."""
+    hidden is how many sectors of the disk come before the volume. The volume is the
+    boot partition's size unless told otherwise: how many sectors it is, how many of
+    them each copy of the allocation table takes, and how many bytes a cluster is."""
     fat = [0xFFF8, 0xFFFF]  # entries 0 and 1 are reserved; clusters count from 2
     data = bytearray()
 
     def store(content):
         """Puts content in a new chain of clusters and returns the first one (0 if empty)."""
-        count = -(-len(content) // CLUSTER)
+        count = -(-len(content) // cluster_bytes)
         if count == 0:
             return 0
         first = len(fat)
         fat.extend([*range(first + 1, first + count), 0xFFFF])
-        data.extend(content.ljust(count * CLUSTER, b"\0"))
+        data.extend(content.ljust(count * cluster_bytes, b"\0"))
         return first
 
     def entry(short, attributes, cluster, size=0):
@@ -447,15 +544,15 @@ def fat16_volume(files, hidden):
                 size = 64 + sum(len(names(n, p)[0]) + 32 for p, n in enumerate(content, 1))
                 cluster = store(bytes(size))
                 inside = folder(content, cluster, own)
-                start = (cluster - 2) * CLUSTER
+                start = (cluster - 2) * cluster_bytes
                 data[start : start + len(inside)] = inside
                 entries += long + entry(short, FOLDER, cluster)
             else:
                 cluster = store(content)
                 entries += long + entry(short, FILE, cluster, len(content))
                 if not own:
-                    first_data = hidden + 1 + 2 * FAT_SECTORS + ROOT_ENTRIES * 32 // SECTOR
-                    placed[name] = first_data + (cluster - 2) * (CLUSTER // SECTOR)
+                    first_data = hidden + 1 + 2 * fat_sectors + ROOT_ENTRIES * 32 // SECTOR
+                    placed[name] = first_data + (cluster - 2) * (cluster_bytes // SECTOR)
         return entries
 
     tree = {}
@@ -468,24 +565,24 @@ def fat16_volume(files, hidden):
         place[name] = content
     root = folder(tree)
 
-    data_sectors = VOLUME_SECTORS - 1 - 2 * FAT_SECTORS - ROOT_ENTRIES * 32 // SECTOR
+    data_sectors = sectors - 1 - 2 * fat_sectors - ROOT_ENTRIES * 32 // SECTOR
     assert len(root) <= ROOT_ENTRIES * 32 and len(data) <= data_sectors * SECTOR, "volume full"
     boot = struct.pack(
         "<3s8sHBHBHHBHHHIIBBBI11s8s",
         b"\xeb\x3c\x90",
         b"MARTINOS",
         SECTOR,
-        CLUSTER // SECTOR,
+        cluster_bytes // SECTOR,
         1,  # reserved sectors: this one
         2,  # copies of the allocation table
         ROOT_ENTRIES,
-        VOLUME_SECTORS,
+        sectors if sectors < 65536 else 0,  # a volume too big for this field says so further on
         0xF8,  # fixed disk
-        FAT_SECTORS,
+        fat_sectors,
         63,
         255,
         hidden,
-        0,
+        0 if sectors < 65536 else sectors,
         0x80,
         0,
         0x29,
@@ -493,10 +590,20 @@ def fat16_volume(files, hidden):
         b"MARTINOS   ",
         b"FAT16   ",
     )
-    table = struct.pack(f"<{len(fat)}H", *fat).ljust(FAT_SECTORS * SECTOR, b"\0")
+    table = struct.pack(f"<{len(fat)}H", *fat).ljust(fat_sectors * SECTOR, b"\0")
     volume = boot.ljust(SECTOR - 2, b"\0") + b"\x55\xaa" + table * 2
     volume += root.ljust(ROOT_ENTRIES * 32, b"\0") + data
-    return volume.ljust(VOLUME_SECTORS * SECTOR, b"\0"), placed
+    return volume.ljust(sectors * SECTOR, b"\0"), placed
+
+
+STICK_SECTORS = 262144  # 128 MiB
+
+
+def stick_image(folder):
+    """Returns the image of a USB stick holding what a folder holds: one the system can
+    write to, which a folder given to QEMU as a stick is not."""
+    files = {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+    return fat16_volume(files, 0, STICK_SECTORS, 128, 8 * SECTOR)[0]
 
 
 DISK_SECTORS = 262144  # 128 MiB
@@ -507,11 +614,12 @@ KEEPER_TYPE = b"MARTINOSKEEPER01"  # where memory moved to disk is kept; modules
 KEEPER_SECTORS = 65536  # 32 MiB
 
 
-def disk_image(boot):
-    """Returns a whole disk: a GPT partition table, the boot partition UEFI firmware
-    starts from, after it the storage area, empty, and last the keeper's area."""
-    last = DISK_SECTORS - 1
-    area_at = BOOT_AT + len(boot) // SECTOR
+def partition_table(boot_sectors, sectors):
+    """Returns what lays out a disk of so many sectors, as pairs of a sector and what
+    goes there: a GPT partition table, with the boot partition UEFI firmware starts
+    from, after it the storage area, and last the keeper's area."""
+    last = sectors - 1
+    area_at = BOOT_AT + boot_sectors
 
     def entry(kind, unique, first, final, name):
         return struct.pack("<16s16sQQQ72s", kind, unique, first, final, 0, name.encode("utf-16-le"))
@@ -533,18 +641,41 @@ def disk_image(boot):
         return fields(zlib.crc32(fields(0))).ljust(SECTOR, b"\0")
 
     # Sector 0 tells software that predates GPT that the whole disk is taken.
-    guard = struct.pack("<446xB3sB3sII48x2s", 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, last, b"\x55\xaa")
+    guard = struct.pack("<446xB3sB3sII48x2s", 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, min(last, 0xFFFFFFFF), b"\x55\xaa")
+    return [(0, guard), (1, header(1, last, 2)), (2, entries), (last - 32, entries), (last, header(last, 1, last - 32))]
+
+
+def disk_image(boot):
+    """Returns a whole disk of the size the build makes one: laid out, with the boot
+    partition filled and the storage area and the keeper's area empty."""
     disk = bytearray(DISK_SECTORS * SECTOR)
-    for sector, content in [
-        (0, guard),
-        (1, header(1, last, 2)),
-        (2, entries),
-        (BOOT_AT, boot),
-        (last - 32, entries),
-        (last, header(last, 1, last - 32)),
-    ]:
+    for sector, content in [*partition_table(len(boot) // SECTOR, DISK_SECTORS), (BOOT_AT, boot)]:
         disk[sector * SECTOR : sector * SECTOR + len(content)] = content
     return bytes(disk)
+
+
+def grow_disk(disk, megabytes):
+    """Makes a disk bigger, where it is, to so many megabytes; one that is that big
+    already is left alone. The room goes to the storage area, which the storage engine
+    takes in when it next opens the disk (modules/storage/blocks.c); the keeper's area
+    moves to the new end, empty, as it is whenever the machine is off. Returns why it
+    could not be done, or nothing."""
+    sectors = megabytes * 1024 * 1024 // SECTOR
+    try:
+        with open(disk, "r+b") as file:
+            if sectors <= file.seek(0, 2) // SECTOR:
+                return ""
+            file.seek(2 * SECTOR)
+            first, last = struct.unpack_from("<QQ", file.read(128), 32)
+            if first != BOOT_AT:
+                return "the disk is laid out another way than this build lays one out"
+            file.truncate(sectors * SECTOR)
+            for sector, content in partition_table(last + 1 - first, sectors):
+                file.seek(sector * SECTOR)
+                file.write(content)
+    except PermissionError:
+        return "the disk is in use: is MartinOS still running?"
+    return ""
 
 
 def records_of(records):
@@ -608,7 +739,10 @@ def write_image(core, modules):
     heading = f"BUNDLE^1^{len(bundle)}^{text_hash(bundle)}^{placed['bundle.a']}^{placed['bundle.b']}^{BUNDLE_SECTORS}"
     heading = record_set([heading.replace("^", "\xfe").encode("latin-1")])
     assert len(heading) + len(bundle) <= room, "the bundle has outgrown its room"
-    IMAGE.write_bytes(disk_image(volume(heading + bundle)[0]))
+    boot = volume(heading + bundle)[0]
+    (BUILD / "update").mkdir(exist_ok=True)
+    (BUILD / "update" / "boot.bin").write_bytes(boot)  # for a disk that is brought up to date
+    IMAGE.write_bytes(disk_image(boot))
 
 
 def main():
@@ -616,7 +750,7 @@ def main():
     # One tool formats all source the same way (spec section 9).
     sources = [
         path
-        for folder in ("core", "runtime", "modules", "tools")
+        for folder in ("core", "runtime", "parts", "modules", "tools")
         for path in (ROOT / folder).rglob("*.[ch]")
     ]
     run(tool("clang-format"), "-i", *sources)

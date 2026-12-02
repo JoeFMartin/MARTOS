@@ -24,6 +24,9 @@ struct text {
 #define TEXT(literal) ((struct text){(const uint8_t *)(literal), sizeof(literal) - 1})
 
 bool text_same(struct text one, struct text other);
+// Compares two pieces of text byte by byte: below 0 if the first comes first, 0 if
+// they are the same, above 0 if the second comes first.
+int64_t text_order(struct text one, struct text other);
 
 // The two functions the compiler itself calls, to copy or clear a struct.
 void *memcpy(void *restrict to, const void *restrict from, size_t count);
@@ -38,9 +41,18 @@ struct text record_part(struct text record, uint64_t field, uint64_t value, uint
 // seeing that bytes kept somewhere are still whole.
 uint64_t text_hash(struct text text);
 
+// Returns where the word after a place in text ends, or with forward false where the
+// word before it begins: for moving over text a word at a time. A word is letters,
+// digits and _, and the bytes of characters beyond ASCII.
+uint64_t text_word(struct text text, uint64_t at, bool forward);
+
 // Takes the next character off the front of text, which is UTF-8 (spec section 7,
 // "Appearance"), and returns its code point.
 uint32_t text_character(struct text *text);
+
+// A time is kept as the seconds since the start of 1970. Returns it as it is shown, a
+// date and a time of day like 2024-03-05 14:07:09, in memory that the next call uses again.
+struct text text_time(uint64_t seconds);
 
 // Records hold only text, so a number is its decimal digits.
 uint64_t text_number(struct text text);
@@ -48,8 +60,20 @@ uint64_t text_number(struct text text);
 constexpr int64_t amount_unit = 10000;
 int64_t text_amount(struct text text);
 
+// Works out a sum: numbers joined by + - * and /, with brackets; multiplying and
+// dividing come before adding and taking away. Its pieces may have spaces or value
+// marks between them. A word in it is a name, whose amount named gives; with no named,
+// a word makes no sense. wrong is set if the sum makes no sense, or divides by nothing.
+int64_t text_sum(struct text sum, int64_t (*named)(struct text name), bool *wrong);
+
+// Copies text in capitals, as words are kept, into room the caller owns.
+struct text text_capitals(struct text typed, uint8_t *to, uint64_t room);
+
 // Returns everything after a raw record's identifier.
 struct text record_raw(struct text record);
+
+// Says whether one of a field's values is this.
+bool field_has(struct text field, struct text value);
 
 // Takes the next record off the front of a set. Returns false when none is left.
 bool set_next(struct text *set, struct text *record);
@@ -80,6 +104,9 @@ void build_number(struct builder *builder, uint8_t mark, uint64_t number);
 // Adds a mark, unless it is 0, then an amount as text: its sign, and its fraction
 // without noughts at the end.
 void build_amount(struct builder *builder, uint8_t mark, int64_t amount);
+// Adds a count and what is counted, as a message says it: "1 record", "3 records",
+// and then what was done to them.
+void build_count(struct builder *builder, uint64_t count, struct text noun, struct text done);
 // Adds a copy of a record with one part replaced. The part is named as for
 // record_part, and parts the record lacks are made, empty, on the way to it.
 void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,

@@ -1,0 +1,6 @@
+#! STRUCTURED ALL
+# What is on a storage device from outside (spec section 11): the FAT module serves a
+# record for each text file there, named by its path, with a line of the file in each
+# field, as a record of SOURCE has.
+FILE^0^WORD^File^28
+BEGINS^1^TEXT^Begins^50

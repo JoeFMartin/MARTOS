@@ -1,0 +1,10 @@
+# Backing up. With a storage device from outside the whole-system test saves an
+# account's files and puts them back (tests/system.txt); here there is none.
+= SYSTEM
+> SAVE
+< ERROR^The system account is not backed up: enter your own account first.
+= HOME
+> SAVE
+< ERROR^There is no storage device from outside.
+> RESTORE
+< ERROR^*

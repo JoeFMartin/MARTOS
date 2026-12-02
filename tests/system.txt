@@ -1,10 +1,30 @@
 MartinOS started
+type explain list
 type create notes
 type set dict.notes text field to 1
 type set notes 1 text to Hello
 type SET NOTES 2 TEXT TO "typed in QEMU"
 type select devices with driver = NVME to found
+stick out
+wait 3
+stick in
+wait 4
+type backup
+wait 3
+type set notes 1 text to Changed
+type restore
+type y
+wait 3
+type export notes to notes.json
+wait 2
+type import notes.json to copied
+wait 3
 type enter system
+type copy outside hi/ to source
+wait 2
+type compile hi
+type y
+wait 8
 type copy code terminal to code
 type copy code storage to code
 type copy code display to code
@@ -20,13 +40,23 @@ type shutdown
 type y
 = HOME
 > READ^NOTES^1]2
+< OK^3]2
+< 1^Hello
+< 2^typed in QEMU
+> READ^COPIED^1]2
 < OK^1]1
 < 1^Hello
 < 2^typed in QEMU
 > SCAN^FOUND
-< OK^1
-< PCI.0.3.0^PCI.010802^NVME^*^^1B36.0010
+< OK^2
+< PCI.0.*.0^PCI.010802^NVME^*^^1B36.0010
 = SYSTEM
+> READ^SOURCE^HI/HI.DECL
+< OK^1
+< HI/HI.DECL^name: HI^*
+> READ^VOCABULARY^HI
+< OK^1
+< HI^VERB^HI^SAY
 > READ^PARAMETERS^READER.CONFIRMOVER]STORAGE.WRITEWAIT
 < OK^*
 < READER.CONFIRMOVER^8^1^NUMBER^0^1000000^LIVE

@@ -3,6 +3,6 @@ job: Turns a module's source records into its built form, and installs it.
 lifetime: per-run
 memory: 131072
 uses: STORAGE SCAN READ
-uses: MANAGER WRITE
-operation: COMPILE RECORDS!
+uses: MANAGER WRITE CHECK
+operation: COMPILE RECORDS! DESTROYS
 verb: COMPILE COMPILE

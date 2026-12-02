@@ -10,7 +10,7 @@
 # The new file's word is in the account's vocabulary, and its dictionary is empty.
 > LIST^VOCABULARY^ORDERS
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < ORDERS        FILE                                        ORDERS
 
 # Naming its fields is writing to its dictionary.
@@ -24,7 +24,7 @@
 < OK^1 record set
 > LIST^DICT.ORDERS^^^FIELD
 < OK^
-< Name              Field  Type      Heading           Width  Rule      Least     Most      Index
+< Name              Field  Type      Heading           Width  Rule      Least     Most      Index  Derived^HEADING
 < CUSTOMER              1
 < DATE                  2
 < QUANTITY              4  NUMBER
@@ -44,20 +44,20 @@
 
 > LIST^ORDERS^^^QUANTITY
 < OK^
-< ID    CUSTOMER  DATE
+< ID    CUSTOMER  DATE^HEADING
 < 1003  C117      2024-03-05
 < 1001  C204      2024-03-05
 < 1002  C117      2024-03-05
 
 > LIST^ORDERS^^\QUANTITY\GT\10^QUANTITY^CUSTOMER]QUANTITY
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C204            15
 < C117           120
 
 > LIST^ORDERS^^\CUSTOMER\EQ\C117]AND\QUANTITY\LT\100^^QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <      7.5
 
 > COUNT^ORDERS
@@ -71,7 +71,7 @@
 < OK^2 records selected
 > LIST^BIGORDERS^^^QUANTITY^QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <       15
 <      120
 
@@ -93,3 +93,70 @@
 
 > LIST^ORDERS^^^^NOSUCH
 < ERROR^The file's dictionary has no such name.
+
+# A column whose name has no width in the dictionary is as wide as its widest entry,
+# wherever in the file that entry is; one given a width is that wide.
+> CREATE^^JOTTINGS
+< OK^1 file created
+> SET^DICT.JOTTINGS^TEXT^^^FIELD^1
+< OK^1 record set
+> SET^JOTTINGS^1^^^TEXT^Buy milk
+< OK^1 record set
+> SET^JOTTINGS^2^^^TEXT^Call the bank about the card
+< OK^1 record set
+> LIST^JOTTINGS
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 2   Call the bank about the card
+> SET^DICT.JOTTINGS^TEXT^^^WIDTH^12
+< OK^1 record set
+> LIST^JOTTINGS
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 2   Call the ba~
+# A table is narrowed to the room whoever shows it has across, its widest column first.
+> LIST^JOTTINGS^^^^^^^^^^10
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy m~
+< 2   Call ~
+
+# A field's several values are shown one under another. READ shows records as they
+# are: a line for each field that holds anything, under its name, and a line for each
+# further value.
+> SET^JOTTINGS^3^^^TEXT^eggs]flour]milk
+< OK^1 record set
+> LIST^JOTTINGS^3
+< OK^
+< ID  TEXT^HEADING
+< 3   eggs
+<     flour
+<     milk
+> READ^JOTTINGS^3]1
+< OK^
+< JOTTINGS 3^HEADING
+< TEXT  eggs
+<       flour
+<       milk
+< 
+< JOTTINGS 1^HEADING
+< TEXT  Buy milk
+
+# A condition may ask for part of a text: anywhere in it (CO), at its start (SW) or at
+# its end (EW), small letters and capitals counting as the same. Of several values,
+# any will do.
+> LIST^JOTTINGS^^\TEXT\CO\MILK
+< OK^
+< ID  TEXT^HEADING
+< 1   Buy milk
+< 3   eggs
+<     flour
+<     milk
+> COUNT^JOTTINGS^^\TEXT\SW\call
+< OK^1 record
+> COUNT^JOTTINGS^^\TEXT\EW\card]OR\TEXT\SW\FL
+< OK^2 records
+> COUNT^JOTTINGS^^\TEXT\CO\zebra
+< OK^0 records

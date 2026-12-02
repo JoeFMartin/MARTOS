@@ -1,0 +1,9 @@
+name: BACKUP
+job: Copies the account's files to a storage device from outside, and puts them back.
+lifetime: per-run
+uses: STORAGE SCAN CREATE WRITE
+uses: FAT READ WRITE
+operation: SAVE
+operation: RESTORE DESTROYS
+verb: BACKUP SAVE
+verb: RESTORE RESTORE

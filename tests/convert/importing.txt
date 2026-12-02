@@ -1,0 +1,84 @@
+# Bringing data in. Here the file is sent along as a record, its identifier the file's
+# name; at the terminal it is read from the storage device from outside, and what is
+# written out goes there (the whole-system test does both). Field 6 is the target.
+= HOME
+
+# A table: its first line names the columns. The column ID is the identifiers; text in
+# quotes may hold the mark that parts the values, a quote written twice, and lines.
+> IMPORT^^^^^^PEOPLE
+> people.csv^id,name,age,note%0Aa1,"Smith, Ann",34,"said ""hi""%0Atwice"%0Aa2,Bo,7,%0A
+< OK^2 records brought into PEOPLE, in 4 columns
+
+# A list of objects, here inside an object. An object inside a record gives columns
+# called by both names; a list gives several values.
+> IMPORT^^^^^^PETS
+> pets.json^%7B"pets":[%7B"name":"Rex","tags":["good","old"%5D,"owner":%7B"name":"Ann","age":34%7D,"n":3.5,"gone":null,"ok":true%7D,%7B"name":"Tom %5Cu00e9t%5Cu00e9 %5C"x%5C"","tags":[%5D%7D%5D%7D
+< OK^2 records brought into PETS, in 7 columns
+
+# XML: an element for each record. Its attributes and the elements inside it are the
+# columns; an element that comes again gives several values.
+> IMPORT^^^^^^MEMOS
+> memos.xml^<?xml version="1.0"?><!-- kept --><memos><memo id="n1" kind="a"><title>One &amp; only</title><tag>x</tag><tag>y</tag><who><name>Ann</name></who></memo><memo id="n2"><title><![CDATA[<raw>%5D%5D></title></memo></memos>
+< OK^2 records brought into MEMOS, in 5 columns
+
+# The records may lie deeper, inside one element that holds them all; and a document
+# of one record is one record, whatever it holds.
+> IMPORT^^^^^^DEEP
+> deep.xml^<db><table name="t"><row><a>1</a><b>x</b></row><row><a>2</a></row></table></db>
+< OK^2 records brought into DEEP, in 2 columns
+> IMPORT^^^^^^LONE
+> lone.xml^<stock><record ID="a2"><item>one</item><item>two</item><price>10</price></record></stock>
+< OK^1 record brought into LONE, in 3 columns
+
+# A database's dump: the table called as the file is, its columns from CREATE TABLE.
+> IMPORT^^^^^^ITEMS
+> shop.sql^-- a dump%0ACREATE TABLE `items` (`id` INT PRIMARY KEY, `label` VARCHAR(20), price DECIMAL(5,2), PRIMARY KEY (id));%0AINSERT INTO other VALUES (9);%0AINSERT INTO `items` VALUES (1,'It''s',2.50),(2,'B%5C's',NULL);
+< OK^2 records brought into ITEMS, in 3 columns
+
+# More for a file that is there: a column goes to the name the dictionary has for it,
+# a new column gets a new name, and with no column ID the records are numbered.
+> IMPORT^^^^^^PEOPLE
+> more.csv^age;name;town%0A50;Cy;Rome
+< OK^1 record brought into PEOPLE, in 3 columns
+> IMPORT^^^^^^NOTHING
+> empty.csv^a,b%0A
+< ERROR^Nothing in that file could be read as records.
+> EXPORT^PEOPLE^^^^^people.json
+< ERROR^There is no storage device from outside.
+
+restart storage
+= HOME
+> READ^PEOPLE^a1]a2]1
+< OK^1]1]1
+< a1^Smith, Ann^34^said "hi"]twice
+< a2^Bo^7
+< 1^Cy^50^^Rome
+> READ^DICT.PEOPLE^NAME]AGE]NOTE]TOWN
+< OK^*
+< NAME^1^
+< AGE^2^NUMBER
+< NOTE^3^
+< TOWN^4^
+> READ^PETS^1]2
+< OK^1]1
+< 1^Rex^good]old^Ann^34^3.5^^true
+< 2^Tom %C3%A9t%C3%A9 "x"
+> READ^MEMOS^n1]n2
+< OK^1]1
+< n1^a^One & only^x]y^Ann
+< n2^^<raw>
+> READ^DEEP^1]2
+< OK^1]1
+< 1^1^x
+< 2^2
+> READ^LONE^a2
+< OK^1
+< a2^one]two^10
+> READ^ITEMS^1]2
+< OK^1]1
+< 1^It's^2.50
+< 2^B's
+> READ^DICT.ITEMS^LABEL]PRICE
+< OK^*
+< LABEL^1^
+< PRICE^2^NUMBER

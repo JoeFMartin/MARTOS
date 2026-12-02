@@ -7,7 +7,9 @@ uses: CORE MEMORY
 operation: DRIVE
 operation: PORTS
 operation: ATTACH
+operation: DETACH
 operation: CONTROL
 operation: ENDPOINT
+operation: TRANSFER
 operation: LISTEN
 operation: SIGNAL

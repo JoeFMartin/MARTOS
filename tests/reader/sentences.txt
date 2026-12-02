@@ -29,12 +29,12 @@
 # The spec's own example, and the same sentence in friendlier words.
 > SENTENCE^LIST ORDERS WITH QUANTITY > 100 BY DATE CUSTOMER QUANTITY
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C117           250
 < C117           120
 > SENTENCE^Show me the orders with a quantity over 100 by date customer quantity
 < OK^
-< CUSTOMER  QUANTITY
+< CUSTOMER  QUANTITY^HEADING
 < C117           250
 < C117           120
 
@@ -46,11 +46,37 @@
 < OK^385
 
 # Sentences joined by THEN: the records of one take the place of the next one's file.
+# DOWN after a name of BY puts the greatest first. A date is compared as it is written.
+> SENTENCE^LIST ORDERS BY QUANTITY DOWN QUANTITY CUSTOMER
+< OK^
+< QUANTITY  CUSTOMER^HEADING
+<      250  C117
+<      120  C117
+<       15  C204
+> SENTENCE^list orders with date > 2024-03-02 by customer descending by quantity customer quantity
+< OK^
+< CUSTOMER  QUANTITY^HEADING
+< C204            15
+< C117           120
+
+# BY makes groups of the records: a total, or a count, for each, and one for them all.
+> SENTENCE^SUM ORDERS QUANTITY BY CUSTOMER
+< OK^
+< CUSTOMER  QUANTITY^HEADING
+< C117           370
+< C204            15
+< Total          385
+> SENTENCE^count orders with quantity > 20 by customer by date
+< OK^
+< CUSTOMER  DATE        Records^HEADING
+< C117      2024-03-01        1
+< C117      2024-03-05        1
+< Total                       2
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN COUNT
 < OK^2 records
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 THEN LIST BY QUANTITY QUANTITY
 < OK^
-< QUANTITY
+< QUANTITY^HEADING
 <      120
 <      250
 > SENTENCE^SELECT ORDERS WITH QUANTITY > 100 TO BIGORDERS
@@ -106,7 +132,7 @@
 < ERROR^VALUE must be a number from 0 up to 1000000.
 > SENTENCE^LIST PARAMETERS READER.CONFIRMOVER
 < OK^
-< Parameter                 Value         Default       Type    Least     Most      Applies
+< Parameter                 Value         Default       Type    Least     Most      Applies^HEADING
 < READER.CONFIRMOVER        50            1             NUMBER  0         1000000   LIVE
 = HOME
 > SENTENCE^SELECT ORDERS TO SPARE
@@ -128,7 +154,7 @@
 = SYSTEM
 > SENTENCE^LIST EVENTS BY EVENT MODULE NAME DETAIL
 < OK^
-< Module      Name        Detail
+< Module      Name        Detail^HEADING
 < PARAMETERS  CHANGED     READER.CONFIRMOVER set to 50
 < PARAMETERS  CHANGED     READER.CONFIRMOVER set to 1
 = HOME
@@ -152,13 +178,13 @@
 < ERROR^Only the system account may write to that file of the manager's.
 > SENTENCE^LIST POWER
 < OK^
-< ID       State
+< ID       State^HEADING
 < MACHINE  ON
 
 # A time is kept as a number and shown as a date and a time of day.
 > SENTENCE^CLOCK
 < OK^
-< ID   Date and time        Seconds running
+< ID   Date and time        Seconds running^HEADING
 < NOW  1970-01-01 00:00:0*  *
 
 # What a sentence changed can be undone: a write to the change's record, for which
@@ -202,24 +228,24 @@
 < OK^2 records
 > SENTENCE^LIST FILES
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < ORDERS        FILE                                        ORDERS
 < SNAPS         FILE                                        SNAPS
 > SENTENCE^LIST OVERRIDES
 < OK^
-< Word          Kind          Means                         Detail        Server
+< Word          Kind          Means                         Detail        Server^HEADING
 < SKETCH        VERB          SKETCH                        OPEN
 < BIG           SYNONYM       ORDERS WITH QUANTITY > 100
 < HOWMANY       SENTENCE      COUNT ORDERS
 
 # What is not understood is said plainly.
 > SENTENCE^FROBNICATE ORDERS
-< ERROR^I do not know how to FROBNICATE.
+< ERROR^I do not know how to FROBNICATE. HELP says what I can do.
 > SENTENCE^COUNT ORDERS TO SOMEWHERE
 < ERROR^COUNT does not take a target.
 > SENTENCE^LIST ORDERS NOSUCH
 < OK^
-< ID  CUSTOMER  DATE
+< ID  CUSTOMER  DATE^HEADING
 
 > SENTENCE^EXPLAIN SHOW COPY THE ORDERS
 < OK^
@@ -250,13 +276,13 @@ repeat 300
 < OK^10 records
 > SENTENCE^SELECT MANY WITH N > 297 THEN LIST BY N N
 < OK^
-< N
+< N^HEADING
 < 298
 < 299
 < 300
 > SENTENCE^SELECT MANY WITH N = 1 OR N = 150 OR N = 300 THEN LIST N
 < OK^
-< N
+< N^HEADING
 < *
 < *
 < *
@@ -270,3 +296,174 @@ repeat 300
 < OK^1 record set
 > SENTENCE^SUM MANY N
 < OK^45150
+
+# WORDS: what kind of word each word of a line is, for the terminal to show the line by
+# as it is typed. Text in quotes is one word; a word the vocabulary lacks has no kind.
+> WORDS^list devices with kind = "A B" by frobnicate
+< OK
+< WORDS^VERB]FILE]CONNECTIVE]]CONNECTIVE]QUOTED]CONNECTIVE]
+> WORDS^
+< OK
+< WORDS
+
+restart storage
+= HOME
+> WRITE^VOCABULARY
+> RESTOCK^SENTENCE^SET ORDERS 1001 QUANTITY TO 16]COUNT ORDERS WITH QUANTITY = 16
+> MISTAKE^SENTENCE^COUNT FROBS]SET ORDERS 1001 QUANTITY TO 17
+< OK
+
+restart reader
+= HOME
+# A stored sentence may hold several sentences, as values: typed alone, each is carried
+# out in turn, and the reply is the last one's. One that fails ends it there. A reply
+# is made to fit the room across that the sender says it has.
+> SENTENCE^restock
+< OK^1 record
+> SENTENCE^mistake
+< ASK^I do not know the file FROBS. Count which file?^COUNT *
+> SENTENCE^COUNT ORDERS WITH QUANTITY = 17
+< OK^0 records
+> SENTENCE^LIST ORDERS 1001 QUANTITY CUSTOMER^^^12
+< OK^
+< QUAN~  CUST~^HEADING
+<    16  C204
+
+# CONTAINS, STARTS and ENDS compare with part of a text.
+> SENTENCE^count orders with customer starts c1
+< OK^*
+> SENTENCE^list orders with customer contains 20 customer
+< OK^
+< CUSTOMER^HEADING
+< C204
+
+# HELP shows a topic of the file GUIDE, a line for each of its fields; a word that is
+# no topic is explained. Alone it shows the topic START and what there is to type.
+> SENTENCE^help backup
+< OK^
+< Keeping your work safe.
+< *BACKUP *
+< *RESTORE *
+< *UNDO *
+< The stick must be one that can be written:*
+< A disk that is too small is made bigger from outside:*
+> SENTENCE^help count
+< OK^
+< COUNT is a verb of the module QUERY: *
+> SENTENCE^help
+< OK^
+< MartinOS: you type a sentence, and the system carries it out.
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< *
+< Verbs:  *COUNT  *HELP  *LIST  *
+< Stored sentences:  CLOCK  DARK  *
+< Topics:  ACCOUNTS  BACKUP  *START  *
+
+# COMPLETE: the words that begin as the letters given do, for the terminal to finish a
+# word being typed: the account's own words first, then the system's.
+> COMPLETE^dev
+< OK
+< WORDS^DEVICES
+> COMPLETE^UN
+< OK
+< WORDS^UNDER]UNDO
+> COMPLETE^zz
+< OK
+< WORDS^
+
+# A derived name is worked out each time it is wanted, and nothing of it is kept. One
+# is a calculation over the record's other names; it can be listed, compared, put in
+# order and totalled like a name that stands for a field.
+> SENTENCE^LIST ORDERS BY QUANTITY QUANTITY CUSTOMER
+< OK^
+< QUANTITY  CUSTOMER^HEADING
+<       16  C204
+<      120  C117
+<      250  C117
+> SENTENCE^SET DICT.ORDERS DOUBLE DERIVED TO "quantity * 2 + 0.5"
+< OK^1 record set
+> SENTENCE^LIST ORDERS WITH DOUBLE > 100 BY DOUBLE QUANTITY DOUBLE
+< OK^
+< QUANTITY  DOUBLE^HEADING
+<      120   240.5
+<      250   500.5
+> SENTENCE^SUM ORDERS DOUBLE
+< OK^773.5
+# Another is a lookup: what another file calls a name, of the record there that this
+# record's value of a name of its own points to.
+> SENTENCE^CREATE CUSTOMERS
+< OK^1 file created
+# A field may be called what the dictionary calls one of its own, in quotes.
+> SENTENCE^SET DICT.CUSTOMERS "NAME" FIELD TO 1
+< OK^1 record set
+> SENTENCE^SET CUSTOMERS C204 NAME TO Acme
+< OK^1 record set
+> SENTENCE^SET CUSTOMERS C117 NAME TO "Bolt and Co"
+< OK^1 record set
+> SENTENCE^SET DICT.ORDERS WHO DERIVED TO "NAME IN CUSTOMERS FOR CUSTOMER"
+< OK^1 record set
+> SENTENCE^LIST ORDERS BY WHO BY QUANTITY WHO QUANTITY
+< OK^
+< WHO          QUANTITY^HEADING
+< Acme               16
+< Bolt and Co       120
+< Bolt and Co       250
+> SENTENCE^SUM ORDERS QUANTITY BY WHO
+< OK^
+< WHO          QUANTITY^HEADING
+< Acme               16
+< Bolt and Co       370
+< Total             386
+> SENTENCE^COUNT ORDERS WITH WHO STARTS bolt
+< OK^2 records
+> SENTENCE^LIST ORDERS 1001
+< OK^
+< ID    CUSTOMER  DATE        DOUBLE  WHO^HEADING
+< 1001  C204      2024-03-05    32.5  Acme
+> SENTENCE^READ ORDERS 1001
+< OK^
+< ORDERS 1001^HEADING
+< CUSTOMER  C204
+< DATE      2024-03-05
+< QUANTITY  16
+< DOUBLE    32.5
+< WHO       Acme
+> SENTENCE^SET ORDERS 1001 WHO TO Nobody
+< ERROR^That name is worked out from other data: it cannot be set.
+> SENTENCE^SET DICT.ORDERS WRONG DERIVED TO "quantity * nosuch"
+< OK^1 record set
+> SENTENCE^LIST ORDERS 1001 WRONG QUANTITY
+< OK^
+< WRONG  QUANTITY^HEADING
+<              16
+
+# NEW makes a record by asking for each name in turn. Its reply is a question, and
+# says how the sentence is to go on: the answer goes on its end, in quotes. The first
+# question gives the record its number.
+> SENTENCE^new orders
+< ASK^CUSTOMER? (Enter leaves one empty; Control+C gives up)^new orders 1004 "^TEXT^"
+> SENTENCE^new orders 1004 "C300"
+< ASK^DATE?^new orders 1004 "C300" "^TEXT^"
+> SENTENCE^new orders 1004 "C300" " "
+< ASK^QUANTITY?^new orders 1004 "C300" " " "^TEXT^"
+> SENTENCE^new orders 1004 "C300" " " "7"
+< OK^ORDERS 1004 made
+> SENTENCE^list orders 1004 customer date quantity
+< OK^
+< CUSTOMER  DATE  QUANTITY^HEADING
+< C300                   7
+> SENTENCE^new orders 1004
+< ERROR^There is such a record already: SET changes it.

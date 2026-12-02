@@ -317,6 +317,37 @@ static struct text names_among(struct text file, uint64_t first, uint64_t end) {
 }
 
 static struct text sender; // the module that sent the sentence being read
+static struct text acting; // and the account it was sent for
+static uint64_t across;    // and how many characters across the sender has room for, or 0
+
+// Carries out a verb of the reader's own, such as EXPLAIN. A module cannot call itself
+// and wait for its own reply, so the operation is run here: on a copy of the request,
+// because it writes requests of its own where this one was written.
+static struct text own_verb(struct text operation) {
+    static uint8_t request_bytes[1 << 16];
+    static uint8_t reply_room[1 << 12];
+    struct builder own_reply = {.bytes = reply_room, .capacity = sizeof reply_room};
+    struct text whole = built(&ask);
+    struct text first = {};
+    if (whole.length > sizeof request_bytes) {
+        reply_error(&own_reply, TEXT("That is more than one request can hold."));
+        return built(&own_reply);
+    }
+    memcpy(request_bytes, whole.bytes, whole.length);
+    struct text rest = {request_bytes, whole.length};
+    set_next(&rest, &first);
+    const struct request own = {
+        .account = acting, .module = sender, .record = first, .records = rest};
+    for (uint64_t index = 0; index < module_operation_count; index++) {
+        if (text_same(module_operations[index].name, operation)) {
+            module_operations[index].run(&own, &own_reply);
+        }
+    }
+    if (own_reply.length == 0) {
+        build_record(&own_reply, TEXT("OK"));
+    }
+    return built(&own_reply);
+}
 
 // Reads one sentence, words first to end, into a request and sends it. incoming is
 // the records the sentence before passed on, and file the file it named. Returns
@@ -329,7 +360,7 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
     if (!is_kind(verb, TEXT("VERB"))) {
         reply_error(reply, TEXT("I do not know how to "));
         build_text(reply, verb->typed);
-        build_text(reply, TEXT("."));
+        build_text(reply, TEXT(". HELP says what I can do."));
         return false;
     }
     if (!load_accepted(record_part(verb->meaning, 2, 0, 0), record_part(verb->meaning, 3, 0, 0))) {
@@ -384,6 +415,11 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             at = value_at;
         } else if (text_same(role, TEXT("ORDER")) && at + 1 < end) {
             add_value(&clauses[clause_order], words[++at].capitals);
+            // DOWN after the name puts the greatest first.
+            if (at + 1 < end && text_same(role_of(&words[at + 1]), TEXT("DOWN"))) {
+                build_part(&clauses[clause_order], subvalue_mark, TEXT("DOWN"));
+                at++;
+            }
         } else if (text_same(role, TEXT("TARGET")) && at + 1 < end) {
             struct text to_file = file_reference(&words[at + 1]);
             // A plain word that is no file yet is taken as the name of a file to be.
@@ -402,7 +438,8 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
             return false;
         } else if (word->quoted && accepts(TEXT("TEXT"), false)) {
             add_value(&clauses[clause_text], word->typed);
-        } else if (set_find(names, word->capitals).length > 0) {
+        } else if (!word->quoted && set_find(names, word->capitals).length > 0) {
+            // A word in quotes is never a name: so a record may be called what a name is.
             add_value(&clauses[clause_names], word->capitals);
         } else {
             add_value(&clauses[clause_records], of_words ? word->capitals : word->typed);
@@ -492,12 +529,31 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
                                                                   : gathered(&clauses[clause]));
         }
         build_field(&ask, stream);
+        build_number(&ask, field_mark, across);
         for (struct text rest = incoming; set_next(&rest, status);) {
             build_record(&ask, *status);
         }
-        *answer = module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
+        *answer = text_same(record_part(verb->meaning, 2, 0, 0), module_name)
+                      ? own_verb(record_part(verb->meaning, 3, 0, 0))
+                      : module_call(record_part(verb->meaning, 2, 0, 0), built(&ask));
         struct text all = *answer;
         set_next(&all, status);
+        if (!ask.full && text_same(record_part(*status, 0, 0, 0), TEXT("ASK"))) {
+            // The verb itself asks for something more (see SENTENCE): the answer is
+            // to be put on the end of the sentence, as text in quotes, after whatever
+            // the verb wants put there first, and the sentence sent again.
+            struct text before = record_part(*status, 3, 0, 0);
+            reply->length = 0;
+            build_record(reply, TEXT("ASK"));
+            build_field(reply, record_part(*status, 1, 0, 0));
+            build_field(reply, line);
+            build_text(reply, before.length > 0 ? TEXT(" ") : (struct text){});
+            build_text(reply, before);
+            build_text(reply, TEXT(" \""));
+            build_field(reply, TEXT("TEXT"));
+            build_field(reply, TEXT("\""));
+            return false;
+        }
         if (ask.full || reply_failed(answer, &why)) {
             reply_error(reply, ask.full ? TEXT("That is more than one request can hold.") : why);
             return false;
@@ -514,36 +570,16 @@ static bool carry_out(uint64_t first, uint64_t end, struct text line, struct tex
     return true;
 }
 
-// SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
-// user has agreed to what the line destroys. The reply is the last verb's: a line of
-// message in field 1 and then lines to show. Or its first record is DO, when the verb
-// is the sending module's own: the record after it is the request for the sender to
-// carry out itself. Or its first record is ASK: field 1 is a
-// question; the answer is to be put after field 2 and before field 4 and sent again, or
-// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED. A line
-// made of an answer comes with the answer alone in field 3: if that begins with a verb
-// it is a new sentence, and is read instead, the one asked about being left.
-void do_sentence(const struct request *request, struct builder *reply) {
-    static uint8_t typed[2][line_room];
-    struct text lines[2];
-    bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
+// Reads and carries out one line, for SENTENCE: the line, or the answer alone if that
+// is a new sentence.
+static void carry_line(struct text line, struct text alone, bool confirmed, struct builder *reply) {
     struct text file = {};
     struct text incoming = {};
     struct text status = {};
     struct text answer = {};
-    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
-    sender = request->module;
-    // Each is copied first: the words found in it must outlast the requests sent below.
-    for (uint64_t which = 0; which < 2; which++) {
-        struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);
-        given.length = given.length < line_room ? given.length : line_room;
-        memcpy(typed[which], given.bytes, given.length);
-        lines[which] = (struct text){typed[which], given.length};
-    }
-    struct text line = lines[0];
-    if (lines[1].length > 0 && understand(lines[1]) && word_count > 0 &&
+    if (alone.length > 0 && understand(alone) && word_count > 0 &&
         is_kind(&words[0], TEXT("VERB"))) {
-        line = lines[1];
+        line = alone;
     } else if (!understand(line)) {
         reply_error(reply, TEXT("Some of those words stand for each other without end."));
         return;
@@ -643,6 +679,205 @@ void do_sentence(const struct request *request, struct builder *reply) {
     }
     if (shown.full) {
         reply_error(reply, TEXT("That is more than one reply can hold."));
+    }
+}
+
+// SENTENCE: reads and carries out the line in field 1. Field 2 is CONFIRMED once the
+// user has agreed to what the line destroys. Field 4 is how many characters across the
+// sender has room to show the reply in, if it says. The reply is the last verb's: a line of
+// message in field 1 and then lines to show. Or its first record is DO, when the verb
+// is the sending module's own: the record after it is the request for the sender to
+// carry out itself. Or its first record is ASK: field 1 is a
+// question; the answer is to be put after field 2 and before field 4 and sent again, or
+// if field 3 is CONFIRM, a yes means field 2 is to be sent again as CONFIRMED; if it is
+// TEXT, the answer is a piece of text and never a sentence, and may be empty: a verb
+// asked for it, by a reply whose first record is ASK, with the question in field 1 and
+// in field 3 what to put on the sentence before the first answer. A line
+// made of an answer comes with the answer alone in field 3: if that begins with a verb
+// it is a new sentence, and is read instead, the one asked about being left.
+void do_sentence(const struct request *request, struct builder *reply) {
+    static uint8_t typed[2][line_room];
+    struct text lines[2];
+    bool confirmed = text_same(record_part(request->record, 2, 0, 0), TEXT("CONFIRMED"));
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    sender = request->module;
+    acting = request->account;
+    across = text_number(record_part(request->record, 4, 0, 0));
+    // Each is copied first: the words found in it must outlast the requests sent below.
+    for (uint64_t which = 0; which < 2; which++) {
+        struct text given = record_part(request->record, which == 0 ? 1 : 3, 0, 0);
+        given.length = given.length < line_room ? given.length : line_room;
+        memcpy(typed[which], given.bytes, given.length);
+        lines[which] = (struct text){typed[which], given.length};
+    }
+    // A stored sentence may hold several sentences, as values. Typed alone, each is
+    // carried out in turn until one fails or asks, and the reply is the last one's.
+    static uint8_t several_bytes[line_room];
+    split(lines[0]);
+    look_up();
+    struct text several = word_count == 1 && is_kind(&words[0], TEXT("SENTENCE"))
+                              ? record_part(words[0].meaning, 2, 0, 0)
+                              : (struct text){};
+    if (record_part(several, 0, 2, 0).length == 0 || several.length > sizeof several_bytes) {
+        carry_line(lines[0], lines[1], confirmed, reply);
+        return;
+    }
+    memcpy(several_bytes, several.bytes, several.length);
+    several.bytes = several_bytes;
+    for (uint64_t value = 1; record_part(several, 0, value, 0).length > 0; value++) {
+        struct text status = {};
+        *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+        carry_line(record_part(several, 0, value, 0), (struct text){}, confirmed, reply);
+        struct text all = built(reply);
+        if (set_next(&all, &status) && !text_same(record_part(status, 0, 0, 0), TEXT("OK"))) {
+            return;
+        }
+    }
+}
+
+// WORDS: says what kind of word each word of the line in field 1 is, for the terminal
+// to show the line by as it is typed. The reply's record WORDS holds a value for each
+// word: its kind in the vocabulary (VERB, FILE, CONNECTIVE and so on), QUOTED for text
+// in quotes, or nothing for a word the vocabulary does not have.
+void do_words(const struct request *request, struct builder *reply) {
+    struct text line = record_part(request->record, 1, 0, 0);
+    line.length = line.length < line_room ? line.length : line_room;
+    split(line);
+    look_up();
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("WORDS"));
+    for (uint64_t index = 0; index < word_count; index++) {
+        build_part(reply, index == 0 ? field_mark : value_mark,
+                   words[index].quoted ? TEXT("QUOTED") : kind_of(&words[index]));
+    }
+}
+
+// Gathers, as values, the identifiers of a file's records that begin as given, and
+// whose field 1 is the kind given: all of them, where nothing is given. The account's
+// own file is read first, then the system's; none is gathered twice, nor more than most.
+static void gather(struct text file, struct text begins, struct text kind, uint64_t most,
+                   struct builder *found) {
+    uint64_t count = 0;
+    for (int layer = 0; layer < 2; layer++) {
+        uint8_t from[64];
+        uint64_t from_length = 0;
+        do {
+            struct text why = {};
+            struct text status = {};
+            struct text record = {};
+            ask.length = 0;
+            build_record(&ask, TEXT("SCAN"));
+            build_field(&ask, file);
+            build_part(&ask, value_mark, layer == 0 ? (struct text){} : system_account);
+            build_field(&ask, (struct text){from, from_length});
+            struct text answer = module_call(storage, built(&ask));
+            struct text all = answer;
+            set_next(&all, &status);
+            if (reply_failed(&answer, &why)) {
+                break;
+            }
+            struct text next = record_part(status, 2, 0, 0);
+            from_length = next.length <= sizeof from ? next.length : 0;
+            memcpy(from, next.bytes, from_length);
+            while (set_next(&answer, &record)) {
+                struct text word = record_part(record, 0, 0, 0);
+                if (count < most && !field_has(gathered(found), word) &&
+                    word.length >= begins.length &&
+                    text_same((struct text){word.bytes, begins.length}, begins) &&
+                    (kind.length == 0 || text_same(record_part(record, 1, 0, 0), kind))) {
+                    add_value(found, word);
+                    count++;
+                }
+            }
+        } while (from_length > 0);
+    }
+}
+
+// COMPLETE: the words that begin as field 1 does, for the terminal to finish a word
+// being typed. The reply's record WORDS holds them as values, 32 at most: the words of
+// the account's own vocabulary, then the system's.
+void do_complete(const struct request *request, struct builder *reply) {
+    static uint8_t found_room[4096];
+    struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
+    uint8_t bytes[64];
+    struct text begins = text_capitals(record_part(request->record, 1, 0, 0), bytes, sizeof bytes);
+    if (begins.length > 0) {
+        gather(TEXT("VOCABULARY"), begins, (struct text){}, 32, &found);
+    }
+    build_record(reply, TEXT("OK"));
+    build_record(reply, TEXT("WORDS"));
+    build_field(reply, gathered(&found));
+}
+
+void do_explain(const struct request *request, struct builder *reply);
+
+// HELP: shows a topic of the file GUIDE, the account's own or else the system's; each
+// field of the topic's record is a line. With no topic it shows START, and then what
+// there is to type: the verbs, the stored sentences and the topics, each in the order
+// of the alphabet. A word that is no topic is explained instead (see EXPLAIN).
+void do_help(const struct request *request, struct builder *reply) {
+    static const struct {
+        struct text file, kind, called;
+    } lists[] = {
+        {{(const uint8_t *)"VOCABULARY", 10},
+         {(const uint8_t *)"VERB", 4},
+         {(const uint8_t *)"Verbs:  ", 8}},
+        {{(const uint8_t *)"VOCABULARY", 10},
+         {(const uint8_t *)"SENTENCE", 8},
+         {(const uint8_t *)"Stored sentences:  ", 19}},
+        {{(const uint8_t *)"GUIDE", 5}, {}, {(const uint8_t *)"Topics:  ", 9}},
+    };
+    static uint8_t found_room[4096];
+    static uint8_t name_bytes[80];
+    uint8_t bytes[64];
+    struct builder name = {.bytes = name_bytes, .capacity = sizeof name_bytes};
+    struct text asked = record_part(request->record, clause_records, 1, 0);
+    struct text topic =
+        asked.length > 0 ? text_capitals(asked, bytes, sizeof bytes) : TEXT("START");
+    struct text record = {};
+    add_value(&name, topic);
+    for (int layer = 0; layer < 2 && record.length == 0; layer++) {
+        struct text answer =
+            read(TEXT("GUIDE"), layer == 0 ? (struct text){} : system_account, &name);
+        set_next(&answer, &record);
+    }
+    if (record.length == 0 && asked.length > 0) {
+        do_explain(request, reply);
+        return;
+    }
+    *reply = (struct builder){.bytes = reply_bytes, .capacity = sizeof reply_bytes};
+    build_record(reply, TEXT("OK"));
+    struct text lines = record_raw(record);
+    for (uint64_t start = 0, at = 0; at <= lines.length && lines.length > 0; at++) {
+        if (at == lines.length || lines.bytes[at] == field_mark) {
+            build_record(reply, (struct text){lines.bytes + start, at - start});
+            start = at + 1;
+        }
+    }
+    for (uint64_t list = 0; asked.length == 0 && list < sizeof lists / sizeof *lists; list++) {
+        struct builder found = {.bytes = found_room, .capacity = sizeof found_room};
+        gather(lists[list].file, (struct text){}, lists[list].kind, 200, &found);
+        build_record(reply, lists[list].called);
+        // The least not yet shown is shown next, until none is left.
+        for (struct text last = {}, least = {};; last = least, least = (struct text){}) {
+            struct text all = gathered(&found);
+            for (uint64_t start = 0, at = 0; at <= all.length && all.length > 0; at++) {
+                if (at < all.length && all.bytes[at] != value_mark) {
+                    continue;
+                }
+                struct text one = {all.bytes + start, at - start};
+                start = at + 1;
+                if ((last.length == 0 || text_order(last, one) < 0) &&
+                    (least.length == 0 || text_order(one, least) < 0)) {
+                    least = one;
+                }
+            }
+            if (least.length == 0) {
+                break;
+            }
+            build_text(reply, last.length > 0 ? TEXT("  ") : (struct text){});
+            build_text(reply, least);
+        }
     }
 }
 

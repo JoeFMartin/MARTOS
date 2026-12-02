@@ -1,0 +1,15 @@
+name: SAMPLE
+job: Shows one of each of the parts programs are made of, in a window.
+lifetime: per-run
+priority: interactive
+with: PARTS
+uses: DISPLAY OPEN FRAME
+uses: READER SENTENCE
+operation: OPEN
+operation: POINTER
+operation: KEY
+operation: RESIZED
+operation: CLOSED
+operation: CLOSING
+operation: SHOWN
+verb: SAMPLE OPEN

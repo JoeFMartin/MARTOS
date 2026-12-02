@@ -1,0 +1,47 @@
+# Text drawn from outline fonts (spec section 12, "Scalable fonts"): the font engine
+# makes a picture of each character at the size asked for, and the display mixes it
+# in. The font is the parameter FONT and its size, in pixels, the parameter SIZE. A
+# fixed-width font gives every character the same room, and the others their own.
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+= HOME
+from TERMINAL
+> OPEN^Terminal^^^2
+< OK
+< WINDOW^1^1280^800^10^19
+> FRAME^1
+> TEXT^20^20^^The quick brown fox jumps over the lazy dog. 0123456789
+> TEXT^20^39^HIGHLIGHT^HOME> list notes with quantity >= 100 by name
+> TEXT^20^58^ALERT^I do not know how to frobnicate. ÀÉÎÕÜ çñß æø
+> TEXT^20^77^ECEFF480^Half solid, on a line of its own
+> TEXT^0^762^HIGHLIGHT^HOME>
+> RECT^60^762^10^19^TEXT
+< OK
+screen 1b2b5602538f749a
+
+# Another size, and a font whose characters are not all one width. Every window's
+# owner is told the room a character takes now.
+from MANAGER
+> SETTINGS
+> FONT^SANS
+> SIZE^28
+< OK
+from TERMINAL
+> FRAME^1
+> TEXT^20^20^^The quick brown fox jumps over the lazy dog. 0123456789
+> TEXT^20^60^HIGHLIGHT^Will it fit, William? AVA To. fi fl
+< OK
+screen 9ea20e5bfbe85c9d
+
+# A font that is not an outline font is drawn from its ready-made pictures, and so is
+# text when the font named is not there at all.
+from MANAGER
+> SETTINGS
+> FONT^NOSUCH
+< OK
+from GAME
+> OPEN^A game^300^100
+< OK
+< WINDOW^2^300^100^16^16

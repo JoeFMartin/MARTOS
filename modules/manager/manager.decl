@@ -14,10 +14,13 @@ parameter: CLOSETIME NUMBER 0 3600 5 live
 event: RESTARTED WARNING
 event: STOPPED CRITICAL
 event: REPLACED NOTE
+event: REMOVED NOTE
 event: NOTREPLACED CRITICAL
 event: ROLLEDBACK WARNING
 event: COPYFAILED WARNING
 event: UNCONFINED CRITICAL
+event: PLUGGED NOTE
+event: UNPLUGGED NOTE
 operation: START
 operation: WANT
 operation: FAILED
@@ -25,8 +28,10 @@ operation: ENDED
 operation: TIMER
 operation: ACT
 operation: WRITE
+operation: CHECK
 operation: SWITCH
 operation: CHANGED
+operation: FOUND
 operation: POWER
 operation: READ
 operation: SCAN

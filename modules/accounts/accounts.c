@@ -115,9 +115,10 @@ static struct text capitals(struct text name) {
     return (struct text){bytes, name.length};
 }
 
-// ENTER: the terminal's request when ENTER is typed at its input line; from any other
-// module it is refused. Field 1 is the account and field 2 the password typed, if
-// one has been asked for. The reply's first record is ASK if a password is needed.
+// ENTER: the terminal's request when ENTER is typed at its input line, or the
+// desktop's when an account is named in its bar; from any other module it is refused.
+// Field 1 is the account and field 2 the password typed, if one has been asked for.
+// The reply's first record is ASK if a password is needed.
 void do_enter(const struct request *request, struct builder *reply) {
     static uint8_t kept[128];
     struct text account = capitals(record_part(request->record, 1, 0, 0));
@@ -125,8 +126,10 @@ void do_enter(const struct request *request, struct builder *reply) {
     struct text answer = {};
     struct text record = {};
     struct text why = {};
-    if (!text_same(request->module, TEXT("TERMINAL"))) {
-        reply_error(reply, TEXT("An account is entered only at the terminal's input line."));
+    if (!text_same(request->module, TEXT("TERMINAL")) &&
+        !text_same(request->module, TEXT("DESKTOP"))) {
+        reply_error(reply, TEXT("An account is entered only at the terminal's input line, or "
+                                "in the desktop's bar."));
         return;
     }
     begin(TEXT("READ"));
@@ -149,7 +152,7 @@ void do_enter(const struct request *request, struct builder *reply) {
         reply_error(reply, TEXT("That is not the password."));
         return;
     }
-    // The manager has the core move the terminal to the account.
+    // The manager has the core move the terminal, or the desktop, to the account.
     ask.length = 0;
     build_record(&ask, TEXT("ACT"));
     build_field(&ask, request->module);

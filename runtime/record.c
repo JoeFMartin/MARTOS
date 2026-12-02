@@ -14,6 +14,36 @@ bool text_same(struct text one, struct text other) {
     return true;
 }
 
+int64_t text_order(struct text one, struct text other) {
+    for (uint64_t at = 0; at < one.length && at < other.length; at++) {
+        if (one.bytes[at] != other.bytes[at]) {
+            return (int64_t)one.bytes[at] - (int64_t)other.bytes[at];
+        }
+    }
+    return (int64_t)one.length - (int64_t)other.length;
+}
+
+uint64_t text_word(struct text text, uint64_t at, bool forward) {
+    for (int in_word = 0; in_word < 2; in_word++) {
+        // First over what lies between words, then over the word.
+        while (forward ? at < text.length : at > 0) {
+            uint8_t byte = text.bytes[forward ? at : at - 1];
+            bool of_word = (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
+                           (byte >= 'a' && byte <= 'z') || byte == '_' ||
+                           (byte >= 0x80 && byte < subvalue_mark);
+            if (of_word != (in_word == 1)) {
+                break;
+            }
+            at = forward ? at + 1 : at - 1;
+        }
+    }
+    return at;
+}
+
+// Copying and filling: here in C, for the system's own compiler and for the tests on
+// the development computer. What the build makes for the machine uses the processor's
+// own instructions for them instead (x86_64/bytes.s).
+#ifndef COPIES_IN_ASSEMBLY
 void *memcpy(void *restrict to, const void *restrict from, size_t count) {
     for (size_t at = 0; at < count; at++) {
         ((uint8_t *)to)[at] = ((const uint8_t *)from)[at];
@@ -27,6 +57,7 @@ void *memset(void *to, int byte, size_t count) {
     }
     return to;
 }
+#endif
 
 // Returns the piece of text at this position, counting from 0, where mark divides pieces.
 static struct text piece(struct text text, uint8_t mark, uint64_t position) {
@@ -62,6 +93,33 @@ uint64_t text_number(struct text text) {
     return number;
 }
 
+struct text text_time(uint64_t seconds) {
+    static uint8_t bytes[32];
+    struct builder shown = {.bytes = bytes, .capacity = sizeof bytes};
+    // The date: days counted in the calendar's cycles of 400 years, and each year
+    // from March, so that a leap day comes last.
+    uint64_t days = seconds / 86400 + 719468;
+    uint64_t in_cycle = days % 146097;
+    uint64_t year = (in_cycle - in_cycle / 1460 + in_cycle / 36524 - in_cycle / 146096) / 365;
+    uint64_t in_year = in_cycle - (365 * year + year / 4 - year / 100);
+    uint64_t month = (5 * in_year + 2) / 153;
+    const uint64_t parts[] = {
+        days / 146097 * 400 + year + (month >= 10 ? 1 : 0),
+        month < 10 ? month + 3 : month - 9,
+        in_year - (153 * month + 2) / 5 + 1,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    };
+    build_record(&shown, (struct text){});
+    for (uint64_t part = 0; part < 6; part++) {
+        build_text(&shown, (struct text){(const uint8_t *)&" -- ::"[part], part > 0 ? 1 : 0});
+        build_text(&shown, parts[part] < 10 ? TEXT("0") : (struct text){});
+        build_number(&shown, 0, parts[part]);
+    }
+    return (struct text){bytes + 4, shown.length - 4};
+}
+
 int64_t text_amount(struct text text) {
     int64_t value = 0;
     int64_t scale = 0;
@@ -78,6 +136,94 @@ int64_t text_amount(struct text text) {
     }
     value *= scale == 0 ? amount_unit : amount_unit / scale;
     return negative ? -value : value;
+}
+
+// A sum being worked out: its text, how far it has been read, whether something in it
+// made no sense, and what gives a name's amount.
+struct sum {
+    struct text text;
+    uint64_t at;
+    bool wrong;
+    int64_t (*named)(struct text name);
+};
+
+static int64_t sum_worked(struct sum *sum, bool products);
+
+// The next byte that is part of the sum, or 0 past its end.
+static uint8_t sum_next(struct sum *sum) {
+    while (sum->at < sum->text.length &&
+           (sum->text.bytes[sum->at] == ' ' || sum->text.bytes[sum->at] == value_mark)) {
+        sum->at++;
+    }
+    return sum->at < sum->text.length ? sum->text.bytes[sum->at] : 0;
+}
+
+// A number, a name, a sum in brackets, or any of them with a minus before it.
+static int64_t sum_value(struct sum *sum) {
+    uint8_t byte = sum_next(sum);
+    uint64_t from = sum->at++;
+    if (byte == '-') {
+        return -sum_value(sum);
+    }
+    if (byte == '(') {
+        int64_t inside = sum_worked(sum, false);
+        sum->wrong |= sum_next(sum) != ')';
+        sum->at++;
+        return inside;
+    }
+    bool name = sum->named != nullptr && ((byte | 0x20) >= 'a' && (byte | 0x20) <= 'z');
+    for (sum->at = from; sum->at < sum->text.length; sum->at++) {
+        uint8_t here = sum->text.bytes[sum->at];
+        bool digit = here >= '0' && here <= '9';
+        bool letter = ((here | 0x20) >= 'a' && (here | 0x20) <= 'z') || here == '_';
+        if (!(digit || (name ? letter : here == '.'))) {
+            break;
+        }
+    }
+    struct text piece = {sum->text.bytes + from, sum->at - from};
+    sum->wrong |= sum->at == from;
+    return name ? sum->named(piece) : text_amount(piece);
+}
+
+// Values multiplied and divided, if products; otherwise those products added and
+// taken away.
+static int64_t sum_worked(struct sum *sum, bool products) {
+    int64_t left = products ? sum_value(sum) : sum_worked(sum, true);
+    for (;;) {
+        uint8_t sign = sum_next(sum);
+        if (products ? sign != '*' && sign != '/' : sign != '+' && sign != '-') {
+            return left;
+        }
+        sum->at++;
+        int64_t right = products ? sum_value(sum) : sum_worked(sum, true);
+        if (sign == '+') {
+            left += right;
+        } else if (sign == '-') {
+            left -= right;
+        } else if (sign == '*') {
+            left = left * right / amount_unit;
+        } else if (right != 0) {
+            left = left * amount_unit / right;
+        } else {
+            sum->wrong = true;
+        }
+    }
+}
+
+int64_t text_sum(struct text text, int64_t (*named)(struct text name), bool *wrong) {
+    struct sum sum = {.text = text, .named = named};
+    int64_t answer = sum_worked(&sum, false);
+    *wrong = sum.wrong || sum_next(&sum) != 0;
+    return answer;
+}
+
+struct text text_capitals(struct text typed, uint8_t *to, uint64_t room) {
+    uint64_t length = typed.length < room ? typed.length : room;
+    for (uint64_t at = 0; at < length; at++) {
+        to[at] = typed.bytes[at] >= 'a' && typed.bytes[at] <= 'z' ? typed.bytes[at] - 32
+                                                                  : typed.bytes[at];
+    }
+    return (struct text){to, length};
 }
 
 struct text record_raw(struct text record) {
@@ -217,6 +363,23 @@ static void change(struct builder *builder, struct text text, const uint64_t *wa
             build_text(builder, part);
         }
     }
+}
+
+bool field_has(struct text field, struct text value) {
+    for (uint64_t index = 1; record_part(field, 0, index, 0).length > 0; index++) {
+        if (text_same(record_part(field, 0, index, 0), value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void build_count(struct builder *builder, uint64_t count, struct text noun, struct text done) {
+    build_number(builder, 0, count);
+    build_text(builder, TEXT(" "));
+    build_text(builder, noun);
+    build_text(builder, count == 1 ? (struct text){} : TEXT("s"));
+    build_text(builder, done);
 }
 
 void build_changed(struct builder *builder, struct text record, uint64_t field, uint64_t value,

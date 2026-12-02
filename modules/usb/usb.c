@@ -10,7 +10,10 @@ static uint8_t ask_bytes[8192];
 static struct builder ask = {.bytes = ask_bytes, .capacity = sizeof ask_bytes};
 
 constexpr uint64_t most_slots = 16;
-static uint64_t speeds[most_slots + 1]; // 1 full, 2 low, 3 high, 4 super
+constexpr uint64_t most_ports = 32;
+static uint64_t speeds[most_slots + 1];     // 1 full, 2 low, 3 high, 4 super
+static uint64_t interfaces[most_slots + 1]; // how many interfaces the device in a slot has
+static uint64_t port_slot[most_ports + 1];  // the slot of the device on a port; 0 if none
 
 // Sends the controller's driver the request being written. Returns the reply's
 // records, or nothing if it failed.
@@ -50,7 +53,7 @@ static void build_hex(struct builder *builder, uint64_t value, int digits) {
 // Learns what the device in a slot is and writes a record for each interface: its
 // kind is USB. and its class, subclass and protocol; what else its driver needs is
 // the slot, the interface, and the address, packet size and interval of the endpoint
-// its data comes in at.
+// its data comes in at at intervals, or of each endpoint that carries data in bulk.
 static bool describe(uint64_t slot, struct builder *reply) {
     static uint8_t described[4096];
     enum { get_descriptor = 6, set_configuration = 9, whole = 0x0200, interface = 4, endpoint = 5 };
@@ -77,43 +80,50 @@ static bool describe(uint64_t slot, struct builder *reply) {
             build_number(reply, 0, slot);
             build_text(reply, TEXT("."));
             build_number(reply, 0, piece[2]);
+            interfaces[slot] = interfaces[slot] > piece[2] ? interfaces[slot] : piece[2] + 1u;
             build_field(reply, TEXT("USB."));
             build_hex(reply, (uint64_t)piece[5] << 16 | (uint64_t)piece[6] << 8 | piece[7], 6);
             build_text(reply, TEXT("\xfe\xfe\xfe\xfe"));
             build_number(reply, 0, slot);
             build_number(reply, value_mark, piece[2]);
             open = true;
-        } else if (piece[1] == endpoint && at + 7 <= all.length && open && (piece[2] & 0x80) != 0 &&
-                   (piece[3] & 3) == 3) {
+        } else if (piece[1] == endpoint && at + 7 <= all.length && open &&
+                   ((piece[3] & 3) == 2 || ((piece[2] & 0x80) != 0 && (piece[3] & 3) == 3))) {
             build_number(reply, value_mark, piece[2]);
             build_number(reply, value_mark, piece[4] | (uint64_t)piece[5] << 8);
             build_number(reply, value_mark, piece[6]);
-            open = false;
+            open = (piece[3] & 3) == 2; // only the first of those that send at intervals
         }
     }
     return true;
 }
 
-// DRIVE: takes charge of a USB bus. Attaches every device on it and replies with the
-// records of their interfaces.
-void do_drive(const struct request *request, struct builder *reply) {
-    uint64_t ports[32];
-    uint64_t port_speeds[32];
+// Looks at every port. A device on a port that had none is attached and described: the
+// records of its interfaces are added to found. A device that is no longer on its port
+// is forgotten: the identifiers of its interfaces are added to gone, as values.
+static bool look(struct builder *found, struct builder *gone) {
+    uint64_t ports[most_ports];
+    uint64_t port_speeds[most_ports];
+    bool there[most_ports + 1] = {};
     uint64_t count = 0;
     struct text answer = {};
     struct text port = {};
-    (void)request;
     begin(TEXT("PORTS"), 0);
     if (!send(&answer)) {
-        reply_error(reply, TEXT("The USB controller does not answer."));
-        return;
+        return false;
     }
-    while (count < 32 && set_next(&answer, &port)) {
+    while (count < most_ports && set_next(&answer, &port)) {
         ports[count] = text_number(record_part(port, 1, 0, 0));
         port_speeds[count++] = text_number(record_part(port, 2, 0, 0));
     }
-    build_record(reply, TEXT("OK"));
     for (uint64_t index = 0; index < count; index++) {
+        if (ports[index] > most_ports) {
+            continue;
+        }
+        there[ports[index]] = true;
+        if (port_slot[ports[index]] != 0) {
+            continue;
+        }
         begin(TEXT("ATTACH"), ports[index]);
         build_number(&ask, field_mark, port_speeds[index]);
         if (!send(&answer)) {
@@ -122,14 +132,69 @@ void do_drive(const struct request *request, struct builder *reply) {
         uint64_t slot = text_number(record_part(set_find(answer, TEXT("SLOT")), 1, 0, 0));
         if (slot <= most_slots) {
             speeds[slot] = port_speeds[index];
-            describe(slot, reply);
+            interfaces[slot] = 0;
+            port_slot[ports[index]] = slot;
+            describe(slot, found);
         }
+    }
+    for (uint64_t at = 1; at <= most_ports; at++) {
+        uint64_t slot = port_slot[at];
+        for (uint64_t interface = 0; slot != 0 && !there[at] && interface < interfaces[slot];
+             interface++) {
+            build_part(gone, gone->bytes[gone->length - 1] == field_mark ? 0 : value_mark,
+                       TEXT("USB."));
+            build_number(gone, 0, slot);
+            build_number(gone, '.', interface);
+        }
+        if (slot != 0 && !there[at]) {
+            begin(TEXT("DETACH"), slot);
+            send(&answer);
+            port_slot[at] = 0;
+        }
+    }
+    return true;
+}
+
+// DRIVE: takes charge of a USB bus, which starts afresh. Attaches every device on it
+// and replies with the records of their interfaces.
+void do_drive(const struct request *request, struct builder *reply) {
+    uint8_t none[64];
+    struct builder gone = {.bytes = none, .capacity = sizeof none};
+    (void)request;
+    memset(port_slot, 0, sizeof port_slot);
+    build_record(&gone, TEXT("FOUND"));
+    build_field(&gone, (struct text){});
+    build_record(reply, TEXT("OK"));
+    if (!look(reply, &gone)) {
+        reply_error(reply, TEXT("The USB controller does not answer."));
     }
 }
 
-// CONTROL: passes a control transfer on to the controller's driver, for a module that
-// drives a USB device. The fields and the reply are that driver's.
-void do_control(const struct request *request, struct builder *reply) {
+// CHANGED: what the controller's driver posts when a device has been plugged in or
+// pulled out. The manager is told what has gone and what has come (its FOUND).
+void do_changed(const struct request *request, struct builder *reply) {
+    static uint8_t told_bytes[8192];
+    static uint8_t found_bytes[4096];
+    struct builder told = {.bytes = told_bytes, .capacity = sizeof told_bytes};
+    struct builder found = {.bytes = found_bytes, .capacity = sizeof found_bytes};
+    struct text record = {};
+    (void)request;
+    (void)reply;
+    build_record(&told, TEXT("FOUND"));
+    build_field(&told, (struct text){});
+    uint64_t nothing = told.length;
+    if (!look(&found, &told) || (told.length == nothing && found.length == 0)) {
+        return;
+    }
+    for (struct text rest = built(&found); set_next(&rest, &record);) {
+        build_record(&told, record);
+    }
+    module_post(TEXT("MANAGER"), built(&told));
+}
+
+// CONTROL, ENDPOINT and TRANSFER: pass a request on to the controller's driver, for a
+// module that drives a USB device. The fields and the reply are that driver's.
+static void pass(const struct request *request, struct builder *reply) {
     // The request as it arrived, a set of records, goes on unchanged: it starts four
     // bytes before its first record, at that record's length.
     struct text whole = {request->record.bytes - 4,
@@ -146,6 +211,12 @@ void do_control(const struct request *request, struct builder *reply) {
         build_record(reply, record);
     }
 }
+
+void do_control(const struct request *request, struct builder *reply) { pass(request, reply); }
+
+void do_endpoint(const struct request *request, struct builder *reply) { pass(request, reply); }
+
+void do_transfer(const struct request *request, struct builder *reply) { pass(request, reply); }
 
 // LISTEN: has the data that arrives from a device posted to the calling module, as
 // requests INPUT. Field 1 is the slot, field 2 the endpoint's address, field 3 the

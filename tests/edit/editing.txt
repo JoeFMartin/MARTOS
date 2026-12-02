@@ -50,9 +50,173 @@ restart edit
 > OPEN^TASKS]SYSTEM]MANAGER^1
 < ERROR^The editor changes records of files the storage engine keeps.
 
+# Shift with a key that moves the cursor selects; Control with C copies what is
+# selected, with V puts it in, with Z takes the last change back, with A selects
+# everything and with X takes out what is selected and keeps it.
+restart edit
+= SYSTEM
+> OPEN^NOTES^3
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^LEFT^^^SHIFT
+< OK
+> KEY^DOWN^C^^^CONTROL
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^Z^^^CONTROL
+< OK
+> KEY^DOWN^A^^^CONTROL
+< OK
+> KEY^DOWN^X^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^V^^^CONTROL
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^C^c
+< OK
+# Control with F asks what to find, and what is found is selected: typing takes
+# its place. Control with G asks which line to go to. Control with S writes.
+> KEY^DOWN^F^^^CONTROL
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^X^X^^SHIFT
+< OK
+> KEY^DOWN^G^^^CONTROL
+< OK
+> KEY^DOWN^2^2
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^D^d
+< OK
+> KEY^DOWN^F^^^CONTROL
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^F3
+< OK
+> KEY^DOWN^F3
+< OK
+> KEY^DOWN^DELETE
+< OK
+> KEY^DOWN^S^^^CONTROL
+< OK
+> KEY^DOWN^Z^z
+< OK
+# One field of a record, named as the file's dictionary names it: its values are
+# the lines, and the record's other fields stay as they are.
 restart storage
 = SYSTEM
-> READ^NOTES^1]2
-< OK^2]1
+> CREATE^DICT.NOTES^STRUCTURED
+< OK
+> WRITE^DICT.NOTES
+> TEXT^2
+< OK
+> WRITE^NOTES
+> 4^kept^one]two^kept too
+< OK
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4]BODY
+< ERROR^The editor opens one record, or one field of it that the file's dictionary names.
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4^^^NONE
+< ERROR^The file's dictionary has no such name for a field.
+
+restart edit
+= SYSTEM
+> OPEN^NOTES^4^^^TEXT
+< OK
+> KEY^DOWN^DOWN
+< OK
+> KEY^DOWN^END
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^3^3
+< OK
+> CLOSED
+< OK
+
+# A new line begins as far in as the one before. Control with the keys that move goes a
+# word at a time, or to the start and the end of it all, and with Backspace takes out
+# a word. The pointer's wheel moves three lines a notch. A record named as C source is
+# shown in colours, which changes nothing in it.
+restart edit
+= SYSTEM
+> OPEN^NOTES^5.C
+< OK
+> KEY^DOWN^SPACE^%20
+< OK
+> KEY^DOWN^SPACE^%20
+< OK
+> KEY^DOWN^I^i
+< OK
+> KEY^DOWN^N^n
+< OK
+> KEY^DOWN^T^t
+< OK
+> KEY^DOWN^SPACE^%20
+< OK
+> KEY^DOWN^X^x
+< OK
+> KEY^DOWN^ENTER
+< OK
+> KEY^DOWN^Y^y
+< OK
+> KEY^DOWN^Y^y
+< OK
+> KEY^DOWN^BACKSPACE^^^CONTROL
+< OK
+> KEY^DOWN^W^w
+< OK
+> KEY^DOWN^HOME^^^CONTROL
+< OK
+> KEY^DOWN^A^a
+< OK
+> KEY^DOWN^RIGHT^^^CONTROL
+< OK
+> KEY^DOWN^B^b
+< OK
+> KEY^DOWN^END^^^CONTROL
+< OK
+> KEY^DOWN^Z^z
+< OK
+> POINTER^1^WHEEL^0^0^1
+< OK
+> KEY^DOWN^U^u
+< OK
+> KEY^DOWN^F2
+< OK
+restart storage
+= SYSTEM
+> READ^NOTES^1]2]3]4]5.C
+< OK^2]1]1]2]1
 < 1^first!^^secon
 < 2^n   w
+< 3^abX^dc
+< 4^kept^one]two]3^kept too
+< 5.C^a  iuntb x^  wz

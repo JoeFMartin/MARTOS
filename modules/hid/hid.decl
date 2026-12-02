@@ -6,7 +6,11 @@ drives: USB.030101 USB.030102
 uses: USB CONTROL LISTEN
 uses: DISPLAY KEY POINTER
 uses: STORAGE READ
+uses: CORE TIMER
 parameter: LAYOUT TEXT - - US live
+parameter: REPEATWAIT NUMBER 10 200 40 live
+parameter: REPEATEVERY NUMBER 0 100 3 live
 operation: DRIVE
 operation: INPUT
+operation: TIMER
 operation: SETTINGS

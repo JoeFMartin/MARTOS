@@ -1,0 +1,16 @@
+name: BROWSE
+job: Shows an account's files, their records and a record's fields, in a window.
+lifetime: per-run
+priority: interactive
+with: PARTS
+uses: DISPLAY OPEN FRAME
+uses: READER SENTENCE
+uses: STORAGE SCAN READ
+operation: OPEN
+operation: POINTER
+operation: KEY
+operation: RESIZED
+operation: CLOSED
+operation: CLOSING
+operation: SHOWN
+verb: BROWSE OPEN

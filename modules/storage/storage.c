@@ -27,10 +27,11 @@ static void begin_reply(void) {
     build_field(&head, (struct text){});
 }
 
-// Leaves in a reply being written only the changes the account may see: its own, or
-// all of them for the system account, and never the counter. The versions in the
-// first record are kept in step.
-static void own_changes_only(const struct request *request) {
+// Leaves in a reply being written only what the account may see of a file of the
+// engine's own: of the changes, its own and never the counter; of the list of files,
+// those whose identifiers begin with its name. The system account sees them all. The
+// versions in the first record are kept in step.
+static void own_only(const struct request *request, bool files) {
     static uint8_t version_bytes[head_room];
     struct builder versions = {.bytes = version_bytes, .capacity = sizeof version_bytes};
     struct text all = built(&records);
@@ -44,8 +45,13 @@ static void own_changes_only(const struct request *request) {
     build_field(&versions, (struct text){});
     records.length = 0;
     for (uint64_t index = 1; set_next(&all, &record); index++) {
-        if (!text_same(record_part(record, 0, 0, 0), TEXT("NEXT")) &&
-            (everything || text_same(record_part(record, 2, 0, 0), request->account))) {
+        struct text identifier = record_part(record, 0, 0, 0);
+        struct text account = request->account;
+        bool own = files ? identifier.length > account.length &&
+                               identifier.bytes[account.length] == ' ' &&
+                               text_same((struct text){identifier.bytes, account.length}, account)
+                         : text_same(record_part(record, 2, 0, 0), account);
+        if (!text_same(identifier, TEXT("NEXT")) && (everything || own)) {
             version_add(&versions, text_number(record_part(status, 1, index, 0)));
             // The records only ever move towards the start, so this copies safely.
             uint8_t *to = records.bytes + records.length;
@@ -150,6 +156,13 @@ static enum outcome dictionary_changed(const struct request *request) {
 // serves in its own way (see changes.h).
 static bool is_changes(const struct request *request) {
     return text_same(record_part(request->record, 1, 1, 0), TEXT("CHANGES")) &&
+           text_same(owner(request), system_account);
+}
+
+// Says whether a request's file is the system account's FILES: the engine's own list
+// of every file (see listing), of which an account may scan the part that is its own.
+static bool is_files(const struct request *request) {
+    return text_same(record_part(request->record, 1, 1, 0), TEXT("FILES")) &&
            text_same(owner(request), system_account);
 }
 
@@ -486,7 +499,7 @@ void do_read(const struct request *request, struct builder *reply) {
         return;
     }
     if (is_changes(request)) {
-        own_changes_only(request);
+        own_only(request, false);
     }
     end_reply(reply);
 }
@@ -494,9 +507,11 @@ void do_read(const struct request *request, struct builder *reply) {
 // SCAN: replies with the records of a file, a part at a time. Field 2 says where to
 // carry on from, and is empty to begin; field 3 may say how many records a part is to
 // hold, about. In the reply's first record, field 1 holds the records' versions and
-// field 2 where to carry on, which is empty at the end.
+// field 2 where to carry on, which is empty at the end. The system account's FILES is
+// the list of the files there are: an account is given the records of its own.
 void do_scan(const struct request *request, struct builder *reply) {
-    uint64_t file = file_of(request, reply, false);
+    bool files = is_files(request);
+    uint64_t file = files ? (open(reply) ? area.files_at : 0) : file_of(request, reply, false);
     uint64_t slot = text_number(record_part(request->record, 2, 0, 0));
     if (file == 0) {
         return;
@@ -511,8 +526,8 @@ void do_scan(const struct request *request, struct builder *reply) {
     if (slot != 0) {
         build_number(&head, field_mark, slot);
     }
-    if (is_changes(request)) {
-        own_changes_only(request);
+    if (files || is_changes(request)) {
+        own_only(request, files);
     }
     end_reply(reply);
 }

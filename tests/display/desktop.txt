@@ -1,0 +1,231 @@
+# Under a desktop (spec section 14): the whole screen is the window of the module the
+# parameter GROUND names, which keeps some of its edges; other windows stay within the
+# rest, and can be made smallest and largest.
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+> SETTINGS
+> FONT^PLAIN8
+> GROUND^DESKTOP
+< OK
+= HOME
+# The terminal is then a program like any other: it asks as it always does, and is
+# given a window of the size it names.
+from TERMINAL
+> OPEN^Terminal^400^300^2^16
+< OK
+< WINDOW^1^400^300^16^16
+from GAME
+> OPEN^A game^^^^^^^GROUND
+< ERROR^The whole screen is another module's: the display's parameter GROUND says whose.
+# The ground keeps 30 pixels at the top and 68 at the left: a window open already
+# comes out from under them.
+from DESKTOP
+> OPEN^Desktop^^^0^0^30^68^GROUND
+< OK
+< WINDOW^2^1280^800^16^16
+> FRAME^2
+> RECT^0^0^1280^800^DIM
+> RECT^0^0^1280^30^HIGHLIGHT
+> RECT^0^30^68^770^ALERT
+< OK
+from TERMINAL
+> FRAME^1
+> TEXT^8^8^^in a window
+< OK
+screen 6fbe0efdf1c9ed2d
+> SCAN^WINDOWS
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^
+
+# The strip's marks, from its end: close, make largest, make smallest. Largest fills
+# the work area; pressed again, the window is as it was.
+from HID
+> POINTER^438^59^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 1d6403e2a529fe0f
+from TERMINAL
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^52^1212^748^1^YES^LARGE
+> WRITE^WINDOWS
+> 1^^^^^^^^^^NORMAL
+< OK
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^YES^
+# Smallest: out of sight, and the keyboard goes to the ground. Given the keyboard
+# again, as the dock gives it, the window is back and in front.
+from HID
+> POINTER^-20^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 675f3d7919e807ab
+from TERMINAL
+> READ^WINDOWS^1]2
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^1^^SMALL
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^
+> WRITE^WINDOWS
+> 1^^^^^^^^^YES
+< OK
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^3^YES^
+# A press on what the ground keeps is the ground's, and leaves the keyboard where it is.
+from HID
+> POINTER^-400^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+from TERMINAL
+> READ^WINDOWS^1
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^3^YES^
+
+# Alt with Tab goes from window to window: the one that has waited longest comes to
+# the front and has the keyboard.
+from GAME
+> OPEN^A game^200^100
+< OK
+< WINDOW^3^200^100^16^16
+from HID
+> KEY^DOWN^TAB^^ALT
+< OK
+> KEY^UP^TAB^^ALT
+< OK
+from TERMINAL
+> READ^WINDOWS^1]3
+< OK
+< 1^Terminal^TERMINAL^HOME^68^70^400^300^5^YES^
+< 3^A game^GAME^HOME^148^132^200^100^4^^
+# The key between Control and Alt shows the overview: every window at once, each made
+# small enough for all to be in sight. A press on one picks it, and ends the overview.
+from HID
+> KEY^DOWN^SUPER
+< OK
+> KEY^UP^SUPER
+< OK
+screen f3926c796a1e986b
+> POINTER^882^341^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen c6e60c3dd49a428f
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^148^132^200^100^6^YES^
+# The ground's module may ask for the overview too, as the desktop does from its bar,
+# and for it to end; Escape ends it as well.
+from GAME
+> OVERVIEW
+< ERROR^Only the module whose window is the whole screen shows the overview.
+from DESKTOP
+> OVERVIEW
+< OK
+screen 6f2e2f3f43f6a1ff
+> OVERVIEW
+< OK
+screen c6e60c3dd49a428f
+> OVERVIEW
+< OK
+from HID
+> KEY^DOWN^ESCAPE
+< OK
+screen c6e60c3dd49a428f
+
+# A strip pressed twice together makes its window largest.
+> POINTER^-700^-280^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^68^52^1212^748^8^YES^LARGE
+# Pulled away by its strip, a window that fills the work area is first as it was, with
+# its strip's middle under the pointer, and then goes where it is taken.
+from HID
+> POINTER^0^-80^0
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^300^200^1
+< OK
+> POINTER^0^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+from TERMINAL
+> READ^WINDOWS^3
+< OK
+< 3^A game^GAME^HOME^400^252^200^100^9^YES^
+# Let go at a side of the work area, a moved window fills that half of it; and a
+# window can be told to fill a half.
+from HID
+> POINTER^0^0^1
+< OK
+> POINTER^2000^0^1
+< OK
+> POINTER^0^0^0
+< OK
+timer
+screen 9a7580a4bb32533d
+from TERMINAL
+> WRITE^WINDOWS
+> 1^^^^^^^^^^LEFT
+< OK
+> READ^WINDOWS^1]3
+< OK
+< 1^Terminal^TERMINAL^HOME^68^52^606^748^5^^LEFT
+< 3^A game^GAME^HOME^674^52^606^748^10^YES^RIGHT
+# What a frame draws may be kept within a box: here the colour fills only the box,
+# and the words after it are anywhere in the window again.
+from GAME
+> FRAME^3
+> CLIP^10^10^50^20
+> RECT^0^0^400^400^ALERT
+> CLIP
+> TEXT^70^10^^clear of the box
+< OK
+screen 0dcb8b785399e0b5
+# The ground's own module may give its window the keyboard, as the desktop does to
+# have an account typed in its bar; and that is all it may change of that window. It
+# reaches that window whatever account it works in by then, and no other account's.
+= SYSTEM
+from DESKTOP
+> WRITE^WINDOWS
+> 2^^^^^^^^^YES
+< OK
+> WRITE^WINDOWS
+> 2^^^^10^10
+< ERROR^There is no such window of yours to change.
+= JOE
+> READ^WINDOWS^2]3
+< OK
+< 2^Desktop^DESKTOP^HOME^0^0^1280^800^2^YES^

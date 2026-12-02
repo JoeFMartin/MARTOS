@@ -1,0 +1,5 @@
+name: HI
+job: Says hi, to show a module brought in from outside.
+lifetime: per-run
+operation: SAY RECORDS
+verb: HI SAY

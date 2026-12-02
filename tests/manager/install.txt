@@ -2,8 +2,8 @@
 # the module's records from the declaration inside it, and keeps the code it replaces.
 = SYSTEM
 > WRITE^CODE
-> TOY^%09%00%00%00name^ELSE%09%00%00%00CODE^code
-< ERROR^That is not the built form of a module of that name.
+> TOY^%09%00%00%00CODE^code
+< ERROR^That is not the built form of a module.
 > WRITE^CODE
 > TOY^%08%00%00%00name^TOY%13%00%00%00job^Plays a little.%0C%00%00%00operation^GO%1A%00%00%00operation^STOP^FILE!^SHOWS%16%00%00%00uses^STORAGE^READ^SCAN%21%00%00%00parameter^SPEED^NUMBER^1^9^5^live%22%00%00%00parameter^COLOUR^TEXT^-^-^RED^load%10%00%00%00library^ABCD1234%09%00%00%00CODE^code
 < OK
@@ -116,3 +116,82 @@ restart storage
 > READ^VOCABULARY^WALK]SPIN
 < OK^1
 < WALK^VERB^PUP^WALK
+
+# The module installed is the one the built form names, whatever the record is called:
+# a built module from outside comes under the name its file has there.
+restart manager
+= SYSTEM
+> WRITE^CODE
+> BUILT/ANY.NAME^%09%00%00%00name^SPUN%09%00%00%00job^Spun.%10%00%00%00library^ABCD1234%09%00%00%00CODE^spun
+< OK
+restart storage
+= SYSTEM
+> READ^MODULES^SPUN]BUILT/ANY.NAME
+< OK^1
+< SPUN^Spun.^*
+> READ^CODE^SPUN]BUILT/ANY.NAME
+< OK^1
+< SPUN^*
+
+# Deleting a module's record of CODE removes the module: its record in the index, its
+# settings and the verbs it gave the vocabulary; its code is kept in OLDCODE. A module
+# that another uses stays, and so does one the system cannot start without, and one
+# that a word of the vocabulary names as serving a file.
+restart storage
+= SYSTEM
+> WRITE^VOCABULARY
+> BOYS^FILE^SYSTEM^BOYS^BOY
+< OK
+restart manager
+= SYSTEM
+> DELETE^CODE^TOY
+< ERROR^BOY uses TOY.
+> DELETE^CODE^STORAGE
+< ERROR^The system cannot start without STORAGE.
+> DELETE^CODE^PARAMETERS
+< ERROR^SETTINGS uses PARAMETERS.
+> DELETE^CODE^BOY
+< ERROR^BOY serves the file BOYS.
+> DELETE^CODE^NOTHING
+< ERROR^No module of that name is installed here.
+> DELETE^CODE^TOP
+< OK
+restart storage
+= SYSTEM
+> READ^VOCABULARY^SPIN]LIST
+< OK^1
+< LIST^VERB^QUERY^LIST
+> READ^MODULES^TOP
+< OK^
+> READ^CODE^TOP
+< OK^
+> READ^OLDCODE^TOP
+< OK^*
+< TOP^*name^TOP*CODE^top
+# An account removes a module of its own, and not the system's.
+restart manager
+= HOME
+> DELETE^CODE^BOY
+< ERROR^No module of that name is installed here.
+> DELETE^CODE^PET
+< OK
+restart storage
+= HOME
+> READ^MODULES^PET
+< OK^
+> READ^PARAMETERS^PET.MEALS
+< OK^
+
+# CHECK says whether an install should be agreed to first: a module new to whoever
+# installs it, and a new version that would call a module the old one did not.
+restart manager
+= SYSTEM
+> CHECK^CODE
+> KITE^%09%00%00%00name^KITE%16%00%00%00job^Flies in the wind.%16%00%00%00uses^STORAGE^READ^SCAN%11%00%00%00uses^DISPLAY^OPEN%10%00%00%00library^ABCD1234%09%00%00%00CODE^kite
+< OK^Install KITE, which is new here? It uses STORAGE READ SCAN; DISPLAY OPEN.^4294967295
+> CHECK^CODE
+> BOY^%08%00%00%00name^BOY%17%00%00%00job^Plays with the toy.%0E%00%00%00operation^PLAY%10%00%00%00uses^TOY^GO^SPIN%10%00%00%00library^ABCD1234%08%00%00%00CODE^boy
+< OK^^0
+> CHECK^CODE
+> BOY^%08%00%00%00name^BOY%17%00%00%00job^Plays with the toy.%0E%00%00%00operation^PLAY%10%00%00%00uses^TOY^GO^SPIN%0E%00%00%00uses^FAT^WRITE%10%00%00%00library^ABCD1234%08%00%00%00CODE^boy
+< OK^BOY would now also use FAT WRITE. Install it?^4294967295

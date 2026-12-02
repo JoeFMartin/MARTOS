@@ -1,0 +1,51 @@
+# The FAT reader. The stand-in's disk is the system's own, whose boot partition is a
+# FAT volume the build wrote: the core, the boot loader in the folder EFI/BOOT, its
+# settings there (a text file with a long name), and the two copies of the bundle.
+# Without a device there is nothing in the file.
+= HOME
+> READ^OUTSIDE^EFI/BOOT/LIMINE.CONF
+< OK^0
+> SCAN^OUTSIDE
+< OK^0
+
+# A device that holds no volume is refused; one that does is read through its driver.
+> DRIVE
+> BLOCKS.0^BLOCKS^^^^NOSUCH
+< ERROR^The device holds nothing this system can read: it reads FAT.
+> DRIVE
+> BLOCKS.0^BLOCKS^^^^NVME
+< OK
+
+# A text file is a record with a line in each field, named by its path in capitals,
+# however the name is typed. A file that is not text is not in OUTSIDE.
+> READ^OUTSIDE^efi/boot/limine.conf]CORE.ELF]NO/SUCH
+< OK^1]0]0
+< EFI/BOOT/LIMINE.CONF^# Limine starts the core after a second, with no text of its own. A key pressed in^# that second brings up this menu, where a recovery start can be chosen.^timeout: 1^quiet: yes^^/MartinOS^    protocol: limine^    path: boot():/core.elf^    module_path: boot():/bundle.a^    module_path: boot():/bundle.b^^/MartinOS, recovery start (every setting at its default)^    protocol: limine^    path: boot():/core.elf^    module_path: boot():/bundle.a^    module_string: recovery^    module_path: boot():/bundle.b
+> SCAN^OUTSIDE
+< OK^1
+< EFI/BOOT/LIMINE.CONF^*
+
+# A folder's name with / after it stands for the files in it, and / alone for all.
+> READ^OUTSIDE^EFI/
+< OK^1
+< EFI/BOOT/LIMINE.CONF^*
+> READ^OUTSIDE.RAW^EFI/BOOT/
+< OK^1
+< EFI/BOOT/BOOTX64.EFI^MZ*
+< EFI/BOOT/LIMINE.CONF^# Limine starts*
+
+# Every file is in OUTSIDE.RAW as its bytes, and a scan comes a portion at a time.
+> READ^OUTSIDE.RAW^CORE.ELF
+< OK^1
+< CORE.ELF^%7FELF*
+> SCAN^OUTSIDE.RAW^^2
+< OK^2^2
+< BUNDLE.A^*
+< BUNDLE.B^*
+> SCAN^OUTSIDE.RAW^2^2
+< OK^2^4
+< EFI/BOOT/BOOTX64.EFI^*
+< EFI/BOOT/LIMINE.CONF^*
+> SCAN^OUTSIDE.RAW^4^2
+< OK^1
+< CORE.ELF^*

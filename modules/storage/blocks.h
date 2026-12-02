@@ -18,6 +18,10 @@ struct area {
     uint64_t map_at;
     uint64_t map_blocks;
     uint64_t files_at; // the heading of the file that lists every file
+    // An area that has been made bigger since it was laid out has a second run of map
+    // blocks, for the blocks the first does not reach.
+    uint64_t more_map_at;
+    uint64_t more_map_blocks;
 };
 extern struct area area;
 

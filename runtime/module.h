@@ -21,7 +21,8 @@ enum clause {
     clause_records,   // identifiers, as values
     clause_selection, // conditions, as values; each is, as subvalues, AND or OR (empty
                       // for the first), a name, one of EQ NE GT LT GE LE, and what to compare with
-    clause_order,     // names to sort by, as values
+    clause_order,     // names to sort by, as values; each may have DOWN as a second
+                      // subvalue, to put the greatest first
     clause_names,     // names to show or act on, as values
     clause_target,    // where the result goes, or the new value
     clause_settings,  // values of the module's parameters for this run; each a name and a value
@@ -36,6 +37,8 @@ enum clause {
                       // and GIVEN if its records are those sent along, even if none are.
                       // The reply's first record has what to carry in field 3 and, if
                       // there is more of the file to read, where to carry on in field 4.
+    clause_across,    // how many characters across whoever shows the reply has room
+                      // for, or 0 if it did not say: a table is made to fit
 };
 
 // An operation writes its reply as a set (see record.h). One that writes nothing has

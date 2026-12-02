@@ -1,0 +1,48 @@
+# A window's picture takes memory by the window's size, and the pictures of one
+# account's windows may take only so much: the parameter PICTURES, 64 megabytes unless
+# it is changed. A window that fills this screen takes 4 megabytes: sixteen would fit,
+# so the limit is set to 16 megabytes here, which is four. The terminal's window is not
+# counted, nor are the system account's (spec section 12, "Window pictures").
+from MANAGER
+> DRIVE^4398046511104
+> DISPLAY^DISPLAY^^^^1280]800]5120]4
+< OK
+> SETTINGS
+> FONT^PLAIN8
+< OK
+> SETTINGS
+> PICTURES^16
+< OK
+= HOME
+from TERMINAL
+> OPEN^Terminal^^^2
+< OK
+< WINDOW^1^1280^800^16^16
+from GAME
+repeat 4
+> OPEN^Game {#}^1280^800
+< OK
+< WINDOW^*
+> OPEN^One too many^100^100
+< ERROR^That account's windows may not take more memory: close one first.
+
+# A window that is closed gives its memory to the next; a small window takes little;
+# and a window that would grow past the limit stays the size it was.
+> CLOSE^3
+< OK
+> OPEN^A small one^100^100
+< OK
+< WINDOW^7^100^100^16^16
+> OPEN^Another^100^100
+< OK
+< WINDOW^8^100^100^16^16
+> WRITE^WINDOWS
+> 8^^^^^^1280^800
+< OK
+> READ^WINDOWS^8
+< OK
+< 8^Another^GAME^HOME^*^*^100^100^*
+= SYSTEM
+> OPEN^The system's^1280^800
+< OK
+< WINDOW^9^1280^738^16^16

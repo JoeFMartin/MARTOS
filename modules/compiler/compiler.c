@@ -48,7 +48,7 @@ void do_compile(const struct request *request, struct builder *reply) {
                                                                           : typed.bytes[at];
     }
     memcpy(name_bytes + module.length, ".DECL", 5);
-    source_load(module);
+    source_load(module, request->account);
     // Which runtime library the module is built with: the first digits of a number
     // that is different for any other source of it (spec section 9).
     for (uint64_t digit = 0; digit < sizeof library_bytes; digit++) {
@@ -63,6 +63,20 @@ void do_compile(const struct request *request, struct builder *reply) {
                         &made[0], &made[1], &made[2], &why)) {
         fail(why, (struct text){});
     }
+    if (failure.length == 0 && record_part(request->record, clause_check, 0, 0).length > 0) {
+        // Asked to check: the manager says whether installing the module should be
+        // agreed to first (its operation CHECK), from the declaration alone.
+        build_record(&ask, TEXT("CHECK"));
+        build_field(&ask, TEXT("CODE"));
+        build_record(&ask, module);
+        build_field(&ask, built(&made[0]));
+        struct text answer = module_call(TEXT("MANAGER"), built(&ask));
+        set_next(&answer, &record);
+        build_record(reply, TEXT("OK"));
+        build_field(reply, record_part(record, 1, 0, 0));
+        build_field(reply, record_part(record, 2, 0, 0));
+        return;
+    }
     if (failure.length == 0) {
         source_add(module, TEXT("DECLARED.H"),
                    (struct text){made[1].bytes + 4, made[1].length - 4});
@@ -70,14 +84,17 @@ void do_compile(const struct request *request, struct builder *reply) {
                    (struct text){made[2].bytes + 4, made[2].length - 4});
     }
     // Every C file of the module, and of the runtime library, which is compiled into
-    // every module (spec section 9).
-    for (uint64_t folder = 0; folder < 2; folder++) {
+    // every module (spec section 9); and of the library of parts, if the declaration
+    // says "with: PARTS" (spec section 14).
+    bool parts =
+        text_same(record_part(set_find(built(&made[0]), TEXT("with")), 1, 0, 0), TEXT("PARTS"));
+    for (uint64_t folder = 0; folder < (parts ? 3 : 2); folder++) {
+        struct text from = folder == 0 ? module : folder == 1 ? TEXT("RUNTIME") : TEXT("PARTS");
         uint64_t index = 0;
         struct text file = {};
-        while (failure.length == 0 &&
-               source_next(&index, folder == 0 ? module : TEXT("RUNTIME"), TEXT(".C"), &file)) {
+        while (failure.length == 0 && source_next(&index, from, TEXT(".C"), &file)) {
             uint64_t mark = lent();
-            tokens_read(folder == 0 ? module : TEXT("RUNTIME"), file);
+            tokens_read(from, file);
             parse();
             hand_back(mark);
         }

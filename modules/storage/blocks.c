@@ -241,8 +241,16 @@ void blocks_drop(void) { forget(true); }
 // The map of free blocks: one bit a block, set when the block is in use.
 constexpr uint64_t map_bits = payload * 8;
 
+// The block of the map that holds a block's bit: in the map as the area was laid out,
+// or past what that reaches, in the run of map blocks made when the area grew.
+static uint64_t map_block(uint64_t block) {
+    uint64_t reached = area.map_blocks * map_bits;
+    return block < reached ? area.map_at + block / map_bits
+                           : area.more_map_at + (block - reached) / map_bits;
+}
+
 static void map_set(uint64_t block, bool in_use) {
-    uint8_t *bits = block_change(area.map_at + block / map_bits);
+    uint8_t *bits = block_change(map_block(block));
     if (bits != nullptr) {
         uint8_t bit = (uint8_t)(1 << block % map_bits % 8);
         uint8_t *byte = &bits[block % map_bits / 8];
@@ -251,7 +259,7 @@ static void map_set(uint64_t block, bool in_use) {
 }
 
 static bool map_used(uint64_t block) {
-    const uint8_t *bits = block_read(area.map_at + block / map_bits);
+    const uint8_t *bits = block_read(map_block(block));
     return bits == nullptr || (bits[block % map_bits / 8] >> block % map_bits % 8 & 1) != 0;
 }
 
@@ -485,6 +493,44 @@ static struct text find_area(void) {
     return (struct text){};
 }
 
+// Takes in the room an area has been given since it was laid out, the disk having been
+// made bigger: the new blocks are free. If the map does not reach them all, a run of
+// map blocks is made at the start of the new room, what an earlier such run held is
+// moved there, and that run is free again.
+static struct text grow(uint64_t blocks) {
+    static uint8_t held[block_bytes];
+    uint64_t reached = area.map_blocks * map_bits;
+    uint64_t needed = blocks > reached ? (blocks - reached + map_bits - 1) / map_bits : 0;
+    uint64_t was_at = area.more_map_at;
+    uint64_t was_blocks = area.more_map_blocks;
+    uint64_t new_at = area.blocks;
+    area.blocks = blocks;
+    if (needed > was_blocks) {
+        for (uint64_t index = 0; index < needed; index++) {
+            const uint8_t *old = index < was_blocks ? block_read(was_at + index) : nullptr;
+            memset(held, 0, sizeof held);
+            if (old != nullptr) {
+                memcpy(held, old, payload);
+            }
+            uint8_t *fresh = block_fresh(new_at + index);
+            if (fresh == nullptr || (index < was_blocks && old == nullptr)) {
+                return TEXT("The storage area could not be made bigger.");
+            }
+            memcpy(fresh, held, payload);
+        }
+        area.more_map_at = new_at;
+        area.more_map_blocks = needed;
+        for (uint64_t index = 0; index < needed; index++) {
+            map_set(new_at + index, true);
+        }
+        for (uint64_t index = 0; index < was_blocks; index++) {
+            map_set(was_at + index, false);
+        }
+    }
+    area_changed();
+    return blocks_keep() ? (struct text){} : TEXT("The storage area could not be made bigger.");
+}
+
 struct text blocks_open(void) {
     static uint8_t journalled[most_changes * block_bytes];
     struct text data = {};
@@ -498,6 +544,7 @@ struct text blocks_open(void) {
     if (heading == nullptr || !text_same((struct text){heading, 8}, TEXT("MARTINOS"))) {
         return TEXT("The disk's storage area has not been prepared.");
     }
+    uint64_t there = area.blocks; // as the disk has it now
     memcpy(&area, heading, sizeof area);
     // Finish a change that a crash interrupted after its list was written.
     if (disk_read(area_at + area.journal_at * disk_fraction, disk_fraction, &data) &&
@@ -521,7 +568,7 @@ struct text blocks_open(void) {
             forget(false);
         }
     }
-    return (struct text){};
+    return there > area.blocks ? grow(there) : (struct text){};
 }
 
 struct text blocks_prepare(uint64_t journal_blocks) {
