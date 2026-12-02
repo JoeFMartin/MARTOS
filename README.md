@@ -8,6 +8,13 @@ described by dictionaries) and its command language follow the Pick operating sy
 
 It is experimental, at version 0.1.0, and runs only in the QEMU virtual machine.
 
+| | |
+| --- | --- |
+| ![The terminal](docs/images/terminal.png) | ![The desktop](docs/images/desktop.png) |
+| The terminal: sentences typed at the input line. `TOTAL` is computed from two fields and `WHO` is looked up in another file. | The desktop: the terminal and the Files program in windows, with the bar and the dock. |
+| ![The editor](docs/images/editor.png) | ![The overview](docs/images/overview.png) |
+| The editor on a module's declaration and C source, opened from the terminal. | The desktop's overview: every open window, including Settings, Programs, Tasks and Help. |
+
 ## Status and limitations
 
 - **Hardware:** QEMU's `q35` machine under UEFI, two processors. It has not been run
