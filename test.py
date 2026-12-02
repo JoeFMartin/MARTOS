@@ -33,7 +33,7 @@ import sys
 import time
 
 from build import BUILD, IMAGE, ROOT, grow_disk, own_compiled, stick_image
-from run import SERIAL_LOG, command
+from run import SERIAL_LOG, command, start
 
 SECONDS = 60  # how long the system gets to say everything
 PORT = 45454  # where QEMU listens for the test's commands
@@ -129,12 +129,11 @@ shutil.copyfile(IMAGE, disk)
 stick = BUILD / "stick.img"  # an image, so that the system can write to the stick
 stick.write_bytes(stick_image(ROOT / "tests" / "stick"))
 SERIAL_LOG.unlink(missing_ok=True)
-qemu = subprocess.Popen(
+qemu = start(
     command(
         "-display", "none", "-qmp", f"tcp:127.0.0.1:{PORT},server,nowait", image=disk, stick=stick,
         fast="fast" in sys.argv[1:],  # as "py run.py" runs it; else every instruction is worked out
     ),
-    stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
 )
 deadline = time.time() + SECONDS

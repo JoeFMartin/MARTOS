@@ -146,11 +146,21 @@ def command(*extra, image=IMAGE, stick=None, screen=(1280, 800), fast=False):
     ]
 
 
+def start(line, **how):
+    """Starts QEMU and returns it running. The machine's serial port reads this
+    program's standard input. Given none at all, QEMU asks for it again and again without
+    rest, which keeps one of this computer's processors busy for nothing while the
+    system itself is at rest: so where there is no terminal to read, QEMU is given a
+    pipe that stays open and that nothing is ever written to."""
+    waits = sys.stdin is not None and sys.stdin.isatty()
+    return subprocess.Popen(line, stdin=None if waits else subprocess.PIPE, **how)
+
+
 def started(line):
     """Runs the machine until it is turned off: when the system restarts itself, which
     it says last of all on the serial port, QEMU is started again. Returns how QEMU ended."""
     while True:
-        code = subprocess.run(line).returncode
+        code = start(line).wait()
         said = SERIAL_LOG.read_text(errors="replace").split() if SERIAL_LOG.exists() else []
         if code != 0 or said[-2:] != ["MartinOS", "restarting"]:
             return code
