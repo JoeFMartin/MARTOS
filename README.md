@@ -92,6 +92,10 @@ message signals in the two PCI drivers, NVMe and xHCI.
   module unless its severity is below the module's parameter LOWEST. EVENTS adds the
   time, the module and the account, keeps it as a record, and posts a critical one to
   the display module, which shows it above the input line until it is acknowledged.
+  The storage engine says what goes wrong with the disk as events too, and keeping an
+  event is a request to the storage engine: so while the engine is refusing requests,
+  EVENTS lets an event of the engine's wait and does not try to write it at once, or
+  each refusal would be another event to write, without end.
 - **A system file** that a module must watch over is served by that module: the
   file's word in the vocabulary names the module, and QUERY sends it the same READ,
   SCAN, WRITE and DELETE requests it would send the storage engine. Such a module

@@ -167,6 +167,21 @@ check("it says which MartinOS it is now", field(third, "SYSTEM", "VERSION", "MAR
 check("the system's records are as the build has them", field(third, "SYSTEM", "GUIDE", "START") not in (None, "My own start"))
 check("and what the build put there is kept from now on", records_on(third, "SYSTEM", "SEEDED") is not None)
 
+# A disk whose storage area's first block is damaged. The storage engine reports the
+# damage as an event, and keeping an event is a request to the storage engine, which
+# it refuses, with another event: the events module lets that one wait, so the engine
+# goes on to answer, and says each time that it cannot open the disk.
+fourth = BUILD / "updated4.img"
+shutil.copyfile(IMAGE, fourth)
+with open(fourth, "r+b") as file:
+    file.seek(2 * SECTOR)
+    file.seek(struct.unpack_from("<Q", file.read(256), 128 + 32)[0] * SECTOR + 200)
+    file.write(bytes([255]))
+replies = asked("storage", "SYSTEM", [["SCAN^GUIDE"], ["READ^GUIDE^START"]], fourth)
+check("a storage engine that cannot open its disk says so, each time it is asked", [reply[0] for reply in replies] == [b"ERROR" + FIELD + b"The disk's storage area has not been prepared."] * 2)
+why, told = update_disk(fourth)
+check("and such a disk is not brought up: " + why, "cannot be read" in why)
+
 # Copies of the disk as it was: the newest three made for one reason are kept, and a
 # file under any other kind of name is left alone.
 copies = BUILD / "copies"

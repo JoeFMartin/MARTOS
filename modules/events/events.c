@@ -27,6 +27,7 @@ static struct {
 } waiting[most_waiting];
 static uint64_t waiting_count;
 static uint64_t next; // the number the next event gets; 0 until it has been read from disk
+static bool refused;  // the storage engine could not do what it was last asked
 
 // Asks the storage engine, with this module's own rights. Returns whether it worked,
 // leaving the reply's first record in status and the rest in answer.
@@ -35,7 +36,8 @@ static bool send(struct text *status, struct text *answer) {
     *answer = module_call_own(storage, built(&ask));
     struct text all = *answer;
     set_next(&all, status);
-    return !ask.full && !reply_failed(answer, &why);
+    refused = ask.full || reply_failed(answer, &why);
+    return !refused;
 }
 
 static void begin(struct text operation) {
@@ -215,7 +217,14 @@ void do_record(const struct request *request, struct builder *reply) {
     memcpy(waiting[waiting_count].fields, staged + 4, fields.length - 4);
     waiting[waiting_count++].length = fields.length - 4;
     tell_listeners(request);
-    flush();
+    // The storage engine says what goes wrong with the disk as events, and keeping an
+    // event is a request to the storage engine. While the engine is refusing those,
+    // an event of its own waits: writing it would be refused too, and be one more
+    // event to write, without end. It is written with the next event that is not the
+    // engine's, or the next of the engine's once a write has worked.
+    if (!refused || !text_same(request->module, storage)) {
+        flush();
+    }
 }
 
 // Says whether a request's account may see an event: its own, or any if it is the
