@@ -5,6 +5,21 @@ assembly. The design is the
 [MartinOS Design Specification](https://claude.ai/artifact/T3uUKrmdYaqzUY6HUk8BJZ);
 this repository follows it.
 
+## Licence
+
+MartinOS is free software: you may pass it on and change it under the terms of the GNU
+General Public License, version 3, as the Free Software Foundation published it. The
+file `LICENSE` is that licence. MartinOS comes with no warranty, to the extent the law
+allows. Copyright (C) 2026 JoeFMartin.
+
+The runtime library (`runtime/`) is compiled into every module, and the library of
+parts (`parts/`) into every program made of them: so a module or a program built for
+MartinOS is a work based on them, and the same licence covers it when it is passed on.
+
+Two things in the repository are other people's and keep their own licences: the boot
+loader Limine (`boot/limine/LICENSE`) and the Liberation fonts
+(`fonts/liberation/LICENSE`).
+
 ## Build, run, test
 
     py build.py     builds everything into build/martinos.img, a disk image
@@ -27,7 +42,9 @@ USB keyboard, and then what the storage engine must find on the disk afterwards.
 
 Needed on the development computer: Python 3, LLVM (Clang and LLD), QEMU, which
 brings its own UEFI firmware, and the Windows SDK, which the module tests are built
-against. The boot loader is in the repository.
+against. The boot loader is in the repository. So far MartinOS has been built and
+tested only on Windows: the stand-in for the core that the build and the tests run
+modules on (`tools/standin.c`) is written for it.
 
 The build also writes three reports into `build/reports`, which fail nothing and are
 for reading: `sizes.txt` (every module's built size), `untested.txt` (operations no
