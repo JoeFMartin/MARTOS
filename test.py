@@ -6,6 +6,9 @@ A line "restart" in such a file starts the module afresh, with the disk as it wa
 "restart" and another module's name carries on with that module instead. A line "grow"
 and a number, at the start of such a part, first makes the disk that many megabytes.
 
+Then a disk that has been used is brought up to a later build, which tests/update.py
+makes up, to see that what is the user's stays and what is the system's is replaced.
+
 Then every module again, as the system's own compiler builds it: the compiler module,
 run the same way, compiles each module from the source on the built disk, and the
 module's tests are run on the result.
@@ -84,6 +87,12 @@ def run_tests(tests, program_of, label="", environment=None):
 ALONE = "system" not in sys.argv[1:]  # whether the modules are tested alone first
 if ALONE:
     run_tests(sorted((ROOT / "tests").glob("*/*.txt")), lambda module: f"{module}.exe")
+
+# Then bringing a used disk up to a later build.
+if ALONE:
+    result = subprocess.run([sys.executable, ROOT / "tests" / "update.py"], capture_output=True, text=True)
+    print(result.stdout.strip() or result.stderr[-2000:])
+    failed = failed or result.returncode != 0
 
 # Then the system's own compiler (spec section 10): it builds every module, and each
 # module's tests are run again on what it built, in place of what Clang built. Last,

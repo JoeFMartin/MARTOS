@@ -1,0 +1,4 @@
+#! STRUCTURED ALL
+# Which MartinOS this is. The build writes the file VERSION, and an update reads it.
+SYSTEM^0^WORD^System^10
+VERSION^1^TEXT^Version^10

@@ -4,6 +4,8 @@ py build.py self  goes on to make the disk again with every module as the system
 compiler builds it (spec section 10), in place of what Clang built; the core stays Clang's."""
 
 import functools
+import hashlib
+import json
 import os
 import re
 import pathlib
@@ -22,6 +24,7 @@ BUILD = ROOT / os.environ.get("MARTINOS_BUILD", "build")
 IMAGE = BUILD / "martinos.img"
 PROCESSOR = "x86_64"  # names the processor-specific folders and the compiler target
 PARTS = ROOT / "parts"  # the library of parts, for the modules that say "with: PARTS"
+VERSION = (ROOT / "VERSION").read_text().strip()  # which MartinOS this is: numbers with dots between
 PARTS_ANSWERS = {"POINTER", "KEY", "RESIZED", "CLOSED", "CLOSING", "SHOWN"}  # the operations it has
 
 # Programs are looked for on PATH, then where their Windows installers put them.
@@ -290,54 +293,102 @@ def source_records():
 KEPT = {"ACCOUNTS", "EVENTS"}
 
 
-def seed_lines(fresh):
-    """Returns the storage engine's requests that write the files the system starts with.
+def record_bytes(line):
+    """Returns the record that a line of a test file stands for (tools/standin.c): ^ ]
+    and \\ are the marks, %XX is a byte, and {N*text} is text N times."""
+    line = re.sub(r"\{(\d+)\*([^}]*)\}", lambda found: found[2] * int(found[1]), line)
+    marks = {"^": b"\xfe", "]": b"\xfd", "\\": b"\xfc"}
+    pieces = re.split(r"(%[0-9A-Fa-f]{2}|[\^\]\\])", line)
+    return b"".join(
+        marks[piece] if piece in marks
+        else bytes([int(piece[1:], 16)]) if len(piece) == 3 and piece[0] == "%" and index % 2
+        else piece.encode()
+        for index, piece in enumerate(pieces)
+    )  # fmt: skip
+
+
+@functools.cache
+def seed_files(fresh):
+    """Returns what the files the system starts with hold: for each, the account that
+    owns it, its name, its kind and whether ALL accounts may read it, and its records,
+    as lines of a test file.
 
     system/ has a folder for each account. A file ending .txt is a structured file:
     each line is a record, written as test files write them, and a first line starting
     #! gives the file's kind and whether ALL accounts may read it. A folder is a raw
-    file whose records the build converts. None of this is kept as changes that could
-    be undone.
+    file whose records the build converts.
 
-    For a fresh disk the storage area is prepared first and every file is made and
-    filled. For a disk that has been used, the files the system is made of are written
-    over, record by record, and nothing else is touched: not what other accounts hold,
-    nor the system's own files in KEPT, nor a record the build does not have."""
-    lines = ["> PREPARE^256", "< OK"] if fresh else []
-    made = "< OK" if fresh else "< *"  # on a used disk the file is there, and says so
-
-    def add_file(name, attributes, records):
-        nonlocal lines
-        lines += [f"> CREATE^{name}^{'^'.join(attributes)}", made]
-        if records:
-            lines += [f"> WRITE^{name}^^NONE", *records, "< OK"]
-
+    For a fresh disk that is every file. For a disk that has been used it is only the
+    files the system is made of: not what other accounts hold, nor the system's own
+    files in KEPT."""
+    files = []
     for account in sorted((ROOT / "system").iterdir()):
         if not fresh and account.name != "SYSTEM":
             continue
-        lines.append(f"= {account.name}")
         for source in sorted(account.iterdir()):
             if not fresh and source.stem in KEPT:
                 continue
             if source.is_dir():
                 records = [
-                    test_line(">", path.stem.encode() + FIELD + system_record(source.name, path.stem))
+                    test_line("", path.stem.encode() + FIELD + system_record(source.name, path.stem))[1:]
                     for path in sorted(source.iterdir())
                 ]
                 if source.name == "FONTS":
-                    records += [test_line(">", name.encode() + FIELD + path.read_bytes()) for name, path in outline_fonts()]
-                add_file(source.name, ["RAW", "ALL"], records)
+                    records += [test_line("", name.encode() + FIELD + path.read_bytes())[1:] for name, path in outline_fonts()]
+                files.append((account.name, source.name, ["RAW", "ALL"], records))
             else:
                 text = source.read_text().splitlines()
-                records = [f"> {line}" for line in text if line and not line.startswith("#")]
-                add_file(source.stem, text[0][2:].split(), records)
-    lines.append("= SYSTEM")
-    add_file("SOURCE", ["STRUCTURED", "ALL"], [test_line(">", record) for record in source_records()])
-    add_file("MODULES", ["STRUCTURED", "ALL"], [])
-    add_file("PARAMETERS", ["STRUCTURED", "ALL"], [])
-    add_file("CODE", ["RAW"], [])
-    add_file("OLDCODE", ["RAW"], [])
-    return lines
+                records = [line for line in text if line and not line.startswith("#")]
+                files.append((account.name, source.stem, text[0][2:].split(), records))
+    return files + [
+        ("SYSTEM", "SOURCE", ["STRUCTURED", "ALL"], [test_line("", record)[1:] for record in source_records()]),
+        ("SYSTEM", "VERSION", ["STRUCTURED", "ALL"], [f"MARTINOS^{VERSION}"]),
+        *[("SYSTEM", name, kind, []) for name, kind in MANAGED.items()],
+    ]
+
+
+# The system account's files that the manager fills, as modules are installed.
+MANAGED = {"MODULES": ["STRUCTURED", "ALL"], "PARAMETERS": ["STRUCTURED", "ALL"], "CODE": ["RAW"], "OLDCODE": ["RAW"]}
+# The system account's file that says what the build put on the disk: see seeded.
+SEEDED = "SEEDED"
+
+
+def seeded(files, modules):
+    """Returns the records of the system account's file SEEDED for what a build puts on
+    a disk: one for each of the system's files, which is the file's name, the
+    identifiers of the records put there, and for each the first digits of a number
+    made from its bytes, which is different if the record is; and one, *MODULES, with
+    the modules installed and the account each is installed for. An update reads them
+    to tell what the build put there from what was made or changed since."""
+    records = []
+    for owner, name, kind, lines in files:
+        if owner == "SYSTEM" and lines:
+            held = {record_bytes(line).split(FIELD)[0]: digest(record_bytes(line)) for line in lines}
+            records.append(FIELD.join([name.encode(), b"\xfd".join(held), b"\xfd".join(held.values())]))
+    records.append(FIELD.join([b"*MODULES", b"\xfd".join(name.encode() for name in modules), b"\xfd".join(owner.encode() for owner in modules.values())]))
+    return [test_line("", record)[1:] for record in records]
+
+
+def digest(record):
+    """Returns the first digits of a number made from a record's bytes (see seeded)."""
+    return hashlib.sha256(record).hexdigest()[:16].encode()
+
+
+def file_lines(name, kind, records, made="< OK"):
+    """Returns the storage engine's requests that make a file and write records to it.
+    None of it is kept as changes that could be undone."""
+    lines = [f"> CREATE^{name}^{'^'.join(kind)}", made]
+    return lines + ([f"> WRITE^{name}^^NONE", *[f"> {record}" for record in records], "< OK"] if records else [])
+
+
+def seed_lines(modules):
+    """Returns the storage engine's requests that prepare a fresh disk's storage area
+    and write the files the system starts with, and with them the file SEEDED."""
+    lines = ["> PREPARE^256", "< OK"]
+    files = seed_files(True)
+    for owner, name, kind, records in files:
+        lines += [f"= {owner}", *file_lines(name, kind, records)]
+    return lines + file_lines(SEEDED, ["STRUCTURED"], seeded(seed_files(False), modules))
 
 
 def install_lines(modules, reply="< OK"):
@@ -356,50 +407,204 @@ def fill_storage(image, modules):
     folder what brings a used disk up to this build (see update_disk)."""
     update = BUILD / "update"
     update.mkdir(exist_ok=True)
+    owners = {name: owner for name, (code, bundled, settings, owner) in modules.items()}
     for name, lines in [
-        ("fill.txt", seed_lines(True)),
+        ("fill.txt", seed_lines(owners)),
         ("install.txt", install_lines(modules)),
-        ("seed.txt", seed_lines(False)),
         # A module may be refused while another, not yet replaced, still uses an operation
         # the new one has dropped: so all are tried once, and then all must go in.
         ("install-first.txt", install_lines(modules, "< *")),
     ]:
         (update / name).write_text("\n".join(lines) + "\n")
+    held = {"version": VERSION, "library": library(), "modules": owners, "files": [file[1:] for file in seed_files(False)]}
+    (update / "seed.json").write_text(json.dumps(held))
     run(BUILD / "host" / "storage.exe", update / "fill.txt", image)
     run(BUILD / "host" / "manager.exe", update / "install.txt", image)
     (update / "built").write_text(f"{time.time_ns()}\n")
 
 
-def update_disk(disk):
+def asked(module, account, requests, disk):
+    """Has a module, run on this computer with the stand-in for the core, carry out
+    requests on a disk for an account, and returns the replies. A request is its
+    records, as lines of a test file; a reply is its records, as bytes, and the first
+    says how the request went: OK or ERROR, as any reply's does."""
+    script, kept = BUILD / "update" / "ask.txt", BUILD / "update" / "replies.txt"
+    script.write_text(f"= {account}\n" + "".join("".join(f"> {line}\n" for line in request) + "< ?\n" for request in requests))
+    kept.unlink(missing_ok=True)
+    subprocess.run([BUILD / "host" / f"{module}.exe", script, disk], capture_output=True, env={**os.environ, "MARTINOS_REPLIES": str(kept)})
+    replies = []
+    for line in kept.read_text().splitlines() if kept.exists() else []:
+        if line.startswith("request "):
+            replies.append([])
+        else:
+            replies[-1].append(record_bytes(line[6:]))
+    return replies + [[b"ERROR" + FIELD + b"The module stopped."]] * (len(requests) - len(replies))
+
+
+def records_on(disk, account, name, identifiers=None):
+    """Returns records of a file on a disk, as the storage engine gives them for an
+    account: those with the identifiers given, or all of them. Returns None if the
+    file cannot be read."""
+    found = []
+    if identifiers is not None:
+        wanted = [test_line("", identifier)[1:] for identifier in identifiers]
+        for at in range(0, len(wanted), 40):
+            status, *records = asked("storage", account, [[f"READ^{name}^{']'.join(wanted[at : at + 40])}"]], disk)[0]
+            if not status.startswith(b"OK"):
+                return None
+            found += records
+        return found
+    place = ""
+    while True:
+        status, *records = asked("storage", account, [[f"SCAN^{name}^{place}"]], disk)[0]
+        if not status.startswith(b"OK"):
+            return None
+        found += records
+        place = (status.split(FIELD) + [b"", b""])[2].decode()
+        if not place:
+            return found
+
+
+def storage_layout(disk):
+    """Returns how a disk's storage area says it is laid out (modules/storage/blocks.h,
+    struct area): its number, or None if the area has not been prepared."""
+    with open(disk, "rb") as file:
+        file.seek(2 * SECTOR)
+        first = struct.unpack_from("<Q", file.read(256), 128 + 32)[0]  # the table's second entry
+        file.seek(first * SECTOR)
+        heading = file.read(80)
+    return struct.unpack_from("<Q", heading, 72)[0] if heading[:8] == b"MARTINOS" else None
+
+
+def release(version):
+    """Returns a version as numbers that compare as versions do."""
+    return [int(part) for part in re.findall(r"\d+", version)]
+
+
+def update_disk(disk, agreed=lambda changed: True, update=None):
     """Brings a disk the system has been used on up to this build, keeping what was
     made on it (spec section 11 has what a system is made of; this is the other half:
-    what is the user's stays). The boot partition, which holds the core and the start-up
-    bundle, is written afresh. The files the system is made of are written over, and
-    every module is installed again, as COPY ... TO CODE would install it: its settings
-    keep their values and its old code is kept. Every other file and record stays.
-    Returns why it could not be done, or nothing."""
-    update = BUILD / "update"
+    what is the user's stays). Returns why it could not be done, or nothing, and lines
+    that say what was done.
+
+    Nothing is written until it is known that the disk can be brought up: that it is
+    laid out as this build lays one out, that its storage is not laid out in a newer
+    way than this build's storage engine knows (the engine refuses such a disk itself,
+    and turns an older layout into its own), and that its system is not a newer
+    MartinOS than this build.
+
+    Then the boot partition, which holds the core and the start-up bundle, is written
+    afresh, the files the system is made of are brought up to the build, and every
+    module is installed again, as COPY ... TO CODE would install it: its settings keep
+    their values and its old code is kept. Every other file and record stays.
+
+    The disk's file SEEDED says what the build before put there (see seeded), so a
+    record of the system's that was changed or removed on the disk is told from one
+    that was not. A record changed there, that this build has as the one before had
+    it, stays as it was changed. One that this build has changed too is replaced, but
+    only if agreed says so, given the list of them (each a file and an identifier): if
+    it says no, nothing is written. A record or a module the build before put there
+    and this one does not is removed, unless the record was changed since. A disk from
+    before SEEDED was kept has the system's records written over as they are here.
+
+    Last, a module that is not the build's, and was built with another runtime library
+    than this build's, is compiled again from its source, by the system's own
+    compiler: one that cannot be is named, and stays as it was."""
+    update = update or BUILD / "update"
     boot = (update / "boot.bin").read_bytes()
+    seed = json.loads((update / "seed.json").read_text())
+    told = []
     try:
         with open(disk, "r+b") as file:
             file.seek(2 * SECTOR)
             first, last = struct.unpack_from("<QQ", file.read(128), 32)
-            if first != BOOT_AT or (last + 1 - first) * SECTOR != len(boot):
-                return "the disk is laid out another way than this build lays one out"
-            file.seek(BOOT_AT * SECTOR)
-            file.write(boot)
     except PermissionError:
-        return "the disk is in use: is MartinOS still running?"
+        return "the disk is in use: is MartinOS still running?", told
+    if first != BOOT_AT or (last + 1 - first) * SECTOR != len(boot):
+        return "the disk is laid out another way than this build lays one out", told
+    layout, ours = storage_layout(disk), int(re.search(r"storage_format = (\d+);", (ROOT / "modules" / "storage" / "blocks.h").read_text())[1])
+    if layout is None:
+        return "its storage area has not been prepared", told
+    if layout > ours:
+        return f"its storage is laid out by a newer MartinOS (layout {layout}) than this build's (layout {ours})", told
+    said = asked("storage", "SYSTEM", [["SCAN^FILES"]], disk)[0][0]
+    if not said.startswith(b"OK"):
+        return "its storage cannot be read. " + said.split(FIELD)[-1].decode(errors="replace"), told
+    was = records_on(disk, "SYSTEM", "VERSION", [b"MARTINOS"])
+    was = was[0].split(FIELD)[1].decode() if was else ""
+    if was and release(was) > release(seed["version"]):
+        return f"the disk's system is MartinOS {was}, newer than this build's {seed['version']}", told
+
+    # What the build before put there, what is there now, and what this build has.
+    before = {record.split(FIELD)[0].decode(): record.split(FIELD) for record in records_on(disk, "SYSTEM", SEEDED) or []}
+    before = {name: dict(zip(fields[1].split(b"\xfd"), fields[2].split(b"\xfd"))) for name, fields in before.items()}
+    keep, changed, gone = set(), [], {}
+    # The records the build before put there are read as they are now, forty to a request.
+    reads = [
+        (name, list(before[name])[at : at + 40])
+        for name, kind, lines in seed["files"]
+        for at in range(0, len(before.get(name, {})), 40)
+    ]
+    replies = asked("storage", "SYSTEM", [[f"READ^{name}^{']'.join(test_line('', identifier)[1:] for identifier in some)}"] for name, some in reads], disk)
+    now = {}
+    for (name, some), (status, *records) in zip(reads, replies):
+        now.setdefault(name, {}).update({record.split(FIELD)[0]: digest(record) for record in records})
+    for name, kind, lines in seed["files"]:
+        here = {record_bytes(line).split(FIELD)[0]: digest(record_bytes(line)) for line in lines}
+        for identifier, put in before.get(name, {}).items():
+            there = now.get(name, {}).get(identifier)
+            if identifier not in here:
+                if there == put:
+                    gone.setdefault(name, []).append(identifier)
+            elif there != put and here[identifier] == put:
+                keep.add((name, identifier))
+            elif there not in (put, here[identifier]):
+                changed.append((name, identifier.decode(errors="replace")))
+    if changed and not agreed(changed):
+        return "it was left as it was, as you said", told
+
+    with open(disk, "r+b") as file:
+        file.seek(BOOT_AT * SECTOR)
+        file.write(boot)
+    lines = ["= SYSTEM"]
+    for name, kind, records in seed["files"]:
+        records = [line for line in records if (name, record_bytes(line).split(FIELD)[0]) not in keep]
+        lines += file_lines(name, kind, records, "< *")  # on a used disk the file is there, and says so
+        for at in range(0, len(gone.get(name, [])), 40):
+            lines += [f"> DELETE^{name}^{']'.join(test_line('', identifier)[1:] for identifier in gone[name][at : at + 40])}^^NONE", "< OK"]
+    lines += file_lines(SEEDED, ["STRUCTURED"], seeded([("SYSTEM", *file) for file in seed["files"]], seed["modules"]), "< *")
+    (update / "seed.txt").write_text("\n".join(lines) + "\n")
     host = BUILD / "host"
     quiet = {"capture_output": True, "text": True}
-    seeded = subprocess.run([host / "storage.exe", update / "seed.txt", disk], **quiet)
-    if seeded.returncode != 0:
-        return "the system's files could not be written:\n" + seeded.stderr[-2000:]
+    brought = subprocess.run([host / "storage.exe", update / "seed.txt", disk], **quiet)
+    if brought.returncode != 0:
+        return "the system's files could not be written:\n" + brought.stderr[-2000:], told
     subprocess.run([host / "manager.exe", update / "install-first.txt", disk], **quiet)
     installed = subprocess.run([host / "manager.exe", update / "install.txt", disk], **quiet)
     if installed.returncode != 0:
-        return "not every module could be installed:\n" + installed.stderr[-2000:]
-    return ""
+        return "not every module could be installed:\n" + installed.stderr[-2000:], told
+    if was != seed["version"]:
+        told.append(f"The system was MartinOS {was or 'from before versions were kept'}; it is {seed['version']} now.")
+    if keep:
+        told.append("Kept as you changed them: " + ", ".join(sorted(f"{name} {identifier.decode(errors='replace')}" for name, identifier in keep)) + ".")
+    if changed:
+        told.append("Replaced, though you had changed them: " + ", ".join(f"{name} {identifier}" for name, identifier in changed) + ".")
+    for name, identifiers in gone.items():
+        told.append(f"No longer part of the system, and removed from {name}: " + ", ".join(identifier.decode(errors="replace") for identifier in identifiers) + ".")
+
+    # Modules the build before installed and this one does not have.
+    for name, owner in before.get("*MODULES", {}).items():
+        if name.decode() not in seed["modules"]:
+            reply = asked("manager", owner.decode(), [[f"DELETE^CODE^{name.decode()}"]], disk)[0][0]
+            told.append(f"The module {name.decode()} is no longer part of the system" + (": it is removed." if reply.startswith(b"OK") else ", but stays: " + reply.split(FIELD)[-1].decode(errors="replace")))
+    # Modules of the accounts' own that another runtime library was built into.
+    for account in [record.split(FIELD)[0].decode() for record in records_on(disk, "SYSTEM", "ACCOUNTS") or []]:
+        for record in records_on(disk, account, "MODULES") or []:
+            name, library_of = record.split(FIELD)[0].decode(), (record.split(FIELD) + [b""] * 9)[8].decode()
+            if seed["modules"].get(name) != account and name != "CORE" and library_of != seed["library"]:
+                reply = asked("compiler", account, [[f"COMPILE^^{name}"]], disk)[0][0]
+                told.append(f"{account}'s module {name} was built with an older runtime library: " + ("it is compiled again." if reply.startswith(b"OK") else "it could not be compiled again, and stays as it was. " + reply.split(FIELD)[-1].decode(errors="replace")))
+    return "", told
 
 
 def reports():

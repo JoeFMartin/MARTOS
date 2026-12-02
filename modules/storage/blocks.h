@@ -22,7 +22,15 @@ struct area {
     // blocks, for the blocks the first does not reach.
     uint64_t more_map_at;
     uint64_t more_map_blocks;
+    // How the area is laid out: storage_format, for an area this engine made. One laid
+    // out before layouts were numbered says 0.
+    uint64_t format;
 };
+// The layout this engine makes and keeps. An area of an older layout is turned into
+// this one when it is opened; one of a newer layout is refused, and left as it is. A
+// change to how anything is kept on the disk takes the next number, and with it the
+// step in blocks_open that turns the layout before into it.
+constexpr uint64_t storage_format = 1;
 extern struct area area;
 
 // Finds the storage area on the disk and finishes any change a crash interrupted.

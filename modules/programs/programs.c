@@ -67,6 +67,12 @@ static void show(void) {
     if (record_part(record, 6, 0, 0).length > 0) {
         tell(&rows, TEXT("Drives"), record_part(record, 6, 0, 0));
     }
+    // A module is built with the runtime library there was then: the manager is
+    // always built with the one there is now.
+    if (!text_same(record_part(record, 8, 0, 0),
+                   record_part(set_find(built(&known), TEXT("MANAGER")), 8, 0, 0))) {
+        tell(&rows, TEXT("Built with"), TEXT("an older runtime library: COMPILE it again"));
+    }
     // What it may call: a module and its operations to a row.
     for (uint64_t value = 1; value == 1 || record_part(record, 5, value, 0).length > 0; value++) {
         struct text uses = record_part(record, 5, value, 0);

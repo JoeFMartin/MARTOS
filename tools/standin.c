@@ -31,6 +31,11 @@
 // 800 pixels at device_base; when the environment names a file in MARTINOS_SCREEN, the display
 // module's screen is written there at the end, as a PPM picture.
 //
+// When the environment names a file in MARTINOS_REPLIES, replies are not checked but
+// kept there, each whole: a line "request N", then its records as a test file writes
+// them, with every byte that is not a letter, a digit or plain punctuation as %XX. The
+// build reads what a disk holds that way (build.py, asked).
+//
 // Compiled with BUILT defined, no module is linked in. The module is one the system's
 // own compiler built (spec section 10): the environment names it in MARTINOS_MODULE and
 // the file holding its image in MARTINOS_CODE. And
@@ -119,22 +124,25 @@ static uint64_t add_record(uint8_t *set, uint64_t length, const char *text) {
     return length + 4 + record_length;
 }
 
-// Shows a set the way a test file writes it.
-static void show(const char *label, struct text set) {
+// Shows a set the way a test file writes it: the first 300 bytes of each record, for
+// reading; or, exactly, each record whole, with the characters that stand for marks
+// in a test file written as %XX too, so that it reads back as the same bytes.
+static void show(FILE *to, const char *label, struct text set, bool exactly) {
     struct text record = {};
     while (set_next(&set, &record)) {
-        fprintf(stderr, "    %s ", label);
-        for (uint64_t at = 0; at < record.length && at < 300; at++) {
+        fprintf(to, "    %s ", label);
+        for (uint64_t at = 0; at < record.length && (exactly || at < 300); at++) {
             uint8_t byte = record.bytes[at];
             if (byte == field_mark || byte == value_mark || byte == subvalue_mark) {
-                fputc(byte == field_mark ? '^' : byte == value_mark ? ']' : '\\', stderr);
-            } else if (byte < 0x20 || byte > 0x7e || byte == '%') {
-                fprintf(stderr, "%%%02X", byte);
+                fputc(byte == field_mark ? '^' : byte == value_mark ? ']' : '\\', to);
+            } else if (byte < 0x20 || byte > 0x7e || byte == '%' ||
+                       (exactly && strchr("^]\\{}", byte) != NULL)) {
+                fprintf(to, "%%%02X", byte);
             } else {
-                fputc(byte, stderr);
+                fputc(byte, to);
             }
         }
-        fprintf(stderr, record.length > 300 ? "... (%llu bytes)\n" : "\n",
+        fprintf(to, record.length > 300 && !exactly ? "... (%llu bytes)\n" : "\n",
                 (unsigned long long)record.length);
     }
 }
@@ -287,6 +295,17 @@ static void check_reply(struct text reply) {
         unchecked = false;
         return;
     }
+    const char *kept = getenv("MARTINOS_REPLIES");
+    if (kept != NULL) {
+        FILE *file = fopen(kept, "ab");
+        if (file == NULL) {
+            stop("the replies cannot be kept in the file MARTINOS_REPLIES names");
+        }
+        fprintf(file, "request %llu\n", (unsigned long long)steps);
+        show(file, "<", reply, true);
+        fclose(file);
+        return;
+    }
     while (same && set_next(&wanted_left, &wanted_record)) {
         same = set_next(&reply_left, &reply_record) && matches(wanted_record, reply_record);
     }
@@ -294,9 +313,9 @@ static void check_reply(struct text reply) {
         failures++;
         fprintf(stderr, "request %llu: the reply is not the one expected\n",
                 (unsigned long long)steps);
-        show("<", wanted);
-        show("got", reply);
-        show(">", (struct text){(const uint8_t *)inbox_base, request_length});
+        show(stderr, "<", wanted, false);
+        show(stderr, "got", reply, false);
+        show(stderr, ">", (struct text){(const uint8_t *)inbox_base, request_length}, false);
     }
 }
 

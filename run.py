@@ -3,11 +3,16 @@
 The machine's disk is disk.img, beside this file: it is yours, and what you make on it
 stays. It is made from the built image the first time; after that, when the system has
 been built again, the disk is brought up to the build before the machine starts: the
-system's own files and modules are replaced and everything else on the disk is kept. A
-copy of the disk as it was is left in backups. "py run.py fresh" starts over with a new
-disk (the old one goes to backups too). The disk is 128 megabytes unless it is told to
-be bigger: "py run.py disk 1024" makes it 1024 megabytes, keeping what is on it (a copy
-goes to backups first). A disk is never made smaller.
+system's own files and modules are replaced and everything else on the disk is kept
+(build.py, update_disk, says exactly what). A record of the system's that you changed
+stays as you changed it, unless the new version changes it too: then you are asked
+first. A disk whose system or whose storage is newer than the build is left alone.
+
+Before the disk is changed a copy of it as it was is left in backups, named for why
+and when: the three newest made for each reason are kept. "py run.py fresh" starts over
+with a new disk (the old one goes to backups too). The disk is 128 megabytes unless it
+is told to be bigger: "py run.py disk 1024" makes it 1024 megabytes, keeping what is on
+it (a copy goes to backups first). A disk is never made smaller.
 
 The system fills this computer's main screen, at the screen's own resolution: QEMU's
 keys Ctrl+Alt+F leave and enter full screen, and Ctrl+Alt+G gives the mouse back.
@@ -23,9 +28,11 @@ what the folder holds, if there is none yet. While share.img is there it is the 
 and the folder is not looked at; move it away to have the folder back."""
 
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 from build import BUILD, IMAGE, ROOT, grow_disk, stick_image, tool, update_disk
 
@@ -33,6 +40,32 @@ SERIAL_LOG = BUILD / "serial.log"
 DISK = ROOT / "disk.img"  # the machine's disk, which builds leave alone
 BUILT = ROOT / "disk.built"  # which build that disk's system is from
 BACKUPS = ROOT / "backups"
+COPIES = 3  # how many copies of the disk as it was are kept, of those made for one reason
+
+
+def keep_copy(disk, why, folder=None):
+    """Copies the disk into backups before it is changed, named for why and when:
+    disk-before-update-20240305-140709.img. Only the newest few made for that reason
+    are kept; a file there under any other kind of name is never touched. Returns the copy."""
+    folder = folder or BACKUPS
+    folder.mkdir(exist_ok=True)
+    copy = folder / f"disk-before-{why}-{time.strftime('%Y%m%d-%H%M%S')}.img"
+    shutil.copyfile(disk, copy)
+    dated = sorted(path for path in folder.iterdir() if re.fullmatch(rf"disk-before-{why}-\d{{8}}-\d{{6}}\.img", path.name))
+    for old in dated[:-COPIES]:
+        old.unlink()
+    return copy
+
+
+def agreed(changed):
+    """Asks whether records of the system's that were changed on the disk, and that the
+    build changes too, are to be replaced: each is a file and an identifier."""
+    print("These records of the system's were changed on this disk, and this version changes them too:")
+    print("  " + ", ".join(f"{name} {identifier}" for name, identifier in changed))
+    if not sys.stdin.isatty():
+        print("Start it where you can answer, to say whether this version's are to replace them.")
+        return False
+    return input("Replace them with this version's? Yours stay in the copy in backups. (y/n) ").strip().lower().startswith("y")
 
 
 def own_disk(fresh):
@@ -42,17 +75,18 @@ def own_disk(fresh):
     build = (BUILD / "update" / "built").read_text() if (BUILD / "update" / "built").exists() else ""
     if not build:
         sys.exit("Nothing is built yet: py build.py")
-    BACKUPS.mkdir(exist_ok=True)
+    copy = None
     if DISK.exists() and (fresh or not BUILT.exists() or BUILT.read_text() != build):
-        shutil.copyfile(DISK, BACKUPS / ("disk-before-fresh.img" if fresh else "disk-before-update.img"))
+        copy = keep_copy(DISK, "fresh" if fresh else "update")
     if fresh or not DISK.exists():
         shutil.copyfile(IMAGE, DISK)
         print("A new disk: disk.img")
     elif not BUILT.exists() or BUILT.read_text() != build:
-        why = update_disk(DISK)
+        why, told = update_disk(DISK, agreed)
         if why:
-            sys.exit(f"The disk could not be brought up to the build: {why}\nIt is unchanged in backups.")
+            sys.exit(f"The disk could not be brought up to the build: {why}\nThe disk as it was is {copy.relative_to(ROOT)}")
         print("The disk's system is brought up to the build; what you made on it is kept")
+        print("\n".join(told), end="\n" if told else "")
     BUILT.write_text(build)
     return DISK
 
@@ -135,8 +169,7 @@ if __name__ == "__main__":
     extra = [word for word in words if word not in asked]
     disk = own_disk("fresh" in asked)
     if megabytes * 1024 * 1024 > disk.stat().st_size:
-        BACKUPS.mkdir(exist_ok=True)
-        shutil.copyfile(disk, BACKUPS / "disk-before-bigger.img")
+        keep_copy(disk, "bigger")
         why = grow_disk(disk, megabytes)
         if why:
             sys.exit(f"The disk could not be made bigger: {why}")

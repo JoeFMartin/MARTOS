@@ -544,8 +544,16 @@ struct text blocks_open(void) {
     if (heading == nullptr || !text_same((struct text){heading, 8}, TEXT("MARTINOS"))) {
         return TEXT("The disk's storage area has not been prepared.");
     }
+    // A layout newer than this engine's is not this engine's to read: nothing is
+    // taken from it.
+    struct area found = {};
+    memcpy(&found, heading, sizeof found);
+    if (found.format > storage_format) {
+        return TEXT("The disk's storage is laid out by a newer MartinOS than this one, "
+                    "which leaves it as it is.");
+    }
     uint64_t there = area.blocks; // as the disk has it now
-    memcpy(&area, heading, sizeof area);
+    area = found;
     // Finish a change that a crash interrupted after its list was written.
     if (disk_read(area_at + area.journal_at * disk_fraction, disk_fraction, &data) &&
         data.length == block_bytes && sealed(data.bytes)) {
@@ -568,7 +576,15 @@ struct text blocks_open(void) {
             forget(false);
         }
     }
-    return there > area.blocks ? grow(there) : (struct text){};
+    why = there > area.blocks ? grow(there) : (struct text){};
+    if (why.length == 0 && area.format < storage_format) {
+        // An older layout becomes this one, a step at a time. Layout 0 is layout 1
+        // without its number: there is nothing to move.
+        area.format = storage_format;
+        area_changed();
+        why = blocks_keep() ? why : TEXT("The disk's storage could not be brought up to date.");
+    }
+    return why;
 }
 
 struct text blocks_prepare(uint64_t journal_blocks) {
@@ -584,6 +600,7 @@ struct text blocks_prepare(uint64_t journal_blocks) {
     area.map_at = area.journal_at + area.journal_blocks;
     area.map_blocks = (area.blocks + map_bits - 1) / map_bits;
     area.files_at = 0;
+    area.format = storage_format;
     uint64_t used = area.map_at + area.map_blocks;
     if (journal_blocks < 2 || used >= area.blocks) {
         return TEXT("The storage area is too small for that journal.");

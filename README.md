@@ -475,7 +475,37 @@ are written over; and every module is installed again, as COPY ... TO CODE would
 install it, so its settings keep their values. Everything else on the disk stays: other
 accounts' files, the accounts and their passwords, the events, words and records the
 build does not have, modules you brought in. A copy of the disk as it was goes to
-`backups` first. `py run.py fresh` starts over with a new disk. The disk is 128
+`backups` first, named for why and when (`disk-before-update-20240305-140709.img`);
+the three newest made for each reason are kept, and a file there under any other kind
+of name is never touched.
+
+So that this stays safe from one version to the next, a disk says what it is. The file
+`VERSION` beside `build.py` is which MartinOS the source is; the build writes it to the
+system account's file VERSION (LIST VERSION). The storage area's first block has a
+number for how the area is laid out (`storage_format`, `modules/storage/blocks.h`): the
+storage engine turns an older layout into its own when it opens the disk, a step for
+each number, and refuses a newer one without reading it, so that the system then stops
+at start-up and says so. A change to how anything is kept on the disk takes the next
+number and adds its step. Before anything is written, `update_disk` checks both: a disk
+whose system or whose layout is newer than the build is left as it is.
+
+The system account's file SEEDED says what the build put on the disk: for each of the
+system's files, the records, and for each a number made from its bytes; and the modules
+installed. By it an update tells the system's records from yours. A record of the
+system's that you changed (or removed) stays as you left it, if the new build has it as
+the old one did; if the new build changes it too, `py run.py` names it and asks before
+replacing it, and saying no leaves the whole disk as it was. A record or a module the
+old build put there and the new one does not have is removed, unless you had changed
+the record. A disk from before SEEDED was kept is brought up as disks were before: the
+system's records are written over. Last, a module of your own that was built with
+another runtime library than the new build's is compiled again from its source, by the
+system's own compiler; one that cannot be is named and stays, and the program Programs
+shows it as built with an older library. The build asks a disk what it holds through
+the storage engine itself, run on this computer (`asked` in `build.py`: the stand-in
+keeps replies whole when MARTINOS_REPLIES names a file). `tests/update.py` makes up a
+later build and tries all of this.
+
+`py run.py fresh` starts over with a new disk. The disk is 128
 megabytes; `py run.py disk 1024` makes it 1024, keeping what is on it: the file is made
 longer and its partition table written anew, and the storage engine takes the room in
 when it next opens the disk, giving its map of free blocks a second run of blocks for
